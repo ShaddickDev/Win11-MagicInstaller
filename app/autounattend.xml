@@ -16998,7 +16998,7 @@ widgets:
       tooltip: false
       class_name: "theme-widget"
       callbacks:
-        on_left: "exec explorer.exe C:\\ProgramData\\CustomDesktop\\Theme.lnk"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install Themes.exe\""
         on_right: "do_nothing"
   keybinds:
     type: "yasb.custom.CustomWidget"
@@ -19620,7 +19620,7 @@ widgets:
       tooltip: false
       class_name: "theme-widget"
       callbacks:
-        on_left: "exec explorer.exe C:\\ProgramData\\CustomDesktop\\Theme.lnk"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install Themes.exe\""
         on_right: "do_nothing"
   keybinds:
     type: "yasb.custom.CustomWidget"
@@ -22288,7 +22288,7 @@ widgets:
       tooltip: false
       class_name: "theme-widget"
       callbacks:
-        on_left: "exec explorer.exe C:\\ProgramData\\CustomDesktop\\Theme.lnk"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install Themes.exe\""
         on_right: "do_nothing"
   keybinds:
     type: "yasb.custom.CustomWidget"
@@ -25004,7 +25004,7 @@ widgets:
       tooltip: false
       class_name: "theme-widget"
       callbacks:
-        on_left: "exec explorer.exe C:\\ProgramData\\CustomDesktop\\Theme.lnk"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install Themes.exe\""
         on_right: "do_nothing"
   keybinds:
     type: "yasb.custom.CustomWidget"
@@ -27697,7 +27697,7 @@ widgets:
       tooltip: false
       class_name: "theme-widget"
       callbacks:
-        on_left: "exec explorer.exe C:\\ProgramData\\CustomDesktop\\Theme.lnk"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install Themes.exe\""
         on_right: "do_nothing"
   keybinds:
     type: "yasb.custom.CustomWidget"
@@ -30393,7 +30393,7 @@ widgets:
       tooltip: false
       class_name: "theme-widget"
       callbacks:
-        on_left: "exec explorer.exe C:\\ProgramData\\CustomDesktop\\Theme.lnk"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install Themes.exe\""
         on_right: "do_nothing"
   keybinds:
     type: "yasb.custom.CustomWidget"
@@ -33035,7 +33035,7 @@ widgets:
       tooltip: false
       class_name: "theme-widget"
       callbacks:
-        on_left: "exec explorer.exe C:\\ProgramData\\CustomDesktop\\Theme.lnk"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install Themes.exe\""
         on_right: "do_nothing"
   keybinds:
     type: "yasb.custom.CustomWidget"
