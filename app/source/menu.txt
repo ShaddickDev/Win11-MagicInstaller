@@ -1,0 +1,100 @@
+# Win11 Magic Install Omarchy menu (Super+Alt+Space, or Super+Escape -> [system]).
+# Grouped into [section:Title] menus. Format: icon<TAB>label<TAB>target<TAB>arguments
+# Targets:
+#   menu:<section>          open submenu (Esc / Backspace / Left goes back)
+#   ps:<script>             run C:\Windows\Setup\Scripts\<script> hidden
+#   psterm:<powershell>     open a terminal and run a PowerShell command
+#   $SCRIPTS\<exe>          program next to Menu.exe
+# Type from the root menu to search every item across all submenus at once. Edit freely.
+
+[root:System Menu]
+󰀻	Apps	$SCRIPTS\Win11 Magic Install Launcher.exe	
+󰧑	Learn	menu:learn	
+󱓞	Trigger	menu:trigger	
+󰏘	Style	menu:style	
+󰒓	Setup	menu:setup	
+󰏖	Install	menu:install	
+󰚰	Update	menu:update	
+󰍛	About	menu:about	
+󰐥	System	menu:system	
+
+[learn:Learn]
+󰌌	Keybindings (Super+K)	$SCRIPTS\Win11 Magic Install Keybinds.exe	
+󰂺	Setup status & tools	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1
+󰈙	Open setup log	notepad.exe	C:\Windows\Setup\Scripts\firstlogon.log
+󰖟	Komorebi tiling docs	https://lgug2z.github.io/komorebi/	
+
+[trigger:Capture & Trigger]
+󰹑	Screenshot region	%ProgramFiles%\ShareX\ShareX.exe	-RectangleRegion
+󰍹	Screenshot full screen	%ProgramFiles%\ShareX\ShareX.exe	-PrintScreen
+󰖯	Screenshot active window	%ProgramFiles%\ShareX\ShareX.exe	-ActiveWindow
+󰉏	Open Screenshots folder	explorer.exe	%USERPROFILE%\Pictures\Screenshots
+󰅌	Clipboard history (Super+Ctrl+V)	$SCRIPTS\Win11 Magic Install Launcher.exe	--clipboard
+󰱼	Find a file (Everything)	%ProgramFiles%\Everything\Everything.exe	
+󰞅	Emoji picker	keys:	#.
+󰂛	Toggle Do Not Disturb	cmd.exe	/c type nul > "%LOCALAPPDATA%\BarNotify\dnd"
+󰎟	Clear notifications	cmd.exe	/c type nul > "%LOCALAPPDATA%\BarNotify\clear"
+
+[style:Style]
+󰏘	Theme	menu:theme	
+󰸉	Next background (Super+Ctrl+Space)	ps:Next-Wallpaper.ps1	
+󰔎	Match colours to wallpaper	internal:toggle-wall-match	
+󰌵	SignalRGB theme sync on/off	ps:Sync-SignalRGB.ps1	-Toggle
+󱔓	Bar layout & screen edge	menu:bar	
+󰘸	Toggle bar (Super+Shift+Space)	ps:Set-Bar.ps1	-Toggle
+󰡸	Toggle window transparency (Super+Backspace)	ps:Toggle-Transparency.ps1	
+󰕰	Next tiling layout	komorebic.exe	cycle-layout next
+
+[bar:Bar Layout & Edge]
+󰘸	Flat strip bar (Top)	ps:Set-Bar.ps1	omarchy-top
+󰘸	Flat strip bar (Bottom)	ps:Set-Bar.ps1	omarchy-bottom
+󱔓	Floating pills (Top)	ps:Set-Bar.ps1	shibumi-top
+󱔓	Floating pills (Bottom)	ps:Set-Bar.ps1	shibumi-bottom
+󰕮	Three islands bar (Top)	ps:Set-Bar.ps1	islands-top
+󰕮	Compact dock bar (Bottom)	ps:Set-Bar.ps1	dock-bottom
+󰍹	Minimal native bar: Top edge	ps:Set-Bar.ps1	native-top
+󰍹	Minimal native bar: Bottom edge	ps:Set-Bar.ps1	native-bottom
+󰍹	Minimal native bar: Left edge	ps:Set-Bar.ps1	native-left
+󰍹	Minimal native bar: Right edge	ps:Set-Bar.ps1	native-right
+󰈉	Hide / show active bar	ps:Set-Bar.ps1	-Toggle
+
+[setup:Setup]
+󰖩	Wi-Fi on/off	C:\ProgramData\CustomDesktop\WiFi.lnk	
+󰂯	Bluetooth on/off	C:\ProgramData\CustomDesktop\Bluetooth.lnk	
+󰀝	Airplane mode on/off	C:\ProgramData\CustomDesktop\Airplane.lnk	
+󰃠	Monitor brightness (Twinkle Tray)	C:\ProgramData\CustomDesktop\Brightness.lnk	
+󰖕	Weather in the bar	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Page weather
+󰓅	Performance mode on/off (Super+Alt+P)	ps:Performance-Mode.ps1	toggle
+󰍹	Fix displays (layout & refresh rate)	ps:Set-Displays.ps1	
+󰕾	Audio & sound devices	explorer.exe	ms-settings:sound
+󰖔	Night light	explorer.exe	ms-settings:nightlight
+󰇄	Default apps	explorer.exe	ms-settings:defaultapps
+󰒓	Windows Settings	explorer.exe	ms-settings:
+🛠️	WinUtil (Chris Titus Tech)	%APPDATA%\Microsoft\Windows\Start Menu\Programs\WinUtil (Chris Titus Tech).lnk	
+
+[install:Install]
+󰏖	Install package (winget search & install)	psterm:$q = Read-Host 'Search winget package'; if ($q) { winget search $q; $id = Read-Host 'Package ID to install (Enter to cancel)'; if ($id) { winget install --id $id --exact } }	
+󰌌	Scan desktop peripherals & install apps	psterm:& C:\Windows\Setup\Scripts\Scan-Hardware.ps1 -Interactive; Read-Host 'Press Enter to close'	
+󰀻	UniGetUI software centre	%LOCALAPPDATA%\Programs\UniGetUI\UniGetUI.exe	
+󰐱	Windhawk: clean Start menu	https://windhawk.net/mods/windows-11-start-menu-styler	
+󰐱	Windhawk: folder sizes in file lists	https://windhawk.net/mods/explorer-details-better-file-sizes	
+
+[update:Update]
+󰚰	Update all apps & system (topgrade)	psterm:topgrade; Read-Host 'Done. Press Enter to close'	
+󰇚	Install Windows updates	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Page wu
+📦	Update desktop from newest zip	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1
+󰑓	Restart tiling, hotkeys & bar	psterm:& C:\Windows\Setup\Scripts\Build-Tools.ps1; komorebic reload-configuration; & C:\Windows\Setup\Scripts\Set-Bar.ps1 -Reload	
+
+[about:About]
+󰍛	System specs & hardware	psterm:Get-ComputerInfo | Select-Object CsName, WindowsProductName, WindowsDisplayVersion, CsProcessors, CsTotalPhysicalMemory | Format-List; Read-Host 'Press Enter to close'	
+󰓅	Activity monitor (Task Manager)	taskmgr.exe	
+󰒓	Win11 Magic Install control panel	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1
+
+[system:System]
+󰌾	Lock	rundll32.exe	user32.dll,LockWorkStation
+󰶐	Turn off screen	psterm:Add-Type -Namespace Screen -Name Off -MemberDefinition '[DllImport("user32.dll")] public static extern int SendMessage(int h, int m, int w, int l);'; [Screen.Off]::SendMessage(0xffff, 0x0112, 0xF170, 2)	
+󰤄	Sleep	rundll32.exe	powrprof.dll,SetSuspendState 0,1,0
+󰑓	Relaunch desktop	ps:Set-Bar.ps1	-RelaunchDesktop
+󰍃	Sign out	shutdown.exe	/l
+󰜉	Restart	shutdown.exe	/r /t 0
+󰐥	Shut down	shutdown.exe	/s /t 0

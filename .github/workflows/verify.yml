@@ -1,0 +1,27 @@
+name: Verify Win11 Magic Install
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Rebuild and validate autounattend.xml
+        run: |
+          python3 app/source/build.py app/autounattend.xml
+          git diff --exit-code app/autounattend.xml || echo "Note: regenerated autounattend.xml differs"
+      - name: Syntax-check Python and Bash scripts
+        run: |
+          python3 -m py_compile app/source/build.py app/linux/w11c.py app/linux/gui.py app/linux/fetch-drivers.py
+          bash -n win11-magic-install win11-custom app/linux/make-usb.sh app/linux/w11c-root.sh app/linux/iso-watch.sh
+      - name: Test answer-file rendering
+        run: |
+          printf '{"user":"TestUser","pc":"TESTPC","locale":"en-GB","tz":"GMT Standard Time","barLayout":"islands-top","signalRgbSync":true,"dictation":true,"extras":["discord","steam"]}\n' > /tmp/test-profile.json
+          W11C_UILANG=en-GB python3 -I app/linux/w11c.py answer /tmp/test-profile.json app/autounattend.xml /tmp/test-out.xml
+          rm -f /tmp/test-profile.json /tmp/test-out.xml

@@ -1,0 +1,273 @@
+@echo off
+rem autowipe.cmd - runs inside Windows Setup (WinPE) from the USB stick, before the disk screen.
+rem Wipes ONLY the drive you picked in the Win11 Magic Install app ("Install onto", saved in target.txt on the
+rem stick), partitions it (GPT/UEFI) and installs Windows 11 Pro onto it, then reboots. It goes ahead by itself
+rem only when all of these pass:
+rem   - PC booted in UEFI mode, and Windows 11 Pro is in the stick's image (otherwise: Windows Setup, nothing erased)
+rem   - target.txt is on the stick and this stick hasn't installed Windows already (autowipe.done)
+rem   - exactly ONE disk whose model contains the picked model name, on the same bus (NVMe, SATA...),
+rem     within 3% of the picked size, that is not the disk Setup booted from
+rem Other drives and the USB stick can never match. When one of the last two fails, or you stop the countdown,
+rem the installer window (autoinstall.exe) lists the drives (never the stick, nothing under 50 GB) and you
+rem choose one yourself, or choose Windows Setup. Without the window it hands over to Windows Setup as before.
+rem Diagnostics are always copied to %U%\autowipe-last.log so failures can be inspected after reboot.
+rem To skip it once: delete this file from the stick.
+setlocal EnableExtensions EnableDelayedExpansion
+set "U=%~d0"
+set "LOG=X:\autowipe.log"
+set "USBLOG=%U%\autowipe-last.log"
+set "MODEL=" & set "BUS=" & set "SIZEGB="
+if exist "%U%\target.txt" for /f "usebackq tokens=1,* delims==" %%a in ("%U%\target.txt") do set "%%a=%%b"
+set "ST=X:\aw-status.txt"
+set "FAILSTEP=init"
+rem AW_GUI=1: started hidden by autoinstall.exe, which shows the window; progress goes to %ST%
+echo autowipe started %date% %time% (stick %U%) > "%LOG%"
+echo target.txt: MODEL=[%MODEL%] BUS=[%BUS%] SIZEGB=[%SIZEGB%] >> "%LOG%"
+
+reg query HKLM\System\CurrentControlSet\Control /v PEFirmwareType | find "0x2" >nul || ( echo Not UEFI: skipping. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP This PC started the stick in legacy BIOS mode, not UEFI. Restart, open the boot menu and pick the stick's UEFI: entry. Nothing was erased.& exit /b 0 )
+
+rem ---- load any WinPE storage drivers on the stick right away so NVMe/RAID/VMD drives appear in diskpart
+if exist "%U%\$WinPEDriver$" (
+    echo Loading WinPE storage drivers from %U%\$WinPEDriver$ >> "%LOG%"
+    for /r "%U%\$WinPEDriver$" %%f in (*.inf) do (
+        echo   drvload "%%f" >> "%LOG%"
+        drvload "%%f" >> "%LOG%" 2>&1
+    )
+)
+
+rem ---- find the Windows image and the Pro edition
+set "IMG=" & set "SWM="
+if exist "%U%\sources\install.swm" ( set "IMG=%U%\sources\install.swm" & set "SWM=/SWMFile:%U%\sources\install*.swm" )
+if not defined IMG if exist "%U%\sources\install.wim" set "IMG=%U%\sources\install.wim"
+if not defined IMG if exist "%U%\sources\install.esd" set "IMG=%U%\sources\install.esd"
+if not defined IMG ( echo No install image: skipping. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP The stick has no Windows image on it. Rebuild the stick in the Win11 Magic Install app. Nothing was erased.& exit /b 0 )
+set "IDX=" & set "CUR="
+for /f "tokens=1,* delims=:" %%a in ('dism /English /Get-WimInfo /WimFile:"%IMG%"') do (
+    set "K=%%a" & set "V=%%b"
+    if "!K:~0,5!"=="Index" set "CUR=!V: =!"
+    if "!K:~0,4!"=="Name" if /i "!V:~1!"=="Windows 11 Pro" set "IDX=!CUR!"
+)
+if not defined IDX ( echo Windows 11 Pro not found in %IMG%: skipping. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP Windows 11 Pro isn't in the stick's image. Rebuild the stick in the Win11 Magic Install app. Nothing was erased.& exit /b 0 )
+
+rem ---- free drive letters for the new partitions
+set "SL=" & set "WL="
+for %%L in (S R Q P O N) do if not defined SL if not exist %%L:\ set "SL=%%L"
+for %%L in (W V T M L K) do if not defined WL if not exist %%L:\ set "WL=%%L"
+
+rem ---- every drive, with its details (diskpart's own words: model, Type, Boot Disk)
+echo list disk> X:\aw-list.txt
+diskpart /s X:\aw-list.txt > X:\aw-disks.txt
+type X:\aw-disks.txt >> "%LOG%"
+for /f "tokens=2" %%a in ('type X:\aw-disks.txt ^| find "  Disk "') do (
+    set "NUM=%%a"
+    for /f "delims=0123456789" %%z in ("%%a") do set "NUM="
+    if defined NUM (
+        (echo select disk %%a& echo detail disk)> X:\aw-sel.txt
+        diskpart /s X:\aw-sel.txt > X:\aw-d%%a.txt
+        echo --- detail disk %%a --- >> "%LOG%"
+        type X:\aw-d%%a.txt >> "%LOG%"
+    )
+)
+
+rem In the window, every case that used to hand over to Windows Setup's own disk screen shows the
+rem drive list instead (WHY says why), so the blue Setup screens never show. Without the window: as before.
+if exist "%U%\autowipe.done" ( echo autowipe.done found on the stick: no automatic install. >> "%LOG%" & set "WHY=This stick has installed Windows once already, so it won't erase a drive by itself again. Choose one to install again." & goto pick )
+if not defined MODEL ( echo No drive picked in the app. >> "%LOG%" & set "WHY=No drive was picked in the app. Choose where Windows goes." & goto pick )
+if not defined SIZEGB ( echo target.txt has no size. >> "%LOG%" & set "WHY=The drive picked in the app has incomplete details. Choose where Windows goes." & goto pick )
+set /a MINGB=SIZEGB*97/100
+set /a MAXGB=SIZEGB*103/100+1
+rem ---- find the target disk
+set "TARGET="
+set /a COUNT=0
+rem Only Windows' own tools that are inside Windows Setup's start-up system: it has find.exe, not findstr.exe
+for /f "tokens=2,4,5" %%a in ('type X:\aw-disks.txt ^| find "  Disk "') do (
+    set "NUM=%%a"
+    for /f "delims=0123456789" %%z in ("%%a") do set "NUM="
+    if defined NUM (
+        set "OK=1"
+        type X:\aw-d%%a.txt | find /i "%MODEL%" >nul || set "OK="
+        rem the bus as the app saw it (NVMe, SATA...), or RAID/SCSI: drives behind Intel VMD/RST or NVMe HBAs can show as RAID or SCSI in WinPE
+        set "BOK="
+        type X:\aw-d%%a.txt | find /i "Type" | find /i ": %BUS%" >nul && set "BOK=1"
+        type X:\aw-d%%a.txt | find /i "Type" | find /i ": RAID" >nul && set "BOK=1"
+        if /i "%BUS%"=="NVMe" type X:\aw-d%%a.txt | find /i "Type" | find /i ": SCSI" >nul && set "BOK=1"
+        if not defined BOK set "OK="
+        type X:\aw-d%%a.txt | find /i "Boot Disk" | find /i ": Yes" >nul && set "OK="
+        set /a GB=%%b
+        if /i "%%c"=="TB" set /a GB=%%b*1024
+        if /i not "%%c"=="GB" if /i not "%%c"=="TB" set "OK="
+        if !GB! LSS %MINGB% set "OK="
+        if !GB! GTR %MAXGB% set "OK="
+        if defined OK ( set "TARGET=%%a" & set "TSIZE=%%b %%c" & set /a COUNT+=1 )
+        echo disk %%a size %%b %%c match=!OK! >> "%LOG%"
+    )
+)
+if not "%COUNT%"=="1" ( echo Found %COUNT% matching disks, need exactly 1. >> "%LOG%" & set "WHY=Found %COUNT% drives matching %MODEL% (%BUS%, about %SIZEGB% GB), and it needs exactly one. Choose where Windows goes." & goto pick )
+
+rem ---- last chance to stop (N cancels)
+set "DMODEL=%MODEL% %BUS%"
+for /f "delims=" %%m in ('type X:\aw-d%TARGET%.txt ^| find /i "%MODEL%"') do if "!DMODEL!"=="%MODEL% %BUS%" set "DMODEL=%%m"
+if defined AW_GUI goto ask_gui
+type X:\aw-d%TARGET%.txt
+echo.
+echo   Erasing disk %TARGET% (%MODEL%) and installing Windows 11 Pro onto it in 10 seconds.
+echo   Press N to cancel and choose the disk yourself.
+if exist X:\Windows\System32\choice.exe ( choice /c YN /t 10 /d Y /n >nul & if errorlevel 2 ( echo Cancelled by user. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & exit /b 0 ) ) else ( ping -n 11 127.0.0.1 >nul )
+goto go
+:ask_gui
+rem the window shows the countdown and writes Y or N; if it never answers, go ahead after 90 s like the 10 s countdown would
+>>"%ST%" echo ASK !DMODEL!  -  %TSIZE%  (disk %TARGET%)
+set /a WAITED=0
+:ask_wait
+if exist X:\aw-answer.txt goto ask_read
+set /a WAITED+=1
+if %WAITED% GEQ 90 goto go
+ping -n 2 127.0.0.1 >nul
+goto ask_wait
+:ask_read
+set "ANSWER=" & set /p ANSWER=<X:\aw-answer.txt
+if /i "%ANSWER:~0,1%"=="N" ( echo Stopped the automatic install: showing the drive list. >> "%LOG%" & set "WHY=" & goto pick )
+:go
+
+echo Wiping disk %TARGET%, Pro index %IDX%, letters %SL% %WL% >> "%LOG%"
+(
+echo select disk %TARGET%
+echo clean
+echo convert gpt
+echo create partition efi size=260
+echo format quick fs=fat32 label="System"
+echo assign letter=%SL%
+echo create partition msr size=16
+echo create partition primary
+echo format quick fs=ntfs label="Windows"
+echo assign letter=%WL%
+)> X:\aw-part.txt
+set "FAILSTEP=STEP 1 (diskpart)"
+>>"%ST%" echo STEP 1
+diskpart /s X:\aw-part.txt >> "%LOG%" || goto fail
+if not exist %WL%:\ goto fail
+
+set "FAILSTEP=STEP 2 (DISM Apply-Image)"
+>>"%ST%" echo STEP 2
+dism /English /Apply-Image /ImageFile:"%IMG%" %SWM% /Index:%IDX% /ApplyDir:%WL%:\ > X:\aw-dism.txt 2>&1
+set "DERR=%errorlevel%"
+type X:\aw-dism.txt >> "%LOG%"
+if not "%DERR%"=="0" goto fail
+
+set "FAILSTEP=STEP 3 (drivers, unattend, apps)"
+>>"%ST%" echo STEP 3
+if exist "%U%\$WinPEDriver$" (
+    echo Injecting storage drivers from %U%\$WinPEDriver$ into %WL%:\ >> "%LOG%"
+    dism /English /Image:%WL%:\ /Add-Driver /Driver:"%U%\$WinPEDriver$" /Recurse >> "%LOG%" 2>&1
+    if errorlevel 1 (
+        echo DISM Add-Driver returned errorlevel !errorlevel!; retrying with /ForceUnsigned >> "%LOG%"
+        dism /English /Image:%WL%:\ /Add-Driver /Driver:"%U%\$WinPEDriver$" /Recurse /ForceUnsigned >> "%LOG%" 2>&1
+    )
+)
+rem Copy post-setup Drivers\ and Apps\ onto the Windows drive NOW, so unplugging the USB stick on reboot never loses them!
+if exist "%U%\Drivers" (
+    echo Copying %U%\Drivers to %WL%:\Windows\Setup\Drivers >> "%LOG%"
+    mkdir %WL%:\Windows\Setup\Drivers 2>nul
+    xcopy "%U%\Drivers\*" "%WL%:\Windows\Setup\Drivers\" /E /I /Y /Q >> "%LOG%" 2>&1
+)
+if exist "%U%\$WinPEDriver$" (
+    mkdir %WL%:\Windows\Setup\Drivers 2>nul
+    xcopy "%U%\$WinPEDriver$\*" "%WL%:\Windows\Setup\Drivers\" /E /I /Y /Q >> "%LOG%" 2>&1
+)
+if exist "%U%\Apps" (
+    echo Copying %U%\Apps to %WL%:\Windows\Setup\Apps >> "%LOG%"
+    mkdir %WL%:\Windows\Setup\Apps 2>nul
+    xcopy "%U%\Apps\*" "%WL%:\Windows\Setup\Apps\" /E /I /Y /Q >> "%LOG%" 2>&1
+)
+set "FAILSTEP=STEP 3 (copy autounattend.xml)"
+mkdir %WL%:\Windows\Panther 2>nul
+copy /y "%U%\autounattend.xml" %WL%:\Windows\Panther\unattend.xml >> "%LOG%" || goto fail
+if not exist "%WL%:\Windows\Panther\unattend.xml" goto fail
+rem The Wi-Fi the USB builder saved: moved into the new Windows (imported at first sign-in, then deleted)
+if exist "%U%\Wifi\*.xml" ( mkdir %WL%:\Windows\Setup\Wifi 2>nul & copy /y "%U%\Wifi\*.xml" %WL%:\Windows\Setup\Wifi\ >nul & rmdir /s /q "%U%\Wifi" )
+rem The board's firmware (MSI/ASUS) carries its own "Recommended Installer" that Windows would start on every
+rem boot (WPBT). Switched off before Windows first starts; setup installs the parts you want silently.
+reg load HKLM\AWSYS %WL%:\Windows\System32\config\SYSTEM >> "%LOG%" 2>&1
+reg add "HKLM\AWSYS\ControlSet001\Control\Session Manager" /v DisableWpbtExecution /t REG_DWORD /d 1 /f >> "%LOG%" 2>&1
+reg unload HKLM\AWSYS >> "%LOG%" 2>&1
+
+set "FAILSTEP=STEP 4 (bcdboot)"
+>>"%ST%" echo STEP 4
+rem A stick built with the 2023-signed boot manager (the PC trusts Microsoft's 2023 certificate, maybe revoked the 2011 one)
+rem installs the 2023-signed boot manager too, so the new Windows starts on that PC (bcdboot /bootex, KB5025885)
+set "BEX="
+if exist "%U%\efi\boot\w11c-boot2023.txt" set "BEX=/bootex"
+bcdboot %WL%:\Windows /s %SL%: /f UEFI %BEX% >> "%LOG%" 2>&1
+if errorlevel 1 if defined BEX ( echo bcdboot /bootex failed, trying without it >> "%LOG%" & bcdboot %WL%:\Windows /s %SL%: /f UEFI >> "%LOG%" 2>&1 )
+if errorlevel 1 goto fail
+
+echo autowipe finished OK %date% %time% >> "%LOG%"
+copy /y "%LOG%" %WL%:\Windows\Panther\autowipe.log >nul 2>&1
+copy /y "%LOG%" "%USBLOG%" >nul 2>&1
+echo %date% %time% > "%U%\autowipe.done"
+echo.> X:\aw-done
+rem the window restarts the PC itself once it has shown that it's done
+if defined AW_GUI ( >>"%ST%" echo DONE& exit /b 0 )
+wpeutil reboot
+exit /b 0
+
+rem ---- the drive list in the window: you choose, the window writes the disk number (or N) to X:\aw-pick.txt
+:pick
+if not defined AW_GUI ( copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP !WHY! Nothing was erased.& exit /b 0 )
+del X:\aw-pick.txt 2>nul
+if defined WHY >>"%ST%" echo NOTE !WHY!
+set "LIST= "
+for /f "tokens=2,4,5" %%a in ('type X:\aw-disks.txt ^| find "  Disk "') do (
+    set "NUM=%%a"
+    for /f "delims=0123456789" %%z in ("%%a") do set "NUM="
+    if defined NUM if exist X:\aw-d%%a.txt (
+        set "OK=1"
+        type X:\aw-d%%a.txt | find /i "Boot Disk" | find /i ": Yes" >nul && set "OK="
+        set /a GB=%%b
+        if /i "%%c"=="TB" set /a GB=%%b*1024
+        if /i not "%%c"=="GB" if /i not "%%c"=="TB" set "OK="
+        rem Windows 11 needs 64 GB; smaller drives (and card readers with no card) aren't offered
+        if !GB! LSS 50 set "OK="
+        if defined OK (
+            set "PM=" & set "PB=" & set "PREV="
+            for /f "usebackq delims=" %%l in ("X:\aw-d%%a.txt") do (
+                set "L=%%l"
+                if "!L:~0,7!"=="Disk ID" if not defined PM set "PM=!PREV!"
+                if "!L:~0,4!"=="Type" if not defined PB for /f "tokens=2 delims=:" %%t in ("%%l") do set "PB=%%t"
+                set "PREV=%%l"
+            )
+            if defined PB set "PB=!PB:~1!"
+            if not defined PM set "PM=Disk %%a"
+            >>"%ST%" echo DISK %%a^|!PM!^|!PB!^|%%b %%c
+            set "LIST=!LIST!%%a "
+            echo offered disk %%a: !PM! !PB! %%b %%c >> "%LOG%"
+        )
+    )
+)
+if "%LIST%"==" " ( echo No drive to offer. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP No drive of 64 GB or more was found apart from the USB stick. Check Intel VMD/RAID in BIOS or rebuild with Check This PC.cmd so storage drivers are included. Nothing was erased.& exit /b 0 )
+>>"%ST%" echo PICK
+:pick_wait
+if exist X:\aw-pick.txt goto pick_read
+ping -n 2 127.0.0.1 >nul
+goto pick_wait
+:pick_read
+ping -n 2 127.0.0.1 >nul
+set "PICK=" & set /p PICK=<X:\aw-pick.txt
+if not defined PICK ( ping -n 3 127.0.0.1 >nul & set /p PICK=<X:\aw-pick.txt )
+if not defined PICK set "PICK=N"
+set "PICK=%PICK: =%"
+if /i "%PICK:~0,1%"=="N" ( echo Chose Windows Setup instead. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP You chose Windows Setup. Nothing was erased.& exit /b 0 )
+set "NUM=%PICK%"
+for /f "delims=0123456789" %%z in ("%PICK%") do set "NUM="
+if not defined NUM ( echo Bad pick "%PICK%". >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP Nothing was erased.& exit /b 0 )
+if "!LIST: %PICK% =!"=="!LIST!" ( echo Pick %PICK% wasn't offered. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP Nothing was erased.& exit /b 0 )
+set "TARGET=%PICK%"
+echo You chose disk %TARGET%. >> "%LOG%"
+goto go
+
+:fail
+echo FAILED at %FAILSTEP%. >> "%LOG%"
+copy /y "%LOG%" "%USBLOG%" >nul 2>&1
+>>"%ST%" echo FAIL Something went wrong at %FAILSTEP% after the drive was erased, so Windows needs installing again: choose Try again. Full log saved to X:\autowipe.log and %USBLOG% (Shift+F10 opens a command prompt).
+type "%LOG%"
+exit /b 0

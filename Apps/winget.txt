@@ -1,0 +1,9 @@
+# Extra apps to install from winget at first sign-in: one winget ID per line.
+# Lines starting with # are ignored. The Your apps page in the app keeps this up to date.
+OBSProject.OBSStudio    # OBS Studio
+VideoLAN.VLC    # VLC media player
+Proton.ProtonVPN    # Proton VPN
+Anthropic.Claude    # Claude
+qBittorrent.qBittorrent    # qBittorrent
+HypixelStudios.Hytale    # Hytale Launcher
+PrismLauncher.PrismLauncher    # Prism Launcher

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Win11 Magic Install for Linux: full GTK 4 USB builder & guided onboarding app.
+# Run from this folder:  ./win11-magic-install
+#   ./win11-magic-install --uninstall-launcher   removes it from the app launcher
+#   ./app/linux/make-usb.sh                      terminal version
+set -uo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+DESKTOP="$APPS_DIR/win11-magic-install.desktop"
+
+if [[ ${1:-} == --uninstall-launcher ]]; then
+    rm -f "$DESKTOP" "$APPS_DIR/win11-custom.desktop" "$ICON_DIR/win11-custom.svg"
+    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    echo "Win11 Magic Install is out of the app launcher."; exit 0
+fi
+
+PY=python3
+has_gtk() {
+    local p
+    for p in python3 /usr/bin/python3; do
+        if "$p" -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
+            PY=$p; return 0
+        fi
+    done
+    return 1
+}
+if ! has_gtk; then
+    if [[ -t 0 ]] && command -v pacman >/dev/null; then
+        echo "Installing what the window needs (python-gobject, gtk4)."
+        sudo pacman -S --needed --noconfirm python python-gobject gtk4 || exit 1
+    elif [[ -t 0 ]]; then
+        echo "Please install PyGObject and GTK 4 (Debian/Ubuntu: python3-gi gir1.2-gtk-4.0; Fedora: python3-gobject gtk4),"
+        echo "or use the terminal version: ./app/linux/make-usb.sh"; exit 1
+    else
+        notify-send -u critical "Win11 Magic Install" "Run ./win11-magic-install once in a terminal first, to install what the window needs." 2>/dev/null
+        exit 1
+    fi
+    has_gtk || { echo "GTK 4 still isn't usable from Python. The terminal version works without it: ./app/linux/make-usb.sh"; exit 1; }
+fi
+
+want="Exec=\"$HERE/win11-magic-install\""
+if [[ ! -f $DESKTOP ]] || ! grep -qxF "$want" "$DESKTOP"; then
+    mkdir -p "$APPS_DIR" "$ICON_DIR"
+    cp -f "$HERE/app/linux/win11-custom.svg" "$ICON_DIR/win11-custom.svg" 2>/dev/null || true
+    cat > "$DESKTOP" <<DESK
+[Desktop Entry]
+Type=Application
+Name=Win11 Magic Install
+GenericName=Windows 11 USB Builder
+Comment=Build a hands-free Windows 11 Pro USB stick with onboarding, tiling desktop, bar layouts, drivers and apps
+$want
+Icon=win11-custom
+Terminal=false
+Categories=System;Utility;
+Keywords=windows;usb;iso;installer;win11;magic;
+StartupWMClass=dev.win11magic.App
+DESK
+    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    [[ -t 1 ]] && echo "Added Win11 Magic Install to your app launcher."
+fi
+
+chmod +x "$HERE/app/linux/"*.sh "$HERE/app/linux/"*.py "$HERE/win11-magic-install" "$HERE/win11-custom" 2>/dev/null || true
+if [[ -t 1 && -z ${W11C_FOREGROUND:-} ]]; then
+    LOGD="${XDG_CACHE_HOME:-$HOME/.cache}/win11-custom"; mkdir -p "$LOGD"
+    setsid "$PY" -I "$HERE/app/linux/gui.py" "$@" > "$LOGD/app.log" 2>&1 < /dev/null &
+    pid=$!; disown
+    for _ in 1 2 3 4 5 6; do sleep 0.5; kill -0 "$pid" 2>/dev/null || break; done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "Win11 Magic Install is open."
+    elif grep -qi "error\|traceback" "$LOGD/app.log"; then
+        echo "Win11 Magic Install didn't start. What went wrong:"; tail -n 15 "$LOGD/app.log"; exit 1
+    else
+        echo "Win11 Magic Install was already open, so that window was brought to the front."
+    fi
+else
+    exec "$PY" -I "$HERE/app/linux/gui.py" "$@"
+fi

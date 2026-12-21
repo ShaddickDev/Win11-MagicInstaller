@@ -1,0 +1,46 @@
+{
+  "_about": "A few wallpapers per theme from popular GitHub wallpaper collections. Downloaded into Pictures\\Wallpapers as <theme>-<name>. Themes not listed use a wallpaper generated in their colours.",
+  "nord": [
+    "https://raw.githubusercontent.com/linuxdotexe/nordic-wallpapers/master/wallpapers/ign_mountains.png",
+    "https://raw.githubusercontent.com/linuxdotexe/nordic-wallpapers/master/wallpapers/ign_nordhills.png",
+    "https://raw.githubusercontent.com/linuxdotexe/nordic-wallpapers/master/wallpapers/nord_mountains.png"
+  ],
+  "tokyo-night": [
+    "https://raw.githubusercontent.com/atraxsrc/tokyonight-wallpapers/main/tokyonight/neon-city-5120x2880.png",
+    "https://raw.githubusercontent.com/atraxsrc/tokyonight-wallpapers/main/tokyonight/samurai-dark-2899x1631.jpg",
+    "https://raw.githubusercontent.com/atraxsrc/tokyonight-wallpapers/main/tokyonight/synthwave-bike-3840x2160.png"
+  ],
+  "catppuccin": [
+    "https://raw.githubusercontent.com/zhichaoh/catppuccin-wallpapers/main/landscapes/evening-sky.png",
+    "https://raw.githubusercontent.com/zhichaoh/catppuccin-wallpapers/main/landscapes/salty_mountains.png",
+    "https://raw.githubusercontent.com/zhichaoh/catppuccin-wallpapers/main/landscapes/shaded_landscape.png"
+  ],
+  "catppuccin-latte": [
+    "https://raw.githubusercontent.com/zhichaoh/catppuccin-wallpapers/main/landscapes/Clearday.jpg",
+    "https://raw.githubusercontent.com/zhichaoh/catppuccin-wallpapers/main/landscapes/Cloudsday.jpg",
+    "https://raw.githubusercontent.com/zhichaoh/catppuccin-wallpapers/main/landscapes/tropic_island_day.jpg"
+  ],
+  "gruvbox": [
+    "https://raw.githubusercontent.com/AngelJumbo/gruvbox-wallpapers/main/wallpapers/photography/cabin.png",
+    "https://raw.githubusercontent.com/AngelJumbo/gruvbox-wallpapers/main/wallpapers/photography/White-Mountain.jpg",
+    "https://raw.githubusercontent.com/AngelJumbo/gruvbox-wallpapers/main/wallpapers/minimalistic/great-wave-of-kanagawa-gruvbox.png"
+  ],
+  "everforest": [
+    "https://raw.githubusercontent.com/Apeiros-46B/everforest-walls/main/nature/fog_forest_1.png",
+    "https://raw.githubusercontent.com/Apeiros-46B/everforest-walls/main/nature/foggy_valley_1.png",
+    "https://raw.githubusercontent.com/Apeiros-46B/everforest-walls/main/nature/green_forest_1.png"
+  ],
+  "kanagawa": [
+    "https://raw.githubusercontent.com/AngelJumbo/gruvbox-wallpapers/main/wallpapers/minimalistic/great-wave-of-kanagawa-gruvbox.png"
+  ],
+  "rose-pine": [
+    "https://raw.githubusercontent.com/rose-pine/wallpapers/main/illustration/leafy-moon.png",
+    "https://raw.githubusercontent.com/rose-pine/wallpapers/main/illustration/block-wave-moon.png",
+    "https://raw.githubusercontent.com/rose-pine/wallpapers/main/illustration/tower-horizon.jpg"
+  ],
+  "matte-black": [
+    "https://raw.githubusercontent.com/dharmx/walls/main/monochrome/a_black_and_white_image_of_a_hill.jpg",
+    "https://raw.githubusercontent.com/dharmx/walls/main/monochrome/a_black_sand_with_white_foamy_waves.png",
+    "https://raw.githubusercontent.com/dharmx/walls/main/monochrome/a_bird_flying_over_a_mountain.jpg"
+  ]
+}

@@ -1,0 +1,134 @@
+.shell powershell
+
+# Hyprland / Omarchy-style keys. "win" is the Super key.
+# Windows' own Win+key shortcuts are switched off (NoWinKeys) so these win.
+# Tap Super or Super+Space for the launcher, Super+Alt+Space for the Omarchy menu,
+# Super+Escape for the system power menu, Super+K for keybindings, Super+Ctrl+V for clipboard history,
+# and Ctrl+Esc for the real Windows Start menu backup (Desktop-Shell handles low-level hooks).
+# Mouse (handled by Desktop-Shell): Super + left-drag moves/swaps, Super + right-drag resizes,
+# Super + scroll switches workspace. Super+N opens the bar's notifications.
+
+# Apps
+win + return            : Start-Process wt # terminal
+win + b                 : Start-Process 'https://duckduckgo.com' # browser
+win + e                 : if (Test-Path "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe") { Start-Process "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe" } else { Start-Process explorer } # file manager (Files)
+win + shift + f         : if (Test-Path "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe") { Start-Process "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe" } else { Start-Process explorer } # file manager (Files)
+win + shift + e         : Start-Process wt -ArgumentList 'yazi' # terminal file manager (Yazi)
+win + shift + t         : if (Get-Command btop.exe -ErrorAction SilentlyContinue) { Start-Process wt -ArgumentList 'btop' } else { Start-Process taskmgr } # activity monitor (btop / Task Manager)
+win + k                 : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Keybinds.exe' # show all keybindings
+win + shift + oem_2     : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Keybinds.ps1' # show all keybindings
+win + oem_2             : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Keybinds.ps1' # show all keybindings
+
+# Extras & Omarchy controls
+win + ctrl + space         : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Next-Wallpaper.ps1' # next wallpaper
+win + ctrl + shift + space : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Theme-Menu.ps1' # pick a theme
+win + shift + space        : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Set-Bar.ps1 -Toggle' # toggle status bar
+win + alt + b              : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe' bar # bar layout switcher
+win + back                 : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Toggle-Transparency.ps1' # toggle window transparency
+win + escape               : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe' system # power / system menu
+win + ctrl + l             : rundll32.exe user32.dll,LockWorkStation # lock the PC
+win + ctrl + c             : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe' capture # capture / trigger menu
+win + oem_comma            : cmd.exe /c type nul > "$env:LOCALAPPDATA\BarNotify\clear" # clear notifications
+win + shift + oem_comma    : cmd.exe /c type nul > "$env:LOCALAPPDATA\BarNotify\dnd" # toggle do not disturb
+print                      : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-RectangleRegion' } else { Start-Process 'ms-screenclip:' } # screenshot region
+shift + print              : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-PrintScreen' } else { Start-Process 'ms-screenclip:' } # screenshot full screen
+alt + print                : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-ActiveWindow' } else { Start-Process 'ms-screenclip:' } # screenshot active window
+win + shift + s            : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-RectangleRegion' } else { Start-Process 'ms-screenclip:' } # screenshot region
+win + alt + p              : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Performance-Mode.ps1 toggle' # performance mode on/off
+
+# Windows
+win + q                 : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Quit-App.ps1' # quit the app completely
+win + w                 : komorebic close
+win + m                 : komorebic minimize
+win + f                 : komorebic toggle-monocle # expand the window to fill the workspace (again to shrink)
+win + ctrl + f          : komorebic toggle-monocle # tiled fullscreen, keeps gaps and border
+win + alt + f           : & 'C:\Windows\Setup\Scripts\Win11 Magic Install F11.exe' # fullscreen (F11)
+win + t                 : komorebic toggle-float
+win + o                 : komorebic toggle-float # float / tile the window
+win + v                 : komorebic toggle-float # float / tile the window (Hyprland key)
+win + j                 : komorebic flip-layout horizontal # flip the split (like Hyprland togglesplit)
+win + shift + return    : komorebic promote
+
+# Focus / move (arrow keys)
+win + left              : komorebic focus left
+win + right             : komorebic focus right
+win + up                : komorebic focus up
+win + down              : komorebic focus down
+win + shift + left      : komorebic move left
+win + shift + right     : komorebic move right
+win + shift + up        : komorebic move up
+win + shift + down      : komorebic move down
+
+# Monitors
+win + alt + left        : komorebic cycle-move-to-monitor previous # move window to the left screen
+win + alt + right       : komorebic cycle-move-to-monitor next # move window to the right screen
+win + ctrl + alt + left : komorebic cycle-monitor previous # focus the left screen
+win + ctrl + alt + right : komorebic cycle-monitor next # focus the right screen
+
+# Stacks (like Hyprland groups)
+win + ctrl + left       : komorebic stack left
+win + ctrl + right      : komorebic stack right
+win + ctrl + up         : komorebic stack up
+win + ctrl + down       : komorebic stack down
+win + g                 : komorebic unstack
+win + alt + tab         : komorebic cycle-stack next
+win + alt + shift + tab : komorebic cycle-stack previous
+
+# Resize
+win + oem_plus          : komorebic resize-axis horizontal increase
+win + oem_minus         : komorebic resize-axis horizontal decrease
+win + shift + oem_plus  : komorebic resize-axis vertical increase
+win + shift + oem_minus : komorebic resize-axis vertical decrease
+
+# Layouts
+win + alt + l           : komorebic cycle-layout next # next tiling layout
+win + shift + r         : komorebic retile
+win + p                 : komorebic toggle-pause
+
+# Reload
+win + shift + c         : komorebic reload-configuration
+win + shift + o         : taskkill /f /im whkd.exe; Start-Process whkd -WindowStyle hidden
+
+# Workspaces (Hyprland style)
+win + 1                : komorebic focus-workspace 0
+win + 2                : komorebic focus-workspace 1
+win + 3                : komorebic focus-workspace 2
+win + 4                : komorebic focus-workspace 3
+win + 5                : komorebic focus-workspace 4
+win + 6                : komorebic focus-workspace 5
+win + 7                : komorebic focus-workspace 6
+win + 8                : komorebic focus-workspace 7
+win + 9                : komorebic focus-workspace 8
+win + 0                : komorebic focus-workspace 9
+
+win + shift + 1        : komorebic move-to-workspace 0
+win + shift + 2        : komorebic move-to-workspace 1
+win + shift + 3        : komorebic move-to-workspace 2
+win + shift + 4        : komorebic move-to-workspace 3
+win + shift + 5        : komorebic move-to-workspace 4
+win + shift + 6        : komorebic move-to-workspace 5
+win + shift + 7        : komorebic move-to-workspace 6
+win + shift + 8        : komorebic move-to-workspace 7
+win + shift + 9        : komorebic move-to-workspace 8
+win + shift + 0        : komorebic move-to-workspace 9
+
+win + shift + alt + 1   : komorebic send-to-workspace 0
+win + shift + alt + 2   : komorebic send-to-workspace 1
+win + shift + alt + 3   : komorebic send-to-workspace 2
+win + shift + alt + 4   : komorebic send-to-workspace 3
+win + shift + alt + 5   : komorebic send-to-workspace 4
+win + shift + alt + 6   : komorebic send-to-workspace 5
+win + shift + alt + 7   : komorebic send-to-workspace 6
+win + shift + alt + 8   : komorebic send-to-workspace 7
+win + shift + alt + 9   : komorebic send-to-workspace 8
+win + shift + alt + 0   : komorebic send-to-workspace 9
+
+# Scratchpad (like Hyprland's special workspace): workspace 10, shown and hidden with one key
+win + s                 : if ((komorebic query focused-workspace-index) -eq 9) { komorebic focus-last-workspace } else { komorebic focus-workspace 9 } # show / hide the scratchpad
+win + alt + s           : komorebic send-to-workspace 9 # send window to the scratchpad
+
+win + tab               : komorebic cycle-workspace next
+win + shift + tab       : komorebic cycle-workspace previous
+win + ctrl + tab        : komorebic focus-last-workspace
+win + shift + alt + left  : komorebic cycle-move-workspace-to-monitor previous
+win + shift + alt + right : komorebic cycle-move-workspace-to-monitor next

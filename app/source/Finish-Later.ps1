@@ -1,0 +1,326 @@
+# Finish-Later.ps1 - the rest of setup, after the restart, hidden, while you use the PC.
+# firstlogon.ps1 only waits for what the desktop needs, so the first restart comes after a few minutes.
+# This picks up everything else (written to later.json): the remaining apps, the Intel graphics driver,
+# MSI Center + AMD chipset driver, Discord/Spotify if they weren't done, all theme wallpapers, Windows
+# updates (never restarts the PC) and a restore point. Runs at each sign-in until it has finished once.
+# Log: C:\Windows\Setup\Scripts\finish-later.log
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+Start-Transcript -Path 'C:\Windows\Setup\Scripts\finish-later.log' -Append | Out-Null
+$S = 'C:\Windows\Setup\Scripts'
+# Only once first-sign-in setup has finished (or been finished off by its watchdog); never alongside it
+if (-not (Test-Path "$S\firstlogon.done")) { Stop-Transcript | Out-Null; exit }
+$failed = [System.Collections.Generic.List[string]]::new()
+# Normal admin prompts (UAC) are back, even if first-sign-in setup was cut short before it put them back
+$sys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+Set-ItemProperty $sys -Name ConsentPromptBehaviorAdmin -Value 5 -Type DWord -ErrorAction SilentlyContinue
+Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 1 -Type DWord -ErrorAction SilentlyContinue
+$later = Get-Content "$S\later.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+if (-not $later) { Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue; Stop-Transcript | Out-Null; exit }
+Start-Sleep -Seconds 20     # let the desktop finish starting first
+$online = $false
+for ($i = 0; $i -lt 120 -and -not $online; $i++) {
+    $online = [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' })
+    if (-not $online) { Start-Sleep -Seconds 5 }
+}
+$winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+if (-not $winget) { $winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" }
+if (-not (Test-Path $winget)) { $winget = $null }
+$intelGpu = [bool]$later.Intel
+
+# Windows updates (as SYSTEM, in the background; they install but never restart the PC)
+if ($later.Updates -and $online) {
+    try {
+        $wuAct = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $S\Update-Now.ps1"
+        $wuPr = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $wuSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName 'CustomWindowsUpdate' -Action $wuAct -Principal $wuPr -Settings $wuSet -Force | Out-Null
+        Start-ScheduledTask -TaskName 'CustomWindowsUpdate'
+    } catch { $failed.Add("Windows Update: $_") }
+}
+
+# Discord (Sunbird) and Spotify + Spicetify, if they didn't finish before the restart
+if ($later.User -and (Get-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue)) {
+    Start-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
+}
+
+# ---- started together: the Intel graphics driver download and MSI Center/AMD chipset
+$intelGpu = [bool](Get-CimInstance Win32_VideoController | Where-Object Name -match 'Intel')
+$intelJob = $null
+if ($online -and $intelGpu) {
+    $intelJob = Start-Job -ScriptBlock {
+        $ProgressPreference = 'SilentlyContinue'
+        $url = $null
+        try {
+            $page = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' `
+                -Uri 'https://www.intel.com/content/www/us/en/download/785597/intel-arc-iris-xe-graphics-windows.html'
+            $url = [regex]::Matches($page.Content, 'https://downloadmirror\.intel\.com/\d+/gfx_win_101\.\d+\.exe') |
+                ForEach-Object Value | Sort-Object { [int]([regex]::Match($_, 'gfx_win_101\.(\d+)').Groups[1].Value) } -Descending | Select-Object -First 1
+        } catch { }
+        if (-not $url) { $url = 'https://downloadmirror.intel.com/932273/gfx_win_101.9175.exe' }   # known-good fallback (Nov 2026)
+        $gfx = Join-Path $env:TEMP ([IO.Path]::GetFileName($url))
+        try { Invoke-WebRequest -UseBasicParsing -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -Uri $url -OutFile $gfx }
+        catch { return [pscustomobject]@{ Url = $url; Result = "download failed: $($_.Exception.Message)" } }
+        # Installs straight away, alongside the apps, instead of waiting for its turn
+        $sig = Get-AuthenticodeSignature $gfx
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Intel Corporation') {
+            Remove-Item $gfx -Force -ErrorAction SilentlyContinue
+            return [pscustomobject]@{ Url = $url; Result = "NOT installed: download signature was $($sig.Status) / $($sig.SignerCertificate.Subject)" }
+        }
+        $p = Start-Process $gfx -ArgumentList '--overwrite --silent' -Wait -PassThru -WindowStyle Hidden
+        Remove-Item $gfx -Force -ErrorAction SilentlyContinue
+        [pscustomobject]@{ Url = $url; Result = $(if ($p.ExitCode -in 0, 3010, 1641, 14) { 'ok' } else { "installer exit code $($p.ExitCode)" }) }
+    }
+}
+# MSI boards: the parts of MSI's own "Recommended Installer" you want (MSI Center, AMD chipset driver),
+# silently and in the background. The firmware's installer itself is switched off (WPBT, see specialize.ps1).
+# Realtek network and audio drivers come from Windows Update (the 'Windows updates' step), like MSI's do.
+$board = Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue
+$msiJob = $null
+if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-Star|MSI') {
+    $amdCpu = [bool](Get-CimInstance Win32_Processor | Where-Object Manufacturer -match 'AMD')
+    $msiJob = Start-Job -ArgumentList $winget, $amdCpu, "$($board.Product)" -ScriptBlock {
+        param($winget, $amdCpu, $product)
+        $ProgressPreference = 'SilentlyContinue'
+        $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+        $out = [System.Collections.Generic.List[string]]::new()
+        function Signed($file, $who) { $sig = Get-AuthenticodeSignature $file; $sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match $who }
+        # MSI Center: winget first (it checks the hash), MSI's own download if that fails
+        $mc = $false
+        if ($winget -and (Test-Path $winget)) {
+            & $winget install --id MSI.MSICenter --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
+            $mc = $LASTEXITCODE -in 0, -1978335189, -1978335135, 3010
+        }
+        if (-not $mc) {
+            try {
+                $dir = Join-Path $env:TEMP 'msicenter'; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                Invoke-WebRequest -UseBasicParsing -UserAgent $ua -Uri 'https://download-2.msi.com/uti_exe/desktop/MSI-Center.zip' -OutFile "$dir\mc.zip"
+                Expand-Archive "$dir\mc.zip" "$dir\x" -Force
+                $exe = Get-ChildItem "$dir\x" -Recurse -Filter '*.exe' | Sort-Object Length -Descending | Select-Object -First 1
+                if (-not $exe) { $out.Add('MSI Center: the download had no installer') }
+                elseif (-not (Signed $exe.FullName 'Micro-Star')) { $out.Add('MSI Center: NOT installed, the installer was not signed by MSI') }
+                else {
+                    $p = Start-Process $exe.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -Wait -PassThru -WindowStyle Hidden
+                    if ($p.ExitCode -ne 0) { $out.Add("MSI Center: installer exit code $($p.ExitCode)") }
+                }
+                Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+            } catch { $out.Add("MSI Center: $($_.Exception.Message)") }
+        }
+        # AMD chipset driver, newest from amd.com for this board's chipset (Windows Update has an older one)
+        if ($amdCpu) {
+            try {
+                $chip = [regex]::Match($product, '\b([ABX]\d{3}E?)\b').Groups[1].Value
+                if (-not $chip) { throw "couldn't tell the chipset from '$product'" }
+                $sock = if ([int]$chip.Substring(1, 3) -ge 600) { 'am5' } else { 'am4' }
+                $page = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -UserAgent $ua -Uri "https://www.amd.com/en/support/downloads/drivers.html/chipsets/$sock/$($chip.ToLower()).html"
+                $url = [regex]::Matches($page.Content, 'https://drivers\.amd\.com/drivers/amd_chipset_software_[0-9.]+\.exe') | ForEach-Object Value |
+                    Sort-Object { [version]([regex]::Match($_, '_(\d+\.\d+\.\d+(\.\d+)?)\.exe').Groups[1].Value) } -Descending | Select-Object -First 1
+                if (-not $url) { throw 'no download link on the AMD page' }
+                $f = Join-Path $env:TEMP ([IO.Path]::GetFileName($url))
+                Invoke-WebRequest -UseBasicParsing -UserAgent $ua -Headers @{ Referer = 'https://www.amd.com/' } -Uri $url -OutFile $f
+                if (-not (Signed $f 'Advanced Micro Devices')) { $out.Add('AMD chipset driver: NOT installed, the download was not signed by AMD') }
+                else {
+                    $p = Start-Process $f -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+                    if ($p.ExitCode -notin 0, 3010, 1641) { $out.Add("AMD chipset driver: installer exit code $($p.ExitCode)") }
+                }
+                Remove-Item $f -Force -ErrorAction SilentlyContinue
+            } catch { $out.Add("AMD chipset driver from amd.com skipped ($($_.Exception.Message)); Windows Update's version is used") }
+        }
+        $out
+    }
+}
+
+# The remaining apps, 6 at a time (a few slow installers never hold up the rest)
+$okCodes = @(0, -1978335189, -1978335135, -1978335215, 3010, 1641)
+if ($winget -and $online -and $later.Apps) {
+    $queue = [System.Collections.Generic.Queue[object]]::new()
+    foreach ($a in @($later.Apps)) { $queue.Enqueue([pscustomobject]@{ Id = $a.Id; Name = $a.Name; Try = 1 }) }
+    $running = @{}
+    while ($queue.Count -gt 0 -or $running.Count -gt 0) {
+        while ($queue.Count -gt 0 -and $running.Count -lt 6) {
+            $job = $queue.Dequeue()
+            $src = if ($job.Id -match '^[0-9A-Z]{12}$') { 'msstore' } else { 'winget' }
+            $p = Start-Process $winget -PassThru -WindowStyle Hidden -ArgumentList "install --id $($job.Id) --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+            [void]$p.Handle; $job | Add-Member -NotePropertyName Started -NotePropertyValue (Get-Date) -Force; $running[$p] = $job
+        }
+        Start-Sleep -Milliseconds 500
+        foreach ($p in @($running.Keys)) {
+            if (-not $p.HasExited) {
+                if (((Get-Date) - $running[$p].Started).TotalMinutes -lt 15) { continue }
+                try { & taskkill.exe /PID $p.Id /T /F | Out-Null } catch { }
+                $job = $running[$p]; $running.Remove($p); $failed.Add("$($job.Name) [winget id $($job.Id)]: its installer got stuck, so it was stopped"); continue
+            }
+            $job = $running[$p]; $running.Remove($p)
+            if ($okCodes -contains $p.ExitCode) { Write-Host "done   $($job.Name)" }
+            elseif ($job.Try -lt 3) { $job.Try++; $queue.Enqueue($job) }
+            else { $failed.Add("$($job.Name) [winget id $($job.Id), code $($p.ExitCode)]") }
+        }
+    }
+}
+
+# SignalRGB theme sync: if enabled, push the active theme palette once SignalRGB is installed
+$srgbMarker = Join-Path $env:USERPROFILE '.config\desktop-theme\signalrgb-sync'
+if ((Test-Path $srgbMarker) -and (Test-Path "$S\Sync-SignalRGB.ps1")) {
+    try { & "$S\Sync-SignalRGB.ps1" -Sync | Out-Null } catch { }
+}
+
+# The tiling desktop, if setup couldn't switch it on (its apps weren't in yet): komorebi, whkd, active bar (YASB or
+# native Win32 AppBar) and Flow Launcher get their sign-in links now and start straight away, as you (not elevated).
+if ($later.Desktop) {
+    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    $startup = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart'
+    New-Item -ItemType Directory -Force -Path $startup | Out-Null
+    $wsh = New-Object -ComObject WScript.Shell
+    function Find-Exe([string]$name, [string[]]$paths) {
+        $c = (Get-Command $name -ErrorAction SilentlyContinue).Source
+        if (-not $c) { $c = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+        $c
+    }
+    $cfg = Join-Path $env:USERPROFILE '.config'
+    $barLayoutFile = Join-Path $cfg 'desktop-theme\bar-layout'
+    $activeBar = (Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($activeBar) { $activeBar = $activeBar.Trim().ToLowerInvariant() }
+    if (-not $activeBar) { $activeBar = 'shibumi-top' }
+    $nativeBar = ($activeBar -like 'native-*')
+    $want = [ordered]@{
+        komorebi = @((Find-Exe 'komorebic.exe' @("$env:ProgramFiles\komorebi\bin\komorebic.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\komorebic.exe")), 'conhost.exe', '--headless "{0}" start')
+        whkd     = @((Find-Exe 'whkd.exe' @("$env:ProgramFiles\whkd\bin\whkd.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\whkd.exe")), 'conhost.exe', '--headless "{0}"')
+        flow     = @((Find-Exe 'Flow.Launcher.exe' @("$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe", "$env:ProgramFiles\FlowLauncher\Flow.Launcher.exe")), '{0}', '')
+    }
+    if (-not $nativeBar) {
+        $want['yasb'] = @((Find-Exe 'yasb.exe' @("$env:ProgramFiles\YASB\yasb.exe", "${env:ProgramFiles(x86)}\YASB\yasb.exe", "$env:LOCALAPPDATA\Programs\YASB\yasb.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\yasb.exe")), '{0}', '')
+    }
+    if (-not (Test-Path "$cfg\komorebi\komorebi.json") -and (Test-Path 'C:\Windows\Setup\Files\komorebi\komorebi.json')) {
+        New-Item -ItemType Directory -Force -Path "$cfg\komorebi" | Out-Null; Copy-Item 'C:\Windows\Setup\Files\komorebi\komorebi.json' "$cfg\komorebi" -Force
+    }
+    if (-not (Test-Path "$cfg\whkdrc") -and (Test-Path 'C:\Windows\Setup\Files\whkd\whkdrc')) { Copy-Item 'C:\Windows\Setup\Files\whkd\whkdrc' "$cfg\whkdrc" -Force }
+    [Environment]::SetEnvironmentVariable('KOMOREBI_CONFIG_HOME', "$cfg\komorebi", 'User')
+    foreach ($n in $want.Keys) {
+        $exe, $target, $arg = $want[$n]
+        $lnkPath = Join-Path $startup "$n.lnk"
+        if (-not $exe) { $failed.Add("Desktop: $n is still not installed (Win11 Magic Install app > Run setup again)"); continue }
+        $needLink = -not (Test-Path $lnkPath)
+        if (-not $needLink -and $n -eq 'yasb') {
+            try { $curTarget = $wsh.CreateShortcut($lnkPath).TargetPath; if ($curTarget -like '*Win11 Magic Install Bar*') { $needLink = $true } } catch { $needLink = $true }
+        }
+        if ($needLink) {
+            $l = $wsh.CreateShortcut($lnkPath); $l.TargetPath = ($target -f $exe); $l.Arguments = ($arg -f $exe); $l.WindowStyle = 7; $l.Save()
+            Write-Host "desktop: $n switched on"
+        }
+        $proc = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = 'yasb'; flow = 'Flow.Launcher' }[$n]
+        if (-not (Get-Process $proc -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$lnkPath`"" }
+    }
+    if ($nativeBar) {
+        Get-Process -Name 'yasb' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        if (-not (Get-Process -Name 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)) {
+            if (Test-Path "$S\Build-Tools.ps1") { try { & "$S\Build-Tools.ps1" | Out-Null } catch { } }
+            if (Test-Path "$S\Set-Bar.ps1") {
+                try { & "$S\Set-Bar.ps1" $activeBar | Out-Null } catch { $failed.Add("Desktop: native bar ($activeBar) could not start: $_") }
+            } else {
+                $barExe = "$S\Win11 Magic Install Bar.exe"
+                $edge = $activeBar.Substring(7)
+                $barLnk = Join-Path $startup 'yasb.lnk'
+                if (Test-Path $barExe) {
+                    $l = $wsh.CreateShortcut($barLnk); $l.TargetPath = $barExe; $l.Arguments = "--edge $edge"; $l.WindowStyle = 7; $l.Save()
+                    Start-Process explorer.exe -ArgumentList "`"$barLnk`""
+                } else {
+                    $failed.Add('Desktop: Win11 Magic Install Bar.exe is missing (Win11 Magic Install app > Run setup again)')
+                }
+            }
+        }
+    } elseif ((Test-Path "$S\Set-Bar.ps1") -and -not (Get-Process -Name 'yasb' -ErrorAction SilentlyContinue)) {
+        try { & "$S\Set-Bar.ps1" $activeBar | Out-Null } catch { }
+    }
+    # Ensure ShareX, Everything, Flow plugins, and sign-in autostart links are wired even after an offline/partial firstlogon
+    if (Test-Path "$S\Setup-Extras.ps1") {
+        try { & "$S\Setup-Extras.ps1" | Out-Null } catch { }
+    }
+    if (Test-Path "$S\Set-Autostart.ps1") {
+        try { & "$S\Set-Autostart.ps1" | Out-Null } catch { }
+    }
+}
+
+# Proton VPN: winget already checks the installer's SHA-256 against the manifest; also make sure
+# what got installed is really signed by Proton AG, and remove it if not.
+$pvpn = Get-ChildItem "$env:ProgramFiles\Proton" -Recurse -Filter 'ProtonVPN*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($pvpn) {
+    $sig = Get-AuthenticodeSignature $pvpn.FullName
+    if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'Proton') {
+        Write-Host "  Proton VPN signature OK ($($sig.SignerCertificate.Subject))"
+    } else {
+        $failed.Add("Proton VPN removed: its signature was not a valid Proton AG one ($($sig.Status))")
+        if ($winget) { & $winget uninstall --id Proton.ProtonVPN --exact --silent --accept-source-agreements | Out-Null }
+    }
+}
+
+
+if ($intelJob) {
+    try {
+        $dl = Receive-Job $intelJob -Wait -AutoRemoveJob -ErrorAction Stop | Select-Object -Last 1
+        if (-not $dl) { throw 'download did not finish' }
+        if ($dl.Result -ne 'ok') { $failed.Add("Intel graphics driver: $($dl.Result)") }
+        else { & "$S\Set-Displays.ps1" }   # a new driver can reset refresh rates: set them again
+    } catch { $failed.Add("Intel graphics driver: $_ (get it from intel.com > Intel Arc & Iris Xe Graphics)") }
+}
+if ($msiJob) {
+    try { foreach ($m in @(Receive-Job $msiJob -Wait -AutoRemoveJob)) { if ($m) { $failed.Add([string]$m) } } }
+    catch { $failed.Add("MSI Center / AMD chipset: $_") }
+}
+
+# Screens once more: Windows Update has usually put the real graphics driver in by now, which brings the high
+# refresh rates (the sign-in task keeps checking until it has)
+$wu = Get-ScheduledTask -TaskName 'CustomWindowsUpdate' -ErrorAction SilentlyContinue
+$until = (Get-Date).AddMinutes(45)
+while ($wu -and $wu.State -eq 'Running' -and (Get-Date) -lt $until) { Start-Sleep -Seconds 15; $wu = Get-ScheduledTask -TaskName 'CustomWindowsUpdate' -ErrorAction SilentlyContinue }
+try { & "$S\Set-Displays.ps1" -AtLogon | Out-Null } catch { }
+
+# Wallpapers for every theme, so switching themes changes the wallpaper straight away
+try { & "$S\Get-Wallpapers.ps1" -All | Out-Null } catch { }
+
+# PSWindowsUpdate module for topgrade ("update" command), deferred from firstlogon for faster desktop arrival
+if ($online -and -not (Get-Module -ListAvailable -Name PSWindowsUpdate -ErrorAction SilentlyContinue)) {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers | Out-Null
+        Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+        Install-Module PSWindowsUpdate -Force -Scope AllUsers -AllowClobber
+    } catch { $failed.Add("PSWindowsUpdate module: $_ (run: Install-Module PSWindowsUpdate)") }
+}
+
+# Discord/Spotify: wait for them if they were still going
+if ($later.User) {
+    $deadline = (Get-Date).AddMinutes(30)
+    while ((Get-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue).State -eq 'Running' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5 }
+    Unregister-ScheduledTask -TaskName 'CustomUserSetup' -Confirm:$false -ErrorAction SilentlyContinue
+    $up = Join-Path $env:LOCALAPPDATA 'userphase-problems.txt'
+    if (Test-Path $up) { Get-Content $up | ForEach-Object { $failed.Add($_) } }
+}
+try { & "$S\Tune.ps1" | Out-Null } catch { }   # keeps the newly installed apps out of startup
+
+# Restore point, so later tweaks can be rolled back
+# (Windows' restore point service can hang for a long time: it gets 5 minutes, then setup moves on)
+$rp = Start-Job -ScriptBlock {
+    Enable-ComputerRestore -Drive 'C:\'
+    New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore' -Name SystemRestorePointCreationFrequency -Value 0 -PropertyType DWord -Force | Out-Null
+    Checkpoint-Computer -Description 'Win11 Magic Install finished' -RestorePointType MODIFY_SETTINGS -ErrorAction Stop
+}
+if (-not (Wait-Job $rp -Timeout 300)) { Stop-Job $rp; $failed.Add('Restore point: Windows took too long, skipped (make one later: Start > "Create a restore point")') }
+elseif ($rp.State -eq 'Failed') { $failed.Add("Restore point: $($rp.ChildJobs[0].JobStateInfo.Reason.Message)") }
+Remove-Job $rp -Force -ErrorAction SilentlyContinue
+
+if ($online) {
+    # Done for good: never runs again
+    Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item "$S\later.json" -Force -ErrorAction SilentlyContinue
+}
+$prob = Join-Path ([Environment]::GetFolderPath('Desktop')) 'SETUP-PROBLEMS.txt'
+if ($failed.Count -gt 0) { Add-Content $prob $failed }
+# One quiet note when it's all in
+try {
+    $msg = if ($failed.Count) { "Everything else is installed. $($failed.Count) thing(s) need a look: SETUP-PROBLEMS.txt on the desktop." } else { 'All your apps are installed.' }
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true
+    $n.ShowBalloonTip(8000, 'Setup finished in the background', $msg, 'Info'); Start-Sleep -Seconds 8; $n.Dispose()
+} catch { }
+Stop-Transcript | Out-Null

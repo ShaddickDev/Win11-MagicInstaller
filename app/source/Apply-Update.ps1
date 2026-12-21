@@ -1,0 +1,191 @@
+# Apply-Update.ps1 -Source <folder>  - quick update of an installed PC from a newer build, in about 20 seconds.
+# Runs elevated (as you). Copies the newer scripts and desktop settings into place, re-applies your theme and
+# the privacy/speed settings, and restarts the desktop helpers. Apps are not reinstalled and nothing restarts
+# the PC. (For a full re-run of setup, use "Run setup again".)
+#   <folder> is the build's app\source folder, or the extracted win11-magic-install folder, or a win11-magic-install zip.
+param([Parameter(Mandatory)][string]$Source)
+$ErrorActionPreference = 'Continue'
+$S = 'C:\Windows\Setup\Scripts'; $F = 'C:\Windows\Setup\Files'
+$log = Join-Path $S 'update-desktop.log'
+$result = Join-Path $S 'update-desktop.done'
+Remove-Item $result -Force -ErrorAction SilentlyContinue
+Start-Transcript -Path $log -Force | Out-Null
+$problems = New-Object System.Collections.Generic.List[string]
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+try {
+    # ---------------------------------------------------------------- find the build
+    if ($Source -like '*.zip') {
+        $tmp = Join-Path $env:TEMP 'w11-update'
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        Expand-Archive -LiteralPath $Source -DestinationPath $tmp -Force
+        $Source = $tmp
+    }
+    $src = Get-ChildItem -LiteralPath $Source -Recurse -Filter 'firstlogon.ps1' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Directory.Name -eq 'source' } | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
+    if (-not $src) { throw "No build found in $Source (expected app\source\firstlogon.ps1)" }
+    Write-Host "Updating from $src"
+
+    # ---------------------------------------------------------------- scripts and stored settings
+    New-Item -ItemType Directory -Force -Path $S, "$F\komorebi", "$F\whkd", "$F\yasb" | Out-Null
+    Get-ChildItem -LiteralPath $src -File | Where-Object { ($_.Extension -in '.ps1', '.json', '.cs' -or $_.Name -eq 'menu.txt') -and $_.Name -notin 'Setup-YubiKey.ps1', 'profile.json' } |
+        ForEach-Object { Copy-Item $_.FullName (Join-Path $S $_.Name) -Force }
+    Copy-Item (Join-Path $src 'Setup-YubiKey.ps1') "$F\Setup-YubiKey.ps1" -Force -ErrorAction SilentlyContinue
+    Copy-Item (Join-Path $src 'config\komorebi\komorebi.json') "$F\komorebi\" -Force
+    Copy-Item (Join-Path $src 'config\whkd\whkdrc') "$F\whkd\" -Force
+    Copy-Item (Join-Path $src 'config\yasb\config.yaml'), (Join-Path $src 'config\yasb\styles.css') "$F\yasb\" -Force
+    $srcLayouts = Join-Path $src 'config\yasb\layouts'
+    if (Test-Path $srcLayouts) {
+        New-Item -ItemType Directory -Force -Path "$F\yasb\layouts" | Out-Null
+        Copy-Item (Join-Path $srcLayouts '*') "$F\yasb\layouts\" -Recurse -Force
+    }
+
+    # ---------------------------------------------------------------- your desktop settings
+    $cfg = Join-Path $env:USERPROFILE '.config'
+    $komoHome = [Environment]::GetEnvironmentVariable('KOMOREBI_CONFIG_HOME', 'User'); if (-not $komoHome) { $komoHome = Join-Path $cfg 'komorebi' }
+    $yasbHome = Join-Path $cfg 'yasb'
+    $themeState = Join-Path $cfg 'desktop-theme'
+    New-Item -ItemType Directory -Force -Path $komoHome, $yasbHome, $themeState | Out-Null
+    $hz = (Get-CimInstance Win32_VideoController | Measure-Object CurrentRefreshRate -Maximum).Maximum
+    if (-not $hz -or $hz -lt 60) { $hz = 60 }
+    $kj = Join-Path $komoHome 'komorebi.json'
+    [IO.File]::WriteAllText($kj, ([IO.File]::ReadAllText("$F\komorebi\komorebi.json") -replace '"fps":\s*\d+', "`"fps`": $hz"), $utf8)
+    Copy-Item "$F\whkd\whkdrc" (Join-Path $cfg 'whkdrc') -Force
+    if (Test-Path "$F\yasb\layouts") {
+        New-Item -ItemType Directory -Force -Path "$yasbHome\layouts" | Out-Null
+        Copy-Item "$F\yasb\layouts\*" "$yasbHome\layouts\" -Recurse -Force
+    }
+    $wallDir = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Wallpapers'
+    $barLayoutFile = Join-Path $themeState 'bar-layout'
+    $activeBar = (Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (-not $activeBar) { $activeBar = 'shibumi-top' }
+    $activeBar = $activeBar.Trim()
+    if (-not (Test-Path $barLayoutFile)) { [IO.File]::WriteAllText($barLayoutFile, $activeBar, $utf8) }
+    $barWasRunning = [bool](Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    # Build tools first so Set-Bar.ps1 and shortcut checks see the latest native executables
+    try { & "$S\Build-Tools.ps1" | Out-Host } catch { }
+    if (Test-Path "$S\Set-Bar.ps1") {
+        try { & "$S\Set-Bar.ps1" $activeBar | Out-Host } catch {
+            Write-Host "Set-Bar.ps1 fallback: $_" -ForegroundColor Yellow
+            [IO.File]::WriteAllText((Join-Path $yasbHome 'config.yaml'), ([IO.File]::ReadAllText("$F\yasb\config.yaml") -replace '__WALLPAPERS__', ($wallDir -replace '\\', '\\')), $utf8)
+            Copy-Item "$F\yasb\styles.css" $yasbHome -Force
+        }
+    } else {
+        [IO.File]::WriteAllText((Join-Path $yasbHome 'config.yaml'), ([IO.File]::ReadAllText("$F\yasb\config.yaml") -replace '__WALLPAPERS__', ($wallDir -replace '\\', '\\')), $utf8)
+        Copy-Item "$F\yasb\styles.css" $yasbHome -Force
+    }
+    try { & "$S\Set-Weather.ps1" | Out-Host } catch { }   # weather shown only when a key is set
+    Write-Host 'Desktop settings copied.'
+
+    # Your theme again (recolours the new komorebi/bar files). Spotify is left alone.
+    $theme = (Get-Content "$cfg\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (-not $theme) { $theme = 'nord' }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$S\Set-Theme.ps1" $theme.Trim() -NoSpotify | Out-Host
+
+    # Privacy and speed settings
+    try { & "$S\Tune.ps1" | Out-Host } catch { $problems.Add("Tune: $_") }
+
+    # ---------------------------------------------------------------- startup entries (older installs)
+    & "$S\Set-Autostart.ps1" | Out-Host   # moves older Startup-folder entries and adds the sign-in task
+    $startup = (Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart')
+    $wsh = New-Object -ComObject WScript.Shell
+    function Link([string]$name, [string]$target, [string]$arguments) {
+        $l = $wsh.CreateShortcut((Join-Path $startup "$name.lnk")); $l.TargetPath = $target; $l.Arguments = $arguments; $l.WindowStyle = 7; $l.Save()
+    }
+    $komorebic = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
+    if (-not $komorebic) { $komorebic = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
+    $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
+    if (-not $whkd) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
+    if (Test-Path $komorebic) { Link 'komorebi' 'conhost.exe' "--headless `"$komorebic`" start" } else { $problems.Add('komorebi is not installed: use Run setup again') }
+    if (Test-Path $whkd) { Link 'whkd' 'conhost.exe' "--headless `"$whkd`"" } else { $problems.Add('whkd is not installed: use Run setup again') }
+    # Theme picker for the bar's palette button and the Control Center "Theme" button: dropdown under the icon when built
+    New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
+    $l = $wsh.CreateShortcut('C:\ProgramData\CustomDesktop\Theme.lnk')
+    if (Test-Path "$S\Win11 Magic Install Themes.exe") {
+        $l.TargetPath = "$S\Win11 Magic Install Themes.exe"; $l.Arguments = ''
+    } else {
+        $l.TargetPath = 'conhost.exe'; $l.Arguments = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Page theme'
+    }
+    $l.WindowStyle = 1; $l.Save()
+    # Start Menu Desktop shortcuts
+    $programs = Join-Path ([Environment]::GetFolderPath('Programs')) 'Desktop'
+    New-Item -ItemType Directory -Force -Path $programs | Out-Null
+    $barLnk = $wsh.CreateShortcut((Join-Path $programs 'Bar layout.lnk'))
+    if (Test-Path "$S\Win11 Magic Install Menu.exe") {
+        $barLnk.TargetPath = "$S\Win11 Magic Install Menu.exe"; $barLnk.Arguments = 'bar'; $barLnk.WindowStyle = 1
+    } else {
+        $barLnk.TargetPath = 'conhost.exe'; $barLnk.Arguments = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Page bar'; $barLnk.WindowStyle = 1
+    }
+    $barLnk.Save()
+    if (Test-Path "$S\Win11 Magic Install Menu.exe") {
+        $omLnk = $wsh.CreateShortcut((Join-Path $programs 'System menu.lnk'))
+        $omLnk.TargetPath = "$S\Win11 Magic Install Menu.exe"; $omLnk.Arguments = ''; $omLnk.WindowStyle = 1; $omLnk.Save()
+    }
+    if (Test-Path "$S\Win11 Magic Install Keybinds.exe") {
+        $kbLnk = $wsh.CreateShortcut((Join-Path $programs 'Keybindings.lnk'))
+        $kbLnk.TargetPath = "$S\Win11 Magic Install Keybinds.exe"; $kbLnk.Arguments = ''; $kbLnk.WindowStyle = 1; $kbLnk.Save()
+    }
+    # Wi-Fi, Bluetooth and Airplane buttons in the bar switch the radios directly (Radios.ps1), no Windows flyout
+    New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
+    foreach ($r in @(@('WiFi', 'wifi'), @('Bluetooth', 'bluetooth'), @('Airplane', 'airplane'))) {
+        $l = $wsh.CreateShortcut("C:\ProgramData\CustomDesktop\$($r[0]).lnk")
+        $l.TargetPath = 'conhost.exe'; $l.Arguments = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Radios.ps1 $($r[1])"
+        $l.WindowStyle = 7; $l.Save()
+    }
+    Link 'notify' 'conhost.exe' "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $S\Notify-Bar.ps1"
+
+    # ---------------------------------------------------------------- restart the desktop helpers
+    Write-Host 'Restarting the desktop helpers...'
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match 'Notify-Bar\.ps1|Desktop-Shell\.ps1' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Get-Process whkd -ErrorAction SilentlyContinue | Stop-Process -Force
+    if (Get-Process komorebi -ErrorAction SilentlyContinue) { & $komorebic stop 2>$null | Out-Null; Start-Sleep -Milliseconds 800 }
+    Get-Process komorebi -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Milliseconds 500
+    foreach ($n in 'komorebi', 'whkd', 'notify') {
+        $l = Join-Path $startup "$n.lnk"
+        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }   # via Explorer: runs as you, not elevated
+    }
+    try {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $S\Desktop-Shell.ps1"
+        $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
+        $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
+        $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+        $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
+        Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
+    } catch { }
+    Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
+    # Clipboard history, Everything file search, ShareX screenshots (installs what's missing)
+    try { foreach ($p in @(& "$S\Setup-Extras.ps1")) { if ($p -like 'PROBLEM: *') { $problems.Add($p.Substring(9)) } } } catch { $problems.Add("Extras: $_") }
+    $nativeActive = ($activeBar -like 'native-*')
+    if ($nativeActive) {
+        Get-Process yasb -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 250
+        $barExe = "$S\Win11 Magic Install Bar.exe"
+        if (Test-Path $barExe) {
+            $edge = $activeBar.Substring(7)
+            $barLnk = Join-Path $startup 'yasb.lnk'
+            Link 'yasb' $barExe "--edge $edge"
+            if (Test-Path $barLnk) { Start-Process explorer.exe -ArgumentList "`"$barLnk`"" }
+            else { Start-Process -FilePath $barExe -ArgumentList "--edge $edge" -ErrorAction SilentlyContinue }
+        }
+    } else {
+        if ($barWasRunning -or (Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)) {
+            Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 200
+        }
+        $yasbc = (Get-Command yasbc.exe -ErrorAction SilentlyContinue).Source
+        if ($yasbc -and (Get-Process yasb -ErrorAction SilentlyContinue)) { & $yasbc reload 2>$null | Out-Null }
+        else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" } }
+    }
+    for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
+    if (-not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $problems.Add('komorebi did not start (see %TEMP%\komorebi_plaintext.log.*)') }
+    if (-not (Get-Process whkd -ErrorAction SilentlyContinue)) { $problems.Add('whkd did not start') }
+} catch { $problems.Add("$_") }
+
+$text = if ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }
+Write-Host $text
+Stop-Transcript | Out-Null
+Set-Content $result $text

@@ -1,0 +1,43 @@
+# Changelog
+
+## 2.0.0 — Win11 Magic Install
+
+- **Unattended WinPE install & driver setup fixes (`autowipe.cmd`, `make-usb.sh`, `make-usb.ps1`, `fetch-drivers.py`):**
+  - **Pre-load WinPE storage drivers immediately (`drvload`)** from `$WinPEDriver$` before `diskpart` scans disks, so Intel VMD/RST and AMD RAID NVMe drives are visible instead of falling through to Windows Setup's "Install driver to show hardware" screen.
+  - **Copy `Drivers\` and `Apps\` onto `Windows\Setup\` before rebooting** in `autowipe.cmd` Step 3, so unplugging the USB stick when the screen goes dark no longer drops drivers or `winget.txt` apps.
+  - **Fixed storage driver classification (`$WinPEDriver$` vs `Drivers\`):** both Windows (`make-usb.ps1`) and Linux (`fetch-drivers.py`) now inspect every `.inf` in a driver folder, strip quotes on `Class="SCSIAdapter"`, expand Intel VMD (11th–15th gen / Core Ultra) + AMD RAID PCI IDs, and stop misrouting multi-INF storage packs out of `$WinPEDriver$`.
+  - **Persistent WinPE diagnostics (`autowipe-last.log`):** every `SKIP`, `FAIL`, and `DONE` copies `X:\autowipe.log` (including full `diskpart` details and exact failing step) back onto the USB stick so failures are immediately diagnosable.
+  - **Fixed `aw-start.cmd` (`v3`) & `make-usb.sh` `.esd` precedence bug:** waits up to 3 minutes, uses `start "" /wait` with `autowipe.cmd` fallback, prevents `X:\setup.exe` from flashing during reboot (`X:\aw-done`), and validates zero unresolved `__W11C_*__` placeholders + well-formed XML before writing `autounattend.xml`.
+- **Full Win11 Magic Install desktop suite (`build.py` — 60 embedded files):**
+  - Merged all Dec 21 upgrades: `Bar.cs` (native Win32 AppBar), `Launcher.cs`, `Keybinds.cs`, `Set-Bar.ps1`, 6 YASB layouts (`islands-top`, `shibumi-top/bottom`, `omarchy-top/bottom`, `dock-bottom`) + 4 native bar positions, `Scan-Hardware.ps1`, `Sync-SignalRGB.ps1`, `Toggle-Transparency.ps1`, and upgraded `SetupUI.cs` (built-in Wi-Fi picker).
+- **Upgraded 7-Step Guided Onboarding & USB Health Diagnostics (`gui.py`, `w11c.py`, `check-pc.ps1`):**
+  - New **Desktop & bar style** onboarding step (10 bar layouts, SignalRGB theme sync, offline AltGr voice dictation via Handy).
+  - Upgraded **Apps & peripherals** step with all 7 built-in toggles (Discord + Sunbird, Spotify + Spicetify, Steam, Hytale, Minecraft / Prism + Java, Yubico Authenticator, Proton VPN) and live USB hardware peripheral recommendations.
+  - New **Check USB stick** diagnostics sheet showing boot manager cert (2011 vs 2023), `$WinPEDriver$` / `Drivers\` counts, `target.txt`, `autounattend.xml` validity, `Apps/winget.txt`, and `autowipe-last.log`.
+
+## 1.1.0
+
+- **Guided setup in the Windows app:** six steps (Welcome, Which PC, You, Drive, Apps, Make the stick), the same as the Linux app. It opens by itself the first time, and from the Guided setup button after that. Every step saves as you go, "Another PC" reads the check from Check This PC.cmd (it finds it on a plugged-in stick by itself), and the last step shows every choice with an Edit button before Erase and build. When the stick is ready, the app says what happens next and offers Restart into the installer.
+- **Guided setup in the Linux app:** the same six steps as the Windows app, opening by itself the first time. "Read the check" finds pc-check.json on a plugged-in stick by itself, the last step finds the USB stick as you plug it in, and a stick for another PC ends with what to do on that PC.
+- **Win11 Custom for Linux:** the same app as `Win11 Custom.exe`, in a window: status panel, Build the USB stick, Download Windows 11, Restart into the installer, Your apps (winget search from winget's own package list), Your PC, Format USB stick, Folder watcher, Read me, Log and Apps folder. Start it with `./win11-custom`; it adds itself to the app launcher. It asks for your password once, like the admin prompt on Windows, and shows the same progress steps.
+- **Build on one PC, install on another:** `Check This PC.cmd` (or `w11c.py pc-check` on Linux), run on the PC Windows goes on, saves that PC's drives, the hardware IDs that need drivers and its Secure Boot state. A stick built for it gets that PC's network, Wi-Fi, Bluetooth and RAID/VMD drivers from the Microsoft Update Catalog (not the building PC's), and its drive list for Install onto, named as the installer sees them. The Windows app does the same now: a stick for another PC gets that PC's drivers from the catalog, and the build stops with a clear message if that PC has revoked the 2011 certificate but doesn't trust the 2023 one yet.
+- **Secure Boot 2023 certificates:** a stick for a PC that trusts "Windows UEFI CA 2023" (or has revoked the 2011 certificate) starts with the 2023-signed boot manager from Windows' own boot image, like Microsoft's `Make2023BootableMedia.ps1`, and the automatic install sets the new Windows up with it (`bcdboot /bootex`).
+- **Linux builds hand their files back to you:** `.work`, the log and the custom ISO were left owned by root after a build, so the next download as you failed. Fixed.
+- **Drivers no longer force a full rebuild:** switching between this PC's drivers and another PC's reuses the Windows image and only swaps the drivers.
+
+## 1.0.0 (first public release)
+
+- **Your PC page:** account name, computer name, region, time zone, the drive to install on (or choose in Windows Setup) and main screen. Saved in `profile.json` in the app's folder.
+- **Your apps page:** results appear as you type; add apps with one click, add installer files, remove anything. Added apps and installer files are listed separately. No text files to edit.
+- **Add ISO:** pick an ISO you downloaded, or drag it onto the window. It stays where it is; nothing is copied.
+- **Only the apps you add:** games, chat, music and the rest are no longer built in; add them in Your apps. Spotify is installed as you, Yubico Authenticator gets its SSH helper. Discord with Sunbird and Spotify with Spicetify are optional tiles on Your PC.
+- **Safe automatic install:** the installer only erases the drive you picked (same model, connection and size), after a 10-second countdown. Nothing picked means Windows' normal disk screen.
+- **Windows download in your language**, from Microsoft's update servers (the Media Creation Tool's source) with checksum checks. Fixed: these downloads always failed before, because the app forced HTTPS, which those servers refuse.
+- **The stick always starts.** Fixed: a stick built from Microsoft's download stopped at a blue Recovery screen (winload.efi, 0xc000000f), because the installer's start-up image was built from the wrong part of the download. The right part is now picked by its exact name, the start-up image is checked before the stick is written, and the start-up files are checked by SHA-256 after copying.
+- **The automatic install really runs.** Fixed: the drive check used a tool that isn't inside Windows Setup, so it never found the drive and always fell back to Windows' own disk screen. The installer window also waits up to a minute for the stick to appear. Tested start to finish in a virtual PC with Secure Boot on.
+- **Build the stick from Linux, start to finish.** `make-usb.sh` now asks the same Your PC questions as the app (account, computer name, region, time zone, the drive to install onto, main screen, custom installs), downloads Windows 11 from Microsoft when there is no ISO, makes the stick start in the Nord installer window, carries over your Wi-Fi from iwd or NetworkManager, and can restart straight into the stick. It works however you start it (from the main folder or from inside `app/linux`).
+- **Hardware detected per PC:** Intel graphics driver only with Intel graphics, MSI Center and the AMD chipset driver only on MSI boards.
+- **Monitors:** your main screen if you pick one, otherwise Windows' own arrangement. New windows open on the screen your mouse is on.
+- **Setup always finishes:** a watchdog, time limits on every step, and anything slow carries on in the background after the restart.
+- **Only the exe:** the app's files now live in `%LOCALAPPDATA%\Win11 Custom` instead of a folder next to the exe. An old folder is moved over and removed automatically.
+- The app no longer flickers while it checks for ISOs and USB sticks.
