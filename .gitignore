@@ -3,16 +3,16 @@
 *.esd
 *.wim
 *.swm
-.work/
-make-usb.log
-autowipe-last.log
-pc-check.json
-profile.json
-Wifi/
+/.work/
+/make-usb.log
+/autowipe-last.log
+/pc-check.json
+/profile.json
+/Wifi/
 
 # Python / OS / IDE
 __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
-dist/
+/dist/
