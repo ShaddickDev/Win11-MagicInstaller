@@ -176,8 +176,8 @@ fn run_ps(scripts: &str, script: &str, args: &str) {
     }
 }
 
-fn capture_screen(scripts_dir: &Path, mode: &str) {
-    let cap = scripts_dir.join("Win11 Magic Install Capture.exe");
+fn capture_screen(scripts_dir: &str, mode: &str) {
+    let cap = Path::new(scripts_dir).join("Win11 Magic Install Capture.exe");
     if cap.exists() {
         shell_open(&cap.to_string_lossy(), mode);
         return;
