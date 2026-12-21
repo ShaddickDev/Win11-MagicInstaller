@@ -91,7 +91,7 @@ if [[ -z ${W11C_ASKED:-} ]]; then
         [[ ${a,,} == c* ]] && { python3 -I "$SELF/w11c.py" profile "$HERE" || exit 1; }
     fi
     # No Windows image here yet: download it straight from Microsoft (the Media Creation Tool's own files)
-    if [[ -z $(find "$HERE" -maxdepth 1 -type f \( -iname '*.iso' -o -iname '*.esd' \) ! -iname '*-custom.iso' -print -quit) ]]; then
+    if [[ -z $(find -L "$HERE" -maxdepth 1 -type f \( -iname '*.iso' -o -iname '*.esd' \) ! -iname '*-custom.iso' -print -quit) ]]; then
         echo; echo "  No Windows 11 ISO in $HERE yet, so it's downloaded from Microsoft now (about 6 GB)."
         python3 -I "$SELF/w11c.py" download "$HERE" || exit 1
     fi
@@ -142,7 +142,7 @@ fi
 # ---------------------------------------------------------------- ISO
 say "Finding the Windows ISO"
 mark 0.01 0.01 "Reading the ISO"
-mapfile -t isos < <(find "$HERE" -maxdepth 1 -type f \( -iname '*.iso' -o -iname '*.esd' \) ! -iname '*-custom.iso' | sort)
+mapfile -t isos < <(find -L "$HERE" -maxdepth 1 -type f \( -iname '*.iso' -o -iname '*.esd' \) ! -iname '*-custom.iso' | sort)
 if ! ((${#isos[@]})); then
     echo "No Windows ISO here yet. Run ./app/linux/make-usb.sh to download it, or drag your Windows 11 ISO into $HERE."
     exit 0

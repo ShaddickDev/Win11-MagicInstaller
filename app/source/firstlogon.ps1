@@ -1035,8 +1035,9 @@ if ($wallJob) {
     else { Write-Host "  $got wallpapers saved to $wallDir" }
 }
 
-Step 'Applying the Nord theme'
-$cur = (Get-Content "$env:USERPROFILE\.config\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
+$profTheme = ([string](Prof 'theme' '')).Trim().ToLowerInvariant()
+Step "Applying desktop theme ($(if ($profTheme) { $profTheme } else { 'nord' }))"
+$cur = if ($profTheme) { $profTheme } else { (Get-Content "$env:USERPROFILE\.config\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1) }
 if ($cur) { $cur = "$cur".Trim() }
 if (-not $cur) { $cur = 'nord' }
 & "C:\Windows\Setup\Scripts\Set-Theme.ps1" $cur -NoSpotify
@@ -1215,8 +1216,9 @@ if ($failed.Count -gt 0) {
 Set-Content $doneMarker (Get-Date -Format s)
 Save-Progress 'done'
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
-# Launch Lean Custom Shell (replaces explorer.exe with Win11 Magic Install Shell.exe + full desktop stack)
-if (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1') {
+# Launch Lean Custom Shell (default) or Classic Explorer desktop stack live immediately (zero extra reboot!)
+$shellMode = ([string](Prof 'shellMode' 'custom')).Trim().ToLowerInvariant()
+if ($shellMode -ne 'explorer' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
     try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode custom | Out-Host } catch { }
 } else {
     try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }

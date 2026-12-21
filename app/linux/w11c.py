@@ -46,6 +46,30 @@ BAR_LAYOUTS = [
     ("dock-bottom", "Dock (Bottom)", "Compact centered floating dock at the bottom"),
 ]
 
+# Desktop color themes (matched by themes.json and Set-Theme.ps1)
+THEMES = [
+    ("nord", "Nord"),
+    ("tokyo-night", "Tokyo Night"),
+    ("catppuccin", "Catppuccin"),
+    ("catppuccin-latte", "Catppuccin Latte"),
+    ("gruvbox", "Gruvbox"),
+    ("everforest", "Everforest"),
+    ("kanagawa", "Kanagawa"),
+    ("rose-pine", "Rose Pine"),
+    ("matte-black", "Matte Black"),
+    ("osaka-jade", "Osaka Jade"),
+    ("ristretto", "Ristretto"),
+    ("flexoki-light", "Flexoki Light"),
+    ("ethereal", "Ethereal"),
+    ("hackerman", "Hackerman"),
+]
+
+# Shell modes (matched by Set-Shell.ps1 and firstlogon.ps1)
+SHELL_MODES = [
+    ("custom", "Lean Custom Shell (recommended)", "Replaces explorer.exe for near-zero overhead; switch back anytime"),
+    ("explorer", "Classic Windows Explorer", "Standard Windows shell with taskbar hidden"),
+]
+
 # Peripheral vendor catalog mirroring Scan-Hardware.ps1 for guided onboarding recommendations
 PERIPHERAL_CATALOG = {
     "046D": ("Logitech", True, [

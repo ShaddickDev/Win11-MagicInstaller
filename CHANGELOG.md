@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 — Default Complete Guided Onboarding & Auto-ISO Discovery
+
+- **Guided onboarding opens by default:** launching the app opens straight into the full step-by-step setup experience with a live readiness check (Windows 11 image, USB stick, saved profile) and a 1-click **Jump to Build USB** shortcut for returning users (`--dashboard` opens the advanced dashboard directly).
+- **Shell Mode & Starting Theme in onboarding:** Step 4 now lets you pick **Lean Custom Shell** vs **Classic Windows Explorer** and choose any of the 14 starting color themes (`profile.json` → `firstlogon.ps1`).
+- **Auto-discovers existing Windows 11 ISOs/ESDs in `~/Downloads`:** automatically symlinks existing Windows 11 images so you never re-download 6 GB unnecessarily (`make-usb.sh` updated with `find -L`).
+
 ## 2.1.0 — Lean Custom Shell (Explorer-Free Mode)
 
 - **Replaces `explorer.exe` with `Win11 Magic Install Shell.exe` (`Shell.cs` + `Set-Shell.ps1`):**

@@ -217,15 +217,45 @@ def out(argv, timeout=15):
 
 # ---------------------------------------------------------------- what's here: ISO, sticks, apps, last build
 def find_isos():
-    out = []
-    try:
-        for n in os.listdir(HERE):
-            p = os.path.join(HERE, n)
-            if os.path.isfile(p) and n.lower().endswith((".iso", ".esd")) and not n.lower().endswith("-custom.iso"):
-                out.append(p)
-    except OSError:
-        pass
-    return sorted(out, key=os.path.getmtime, reverse=True)
+    found = []
+    def scan(d):
+        try:
+            for n in os.listdir(d):
+                p = os.path.join(d, n)
+                nl = n.lower()
+                if os.path.isfile(p) and nl.endswith((".iso", ".esd")) and not nl.endswith("-custom.iso"):
+                    found.append(p)
+        except OSError:
+            pass
+    scan(HERE)
+    if not found:
+        # Auto-discover Windows 11 ISOs/ESDs in Downloads so users never re-download 6 GB unnecessarily
+        dl = os.path.expanduser("~/Downloads")
+        for sub in (dl, os.path.join(dl, "win11-custom"), os.path.join(dl, "win11-magic-install")):
+            if not os.path.isdir(sub) or os.path.realpath(sub) == os.path.realpath(HERE):
+                continue
+            try:
+                for n in os.listdir(sub):
+                    p = os.path.join(sub, n)
+                    nl = n.lower()
+                    if not (os.path.isfile(p) and nl.endswith((".iso", ".esd")) and not nl.endswith("-custom.iso")):
+                        continue
+                    if os.path.getsize(p) < 3_000_000_000:
+                        continue
+                    if not (nl.endswith(".esd") or any(k in nl for k in ("win11", "win_11", "windows", "clientconsumer", "24h2", "25h2", "26h2"))):
+                        continue
+                    dst = os.path.join(HERE, n)
+                    if not os.path.exists(dst):
+                        try:
+                            os.symlink(p, dst)
+                            found.append(dst)
+                            continue
+                        except OSError:
+                            pass
+                    found.append(p)
+            except OSError:
+                pass
+    return sorted(found, key=lambda p: os.path.getmtime(p), reverse=True)
 
 
 def system_disks():
@@ -1316,11 +1346,38 @@ class Win(Gtk.ApplicationWindow):
     # 0 ---------------------------------------------------------------- welcome
     def wz_welcome(self):
         b = self.wz_body
+        self.refresh()
+        p = load_profile()
         hello = lbl("Welcome to Win11 Magic Install", "hero", wrap=True)
-        hello.set_margin_top(14)
+        hello.set_margin_top(10)
         b.append(hello)
-        b.append(lbl("Six quick steps to build a self-installing Windows 11 Pro USB stick — with your account, tiling desktop, "
-                     "bar layout, peripheral apps, drivers and zero Microsoft bloat.", "sheet-sub", wrap=True))
+        b.append(lbl("Build a fast, self-installing Windows 11 Pro USB stick with your lean custom desktop, multi-edge bar, theme, drivers, and apps.",
+                     "sheet-sub", wrap=True))
+
+        # Live readiness panel so the user immediately sees what is already ready
+        ready = vbox(8, cls="panel")
+        ready.append(lbl("READY CHECK", "panel-title"))
+        rgrid = Gtk.Grid(column_spacing=14, row_spacing=8)
+        iso_txt = f"{os.path.basename(self.iso)}  ({human(os.path.getsize(self.iso))})" if self.iso else "Auto-downloads Windows 11 from Microsoft (~6 GB)"
+        s = self.cur_stick()
+        usb_txt = stick_label(s) if s else "Plug in an 8 GB+ USB stick (can plug in at the last step)"
+        prof_txt = (f"{p['user']}  ·  {p.get('pc', 'WIN11')}  ·  {p.get('theme', 'nord')}  ·  {p.get('barLayout', 'native-top')}"
+                    if p.get("user") else "Pre-filled with smart defaults — takes ~20 seconds")
+        for idx, (rk, ok_dot, rv) in enumerate([
+                ("Windows 11", "ok" if self.iso else "warn", iso_txt),
+                ("USB stick", "ok" if (s and s["size"] >= 7_000_000_000) else "off", usb_txt),
+                ("Setup", "ok" if p.get("user") else "warn", prof_txt)]):
+            kl = lbl(rk, "row-key")
+            kl.set_size_request(95, -1)
+            dot = lbl("●", f"dot-{ok_dot}")
+            vl = lbl(rv, "row-val", ellipsize=True)
+            vl.set_hexpand(True)
+            rgrid.attach(kl, 0, idx, 1, 1)
+            rgrid.attach(dot, 1, idx, 1, 1)
+            rgrid.attach(vl, 2, idx, 1, 1)
+        ready.append(rgrid)
+        b.append(ready)
+
         mp = find_built_mount()
         if mp and os.path.isfile(os.path.join(mp, "autowipe-last.log")):
             alert = vbox(6, cls="panel")
@@ -1328,20 +1385,25 @@ class Win(Gtk.ApplicationWindow):
             alert.append(lbl("Your plugged-in WIN11CUSTOM stick has a WinPE log from the last boot (autowipe-last.log).", "warn", wrap=True))
             alert.append(hbox(10, spacer(), btn("Inspect USB stick & log", "small", self.open_usb_check)))
             b.append(alert)
-        steps = vbox(12, cls="panel")
-        steps.set_margin_top(10)
-        for num, (t, s) in enumerate([
-                ("Target PC & drive", "this PC or another PC (with Check This PC.cmd for exact drivers & Secure Boot 2023)"),
-                ("Desktop & bar style", "pick from 10 YASB or native bar layouts, SignalRGB theme sync, and offline AltGr dictation"),
-                ("Apps & peripherals", "built-in gaming/privacy toggles, automatic USB gear recommendations, winget search & installers"),
-                ("Build & boot", "downloads Windows 11 if needed, verifies every byte, and installs hands-free in ~15–20 minutes")], 1):
+
+        steps = vbox(10, cls="panel")
+        steps.set_margin_top(6)
+        for num, (t, s_txt) in enumerate([
+                ("Target PC & drive", "This PC or Another PC — auto-scans internal drives and favours NVMe"),
+                ("Account & region", "Pre-filled local account, PC name, language, and time zone"),
+                ("Desktop, shell & theme", "Lean Custom Shell (replaces Explorer), Native Bar, starting theme, RGB sync & dictation"),
+                ("Apps & build", "One-click apps + hardware gear detection, builds USB in ~2–3 minutes")], 1):
             n = lbl(str(num), "num", xalign=0.5)
             n.set_valign(Gtk.Align.START)
-            steps.append(hbox(14, n, vbox(1, lbl(t, "item-title section"), lbl(s, "item-sub", wrap=True))))
+            steps.append(hbox(14, n, vbox(1, lbl(t, "item-title section"), lbl(s_txt, "item-sub", wrap=True))))
         b.append(steps)
-        b.append(lbl("Nothing is erased until the last step, and it asks you to type ERASE first. You can go back and change anything.",
-                     "dim", wrap=True))
-        self.wz_buttons("Get started", back=False)
+        b.append(lbl("Nothing is erased until the last step (requires typing ERASE). You can go back at any point.", "dim", wrap=True))
+
+        self.wz_foot.append(btn("Advanced dashboard", "small", self.wz_leave))
+        self.wz_foot.append(spacer())
+        if p.get("user"):
+            self.wz_foot.append(btn("Jump to Build USB", "btn-plain", lambda: self.wz_go(len(self.WZ_STEPS) - 1, check=False)))
+        self.wz_foot.append(btn("Start guided setup →" if not p.get("user") else "Review & customize →", "btn-acc", lambda: self.wz_go(1)))
 
     # 1 ---------------------------------------------------------------- which PC
     def wz_which(self):
@@ -1520,12 +1582,29 @@ class Win(Gtk.ApplicationWindow):
     def wz_desktop(self):
         b = self.wz_body
         p = load_profile()
-        self.wz_title("Desktop & bar style",
-                      "Pick how your Win11 Magic Install desktop looks and behaves out of the box. Everything can be switched anytime with Super+Alt+Space.")
-        bl = lbl("Status bar layout", "field-label")
-        b.append(bl)
+        self.wz_title("Desktop, shell & theme",
+                      "Choose your shell mode, starting theme, and bar style. Everything can be changed live anytime with Super+Alt+Space.")
+
+        b.append(lbl("Desktop shell mode", "field-label"))
+        use_custom = (p.get("shellMode") or "custom") != "explorer"
+        sh_custom = self.choice("Lean Custom Shell (recommended)", "Replaces explorer.exe for near-zero RAM/CPU overhead; switch back in 1 click anytime.", use_custom)
+        sh_exp = self.choice("Classic Windows Explorer", "Keeps standard Windows Explorer running with taskbar hidden.", not use_custom)
+        sh_exp.set_group(sh_custom)
+        sg = Gtk.Grid(column_spacing=12, column_homogeneous=True)
+        sg.attach(sh_custom, 0, 0, 1, 1)
+        sg.attach(sh_exp, 1, 0, 1, 1)
+        b.append(sg)
+
+        dg = Gtk.Grid(column_spacing=14, row_spacing=6, column_homogeneous=True)
+        dg.set_margin_top(10)
+        theme_dd, theme_keys = self.theme_dropdown(p)
         bar_dd, bar_keys = self.bar_dropdown(p)
-        b.append(bar_dd)
+        dg.attach(lbl("Starting color theme", "field-label"), 0, 0, 1, 1)
+        dg.attach(lbl("Status bar layout", "field-label"), 1, 0, 1, 1)
+        dg.attach(theme_dd, 0, 1, 1, 1)
+        dg.attach(bar_dd, 1, 1, 1, 1)
+        b.append(dg)
+
         desc_l = lbl("", "muted", wrap=True)
         b.append(desc_l)
         descs = {k: d for k, _, d in w11c.BAR_LAYOUTS}
@@ -1547,7 +1626,9 @@ class Win(Gtk.ApplicationWindow):
         b.append(g)
 
         def nxt():
-            self.wz_save(barLayout=bar_keys[bar_dd.get_selected()],
+            self.wz_save(shellMode="custom" if sh_custom.get_active() else "explorer",
+                         theme=theme_keys[theme_dd.get_selected()],
+                         barLayout=bar_keys[bar_dd.get_selected()],
                          signalRgbSync=srgb.get_active(),
                          dictation=dict_t.get_active())
             return None
@@ -1612,8 +1693,11 @@ class Win(Gtk.ApplicationWindow):
         names = {k: n for k, n, _ in w11c.EXTRAS}
         extras = ", ".join(names[x] for x in p.get("extras") or [] if x in names)
         bar_titles = {k: t for k, t, _ in w11c.BAR_LAYOUTS}
+        theme_titles = {k: t for k, t in w11c.THEMES}
         bar_cur = p.get("barLayout") or "native-top"
-        desk_bits = [bar_titles.get(bar_cur, bar_cur)]
+        theme_cur = p.get("theme") or "nord"
+        shell_cur = "Lean Shell" if (p.get("shellMode") or "custom") != "explorer" else "Classic Explorer"
+        desk_bits = [shell_cur, theme_titles.get(theme_cur, theme_cur), bar_titles.get(bar_cur, bar_cur)]
         if p.get("signalRgbSync"):
             desk_bits.append("SignalRGB sync")
         if p.get("dictation"):
@@ -1720,6 +1804,13 @@ class Win(Gtk.ApplicationWindow):
         if not re.fullmatch(r"[A-Z0-9-]{1,15}", name) or name.isdigit():
             return "Computer name: up to 15 letters, numbers or dashes, and not only numbers."
         return None
+
+    def theme_dropdown(self, p):
+        keys = [k for k, _ in w11c.THEMES]
+        cur = (p.get("theme") or "nord").lower()
+        idx = keys.index(cur) if cur in keys else 0
+        items = [(title, f"{k} {title}") for k, title in w11c.THEMES]
+        return self.dropdown(items, idx), keys
 
     def bar_dropdown(self, p):
         keys = [k for k, _, _ in w11c.BAR_LAYOUTS]
@@ -2266,12 +2357,14 @@ class App(Gtk.Application):
             GLib.timeout_add(300, lambda: (self.win.start_download(), False)[-1])
         elif "--build" in args:
             GLib.timeout_add(300, lambda: (self.win.start_build(), False)[-1])
+        elif "--dashboard" in args or "--home" in args:
+            self.win.go("home")
         elif "--page" in args and args.index("--page") + 1 < len(args):     # for screenshots: --page pc|apps|usbcheck|setup0..6
             pg = args[args.index("--page") + 1]
             GLib.timeout_add(300, lambda: ({"pc": self.win.open_pc, "apps": self.win.open_apps, "usbcheck": self.win.open_usb_check,
                                             **{f"setup{i}": (lambda i=i: self.win.open_wizard(i)) for i in range(len(Win.WZ_STEPS))}}.get(pg, lambda: None)(), False)[-1])
-        elif first and not load_profile().get("user"):
-            self.win.open_wizard(0)          # first time: the guided setup
+        elif first:
+            self.win.open_wizard(0)          # default opening: complete guided onboarding
         return 0
 
 
