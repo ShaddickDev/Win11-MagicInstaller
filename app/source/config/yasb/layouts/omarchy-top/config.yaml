@@ -212,7 +212,7 @@ widgets:
         use_shell: true
         encoding: utf-8
       callbacks:
-        on_left: "exec conhost.exe --headless cmd.exe /c type nul > \"%LOCALAPPDATA%\\BarNotify\\toggle\""
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install QuickSettings.exe\" --tab notifications"
         on_right: "exec conhost.exe --headless cmd.exe /c type nul > \"%LOCALAPPDATA%\\BarNotify\\clear\""
         on_middle: "exec conhost.exe --headless cmd.exe /c type nul > \"%LOCALAPPDATA%\\BarNotify\\dnd\""
   power_menu:
@@ -284,7 +284,7 @@ widgets:
       # The bar's own network list (pick a network, see signal and security) instead of Windows' flyout.
       # Middle-click switches Wi-Fi on or off.
       callbacks:
-        on_left: "toggle_menu"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install QuickSettings.exe\" --tab wifi"
         on_middle: "exec conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Setup\\Scripts\\Radios.ps1 wifi"
         on_right: "toggle_label"
       menu_config:
@@ -314,7 +314,7 @@ widgets:
         direction: "down"
         offset_top: 8
       callbacks:
-        on_left: "toggle_menu"
+        on_left: "exec cmd.exe /d /c start \"\" \"C:\\Windows\\Setup\\Scripts\\Win11 Magic Install QuickSettings.exe\" --tab bluetooth"
         on_middle: "exec conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Setup\\Scripts\\Radios.ps1 bluetooth"
         on_right: "toggle_label"
   theme:

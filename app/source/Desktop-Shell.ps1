@@ -1,4 +1,4 @@
-# Desktop-Shell.ps1 - small background helper, started hidden at every sign-in (scheduled task, elevated
+﻿# Desktop-Shell.ps1 - small background helper, started hidden at every sign-in (scheduled task, elevated
 # so it also works over admin windows). It does:
 #   1. Tap Super or Super+Space   -> Win11 Magic Install Launcher (Ctrl+Esc opens Start menu as backup)
 #      Super + Alt + Space        -> Win11 Magic Install Menu (Omarchy system menu)
@@ -170,6 +170,7 @@ public static class DesktopShell {
     const string LauncherExe = @"C:\Windows\Setup\Scripts\Win11 Magic Install Launcher.exe";
     const string MenuExe = @"C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe";
     const string KeybindsExe = @"C:\Windows\Setup\Scripts\Win11 Magic Install Keybinds.exe";
+    const string QuickSettingsExe = @"C:\Windows\Setup\Scripts\Win11 Magic Install QuickSettings.exe";
     static string lastClip;
     static string clipFilePath;
     static string barLayout = "shibumi-top";
@@ -315,7 +316,10 @@ public static class DesktopShell {
                     if (k.vk == 0x56 && (GetAsyncKeyState(0x11) & 0x8000) != 0) {             // Super+Ctrl+V: clipboard history
                         used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowClipboard); return (IntPtr)1;
                     }
-                    if (k.vk == 0x4E && barOwns) { used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(BarList); return (IntPtr)1; }   // Super+N
+                    if (k.vk == 0x41 && !used) {                                              // Super+A: integrated QuickSettings (Wi-Fi/BT/Noti)
+                        used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowQuickSettings); return (IntPtr)1;
+                    }
+                    if (k.vk == 0x4E) { used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(BarList); return (IntPtr)1; }   // Super+N
                     used = true;
                 }
             }
@@ -537,8 +541,22 @@ public static class DesktopShell {
         } catch { }
     }
 
+    static void ShowQuickSettings(object _) {
+        try {
+            if (System.IO.File.Exists(QuickSettingsExe)) {
+                Process.Start(new ProcessStartInfo(QuickSettingsExe) { UseShellExecute = true });
+                return;
+            }
+        } catch { }
+        BarList(_);
+    }
+
     static void BarList(object _) {
         try {
+            if (System.IO.File.Exists(QuickSettingsExe)) {
+                Process.Start(new ProcessStartInfo(QuickSettingsExe, "--tab notifications") { UseShellExecute = true });
+                return;
+            }
             string d = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BarNotify");
             System.IO.File.WriteAllText(System.IO.Path.Combine(d, "toggle"), "");
         } catch { }

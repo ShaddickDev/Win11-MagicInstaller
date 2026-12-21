@@ -1,4 +1,4 @@
-# Notify-Bar.ps1 - the bar's own notifications (like mako / swaync on Hyprland), started hidden at sign-in.
+﻿# Notify-Bar.ps1 - the bar's own notifications (like mako / swaync on Hyprland), started hidden at sign-in.
 #   - Reads every app notification through Windows' notification listener.
 #   - Shows its own pop-ups in the theme colours at the top right of the screen you're on (where the
 #     pointer is), under the bar; the bell's list opens on whichever screen's bell you clicked.
@@ -441,13 +441,19 @@ $poll = New-Object System.Windows.Forms.Timer
 $poll.Interval = 150
 $poll.add_Tick({
     try {
-        # Clicks on the bell (the bar writes these files) and Super + N
+        # Clicks on the bell (the bar writes these files), QuickSettings dismiss.<id>, and Super + N
         $tg = Join-Path $dir 'toggle'; $cl = Join-Path $dir 'clear'; $dn = Join-Path $dir 'dnd'
         if (Test-Path $dn) { Remove-Item $dn -Force -ErrorAction SilentlyContinue; [BarNotify]::SetDnd(-not [BarNotify]::Dnd) }
         if (Test-Path $tg) { Remove-Item $tg -Force -ErrorAction SilentlyContinue; [BarNotify]::Toggle() }
         if (Test-Path $cl) {
             Remove-Item $cl -Force -ErrorAction SilentlyContinue
             foreach ($n in Read-Notes) { [BarNotify]::ToRemove.Add($n.Id) }
+        }
+        foreach ($df in @(Get-ChildItem -LiteralPath $dir -Filter 'dismiss.*' -ErrorAction SilentlyContinue)) {
+            $idPart = $df.Name.Substring(8)
+            Remove-Item -LiteralPath $df.FullName -Force -ErrorAction SilentlyContinue
+            [uint32]$uid = 0
+            if ([uint32]::TryParse($idPart, [ref]$uid)) { [BarNotify]::ToRemove.Add($uid) }
         }
         # Cleared from a pop-up or the list: remove it from Windows too
         $ids = @(); [System.Threading.Monitor]::Enter([BarNotify]::ToRemove)
@@ -467,6 +473,15 @@ $poll.add_Tick({
         if ($sig -ne $script:lastSig) {
             $script:lastSig = $sig
             [BarNotify]::SetNotes($notes)
+            # Export live notifications as JSON for Win11 Magic Install QuickSettings.exe
+            try {
+                $nf = Join-Path $dir 'notifications.json'
+                $items = @($notes | ForEach-Object {
+                    [ordered]@{ id = "$($_.Id)"; app = "$($_.App)"; title = "$($_.Title)"; body = "$($_.Body)"; when = $_.When.ToString('HH:mm') }
+                })
+                $jsonOut = if ($items.Count -eq 0) { '[]' } elseif ($items.Count -eq 1) { '[' + ($items[0] | ConvertTo-Json -Compress) + ']' } else { ($items | ConvertTo-Json -Compress) }
+                [IO.File]::WriteAllText($nf, $jsonOut, $utf8)
+            } catch { }
         }
         $bell = if ([BarNotify]::Dnd -or [BarNotify]::WindowsDnd()) { $bellDnd } elseif ($notes.Count -gt 0) { $bellOn } else { $bellOff }
         if ($bell -ne $script:lastBell) { [IO.File]::WriteAllText($bellFile, $bell, $utf8); $script:lastBell = $bell }

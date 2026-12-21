@@ -232,6 +232,11 @@
       "matching_strategy": "Equals"
     },
     {
+      "kind": "Exe",
+      "id": "Win11 Magic Install QuickSettings.exe",
+      "matching_strategy": "Equals"
+    },
+    {
       "kind": "Title",
       "id": "Set a password",
       "matching_strategy": "Equals"

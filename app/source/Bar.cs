@@ -1220,16 +1220,21 @@ sealed class BarForm : Form
         else if (z.Id == "volume")
         {
             if (e.Button == MouseButtons.Right) ctrl.VolumeKey(VK_VOLUME_MUTE);
-            else if (e.Button == MouseButtons.Left) ctrl.OpenUrl("ms-settings:sound");
+            else if (e.Button == MouseButtons.Left) ctrl.RunTool("Win11 Magic Install QuickSettings.exe", "");
         }
         else if (z.Id == "network")
         {
             if (e.Button == MouseButtons.Middle) ctrl.RunScript("Radios.ps1", "wifi");
-            else if (e.Button == MouseButtons.Left) ctrl.OpenUrl("ms-settings:network");
+            else if (e.Button == MouseButtons.Left) ctrl.RunTool("Win11 Magic Install QuickSettings.exe", "--tab wifi");
+        }
+        else if (z.Id == "bluetooth")
+        {
+            if (e.Button == MouseButtons.Middle) ctrl.RunScript("Radios.ps1", "bluetooth");
+            else if (e.Button == MouseButtons.Left) ctrl.RunTool("Win11 Magic Install QuickSettings.exe", "--tab bluetooth");
         }
         else if (z.Id == "bell")
         {
-            if (e.Button == MouseButtons.Left) ctrl.WriteNotifySignal("toggle");
+            if (e.Button == MouseButtons.Left) ctrl.RunTool("Win11 Magic Install QuickSettings.exe", "--tab notifications");
             else if (e.Button == MouseButtons.Right) ctrl.WriteNotifySignal("clear");
             else if (e.Button == MouseButtons.Middle) ctrl.WriteNotifySignal("dnd");
         }
@@ -1355,6 +1360,10 @@ sealed class BarForm : Form
         DrawZone(g, t, new Rectangle(rx, 0, bellW, H), "bell", ctrl.BellGlyph, fIcon, t.Fg, false, false, -1);
         rx -= S(2);
 
+        int btW = S(24); rx -= btW;
+        DrawZone(g, t, new Rectangle(rx, 0, btW, H), "bluetooth", "\U000F00AF", fIcon, t.Fg, false, false, -1);
+        rx -= S(2);
+
         int netW = S(26); rx -= netW;
         DrawZone(g, t, new Rectangle(rx, 0, netW, H), "network", ctrl.NetworkUp ? "\U000F0928" : "\U000F092E", fIcon, ctrl.NetworkUp ? t.Fg : t.Sub, false, false, -1);
         rx -= S(2);
@@ -1438,6 +1447,10 @@ sealed class BarForm : Form
 
         int bellH = S(26); by -= bellH;
         DrawZone(g, t, new Rectangle(0, by, W, bellH), "bell", ctrl.BellGlyph, fIcon, t.Fg, false, false, -1);
+        by -= S(2);
+
+        int btH = S(24); by -= btH;
+        DrawZone(g, t, new Rectangle(0, by, W, btH), "bluetooth", "\U000F00AF", fIcon, t.Fg, false, false, -1);
         by -= S(2);
 
         int netH = S(26); by -= netH;

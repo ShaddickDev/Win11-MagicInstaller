@@ -30,6 +30,8 @@ win + ctrl + l             : rundll32.exe user32.dll,LockWorkStation # lock the 
 win + ctrl + c             : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe' capture # capture / trigger menu
 win + oem_comma            : cmd.exe /c type nul > "$env:LOCALAPPDATA\BarNotify\clear" # clear notifications
 win + shift + oem_comma    : cmd.exe /c type nul > "$env:LOCALAPPDATA\BarNotify\dnd" # toggle do not disturb
+win + a                    : & 'C:\Windows\Setup\Scripts\Win11 Magic Install QuickSettings.exe' # integrated Wi-Fi, Bluetooth & notifications menu
+win + n                    : & 'C:\Windows\Setup\Scripts\Win11 Magic Install QuickSettings.exe' --tab notifications # open notifications center
 print                      : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-RectangleRegion' } else { Start-Process 'ms-screenclip:' } # screenshot region
 shift + print              : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-PrintScreen' } else { Start-Process 'ms-screenclip:' } # screenshot full screen
 alt + print                : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-ActiveWindow' } else { Start-Process 'ms-screenclip:' } # screenshot active window

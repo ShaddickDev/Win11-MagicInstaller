@@ -6,7 +6,8 @@
 #   FullscreenKey.cs -> Win11 Magic Install F11.exe      (the fullscreen hotkey helper)
 #   Launcher.cs      -> Win11 Magic Install Launcher.exe (the native app launcher on Super+Space / Super tap)
 #   Keybinds.cs      -> Win11 Magic Install Keybinds.exe (the searchable keybindings menu on Super+K)
-#   Bar.cs           -> Win11 Magic Install Bar.exe      (the native multi-edge status bar)
+#   Bar.cs           -> Win11 Magic Install Bar.exe           (the native multi-edge status bar)
+#   QuickSettings.cs -> Win11 Magic Install QuickSettings.exe (the integrated Wi-Fi/BT/Notifications Control Center)
 # Rebuilds only when the source is newer than the program. Safe to run any number of times.
 $ErrorActionPreference = 'Continue'
 $S = 'C:\Windows\Setup\Scripts'
@@ -20,7 +21,8 @@ $targets = @(
     @{ Src = 'FullscreenKey.cs'; Out = 'Win11 Magic Install F11.exe';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Launcher.cs';      Out = 'Win11 Magic Install Launcher.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Keybinds.cs';      Out = 'Win11 Magic Install Keybinds.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
-    @{ Src = 'Bar.cs';           Out = 'Win11 Magic Install Bar.exe';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
+    @{ Src = 'Bar.cs';           Out = 'Win11 Magic Install Bar.exe';           Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+    @{ Src = 'QuickSettings.cs'; Out = 'Win11 Magic Install QuickSettings.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
 )
 $jobs = @()
 foreach ($t in $targets) {
