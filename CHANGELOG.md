@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.0 — Statically-Linked Rust CLI Backend (`win11-magic-cli`)
+
+- **Replaced all 3 critical Python backend scripts (`build.py`, `w11c.py`, `fetch-drivers.py`) with a single statically-linked Rust ELF binary (`rust/win11-magic-cli` → `app/linux/win11-magic-cli`):**
+  - Zero Python dependency for CLI USB creation (`make-usb.sh`), answer-file generation (`build-xml` / `answer`), `MODE=AUTO_NVME` target selection (`target`), Microsoft Update Catalog driver fetching & WinPE storage splitting (`fetch-drivers` / `split-drivers`), iwd/NetworkManager Wi-Fi carry-over (`wifi`), UEFI/Secure Boot `pc-check`, and Windows 11 ESD download with pure-Rust streaming SHA-256/SHA-1 verification (`download`).
+  - Compiled statically with `x86_64-unknown-linux-musl` so it runs identically across Arch, Ubuntu, Fedora, Debian, NixOS, and live USBs with zero glibc or Python version drift.
+  - `gui.py` (thin GTK 4 UI front-end) and `linux_launcher.c` (`--check-pc`) automatically delegate backend work to `win11-magic-cli`.
+
 ## 2.5.0 — Anti-Cheat-Safe Rust Window Manager Core (`win11-magic-wm.exe`)
 
 - **New native Rust tiling WM & desktop core (`rust/win11-magic-wm` → `Win11 Magic Install WM.exe`):**

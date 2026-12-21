@@ -284,6 +284,16 @@ int main(int argc, char **argv) {
     }
 
     if (argc >= 2 && (strcmp(argv[1], "--check-pc") == 0 || strcmp(argv[1], "--pc-check") == 0)) {
+        char rust_cli[PATH_MAX];
+        snprintf(rust_cli, sizeof(rust_cli), "%s/app/linux/win11-magic-cli", install_dir);
+        if (access(rust_cli, X_OK) == 0) {
+            char **nargv = (char **)calloc((size_t)argc + 2, sizeof(char *));
+            nargv[0] = rust_cli;
+            nargv[1] = "pc-check";
+            for (int i = 2; i < argc; i++) nargv[i] = argv[i];
+            execv(rust_cli, nargv);
+            return 127;
+        }
         char script[PATH_MAX];
         snprintf(script, sizeof(script), "%s/app/linux/w11c.py", install_dir);
         char **nargv = (char **)calloc((size_t)argc + 4, sizeof(char *));

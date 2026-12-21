@@ -31,6 +31,18 @@ GUI="${W11C_GUI:-}"
 mark() { [[ -n $GUI ]] && printf '@@P %s %s %s\n' "$1" "$2" "$3" || true; }
 warn() { printf '\033[1;33m%s\033[0m\n' "$*"; }
 die()  { printf '\n\033[1;31mStopped: %s\033[0m\n' "$*" >&2; printf '\033[1;31mThe USB stick %s.\033[0m\n' "${STICK_STATE:-was not touched}" >&2; exit 1; }
+# Prefer compiled Rust CLI backend (zero Python dependency); fall back to Python scripts only in raw source checkouts
+RUST_CLI="$SELF/win11-magic-cli"
+run_cli() {
+    if [[ -x $RUST_CLI ]]; then "$RUST_CLI" "$@"; else python3 -I "$SELF/w11c.py" "$@"; fi
+}
+run_drv() {
+    if [[ -x $RUST_CLI ]]; then
+        if [[ ${1:-} == --split ]]; then "$RUST_CLI" split-drivers "$2"; else "$RUST_CLI" fetch-drivers "$1"; fi
+    else
+        python3 -I "$SELF/fetch-drivers.py" "$@"
+    fi
+}
 
 # ---------------------------------------------------------------- folder watcher
 # Once installed (it is, automatically, the first time you run this), dropping a Windows ISO into
@@ -82,18 +94,18 @@ if [[ $EUID -ne 0 && ! -f $UNIT_DIR/$UNIT.path ]]; then install_watch; fi
 # ---------------------------------------------------------------- Your PC (asked as you, before sudo)
 if [[ -z ${W11C_ASKED:-} ]]; then
     export W11C_ASKED=1
-    command -v python3 >/dev/null || { echo "Installing python (needed for the setup questions)"; sudo pacman -S --needed --noconfirm python; }
+    [[ -x $RUST_CLI ]] || command -v python3 >/dev/null || { echo "Installing python (needed for the setup questions)"; sudo pacman -S --needed --noconfirm python; }
     if [[ ! -f $HERE/profile.json || ${1:-} == --profile ]]; then
-        python3 -I "$SELF/w11c.py" profile "$HERE" || exit 1
+        run_cli profile "$HERE" || exit 1
     else
-        python3 -I "$SELF/w11c.py" show "$HERE/profile.json"
+        run_cli show "$HERE/profile.json"
         read -rp "  Enter to use these, or C to change them: " a
-        [[ ${a,,} == c* ]] && { python3 -I "$SELF/w11c.py" profile "$HERE" || exit 1; }
+        [[ ${a,,} == c* ]] && { run_cli profile "$HERE" || exit 1; }
     fi
     # No Windows image here yet: download it straight from Microsoft (the Media Creation Tool's own files)
     if [[ -z $(find -L "$HERE" -maxdepth 1 -type f \( -iname '*.iso' -o -iname '*.esd' \) ! -iname '*-custom.iso' -print -quit) ]]; then
         echo; echo "  No Windows 11 ISO in $HERE yet, so it's downloaded from Microsoft now (about 6 GB)."
-        python3 -I "$SELF/w11c.py" download "$HERE" || exit 1
+        run_cli download "$HERE" || exit 1
     fi
 fi
 
@@ -129,7 +141,7 @@ command -v rsync        >/dev/null || need+=(rsync)
 command -v bsdtar       >/dev/null || need+=(libarchive)
 command -v 7z           >/dev/null || need+=(7zip)
 command -v xorriso      >/dev/null || need+=(libisoburn)
-command -v python3      >/dev/null || need+=(python)
+[[ -x $RUST_CLI ]] || command -v python3 >/dev/null || need+=(python)
 command -v curl         >/dev/null || need+=(curl)
 command -v efibootmgr   >/dev/null || need+=(efibootmgr)
 if ((${#need[@]})); then
@@ -329,13 +341,11 @@ mark 0.55 0.58 "Adding the answer file, your apps and the drivers"
 # (the Windows app's "Your PC" page writes it); without one, you're asked for the account name here.
 # The drive picked there (if any) goes in target.txt: the installer erases only that one, after a countdown.
 if [[ ! -f $HERE/profile.json ]]; then
-    read -r -p "Account name for the new Windows PC: " W11C_USER
-    [[ -n $W11C_USER ]] || die "an account name is needed."
-    W11C_USER="$W11C_USER" python3 -I -c 'import json,os,sys;json.dump({"user":os.environ["W11C_USER"],"pc":"WIN11-PC","locale":(os.environ.get("LANG","en_US").split(".")[0].replace("_","-") or "en-US"),"tz":"UTC"},open(sys.argv[1],"w"))' "$HERE/profile.json"
+    run_cli profile "$HERE" || die "an account name is needed."
 fi
 W11C_UILANG="$(wimlib-imagex info "$STAGE/sources/install.swm" 1 2>/dev/null | awk -F': *' '/^Default Language/{print $2; exit}' || true)" \
-python3 -I "$SELF/w11c.py" answer "$HERE/profile.json" "$APPDIR/autounattend.xml" "$STAGE/autounattend.xml"
-python3 -I "$SELF/w11c.py" target "$HERE/profile.json" "$STAGE"
+run_cli answer "$HERE/profile.json" "$APPDIR/autounattend.xml" "$STAGE/autounattend.xml"
+run_cli target "$HERE/profile.json" "$STAGE"
 [[ -f $APPDIR/autowipe.cmd ]] && cp "$APPDIR/autowipe.cmd" "$STAGE/autowipe.cmd"; [[ -f $APPDIR/autoinstall.exe ]] && cp "$APPDIR/autoinstall.exe" "$STAGE/autoinstall.exe"; rm -f "$STAGE/autowipe.done"; rm -rf "$STAGE/Apps"; [[ -d $HERE/Apps ]] && cp -r "$HERE/Apps" "$STAGE/Apps"
 if [[ -f $APPDIR/bin/win11-magic-wm.exe ]]; then
     mkdir -p "$STAGE/Setup" "$STAGE/sources/\$OEM\$/\$\$/Setup/Scripts"
@@ -348,10 +358,10 @@ if [[ $(cat "$WORK/drivers.mode" 2>/dev/null) != "$DRVMODE" || ! -d $WORK/driver
     rm -rf "$WORK/drivers"; mkdir -p "$WORK/drivers"
     case $DRVMODE in
         check:*) say "Getting Windows drivers for the other PC's network, Wi-Fi, Bluetooth and storage"
-                 W11C_PC_CHECK="$W11C_PC_CHECK" python3 -I "$SELF/fetch-drivers.py" "$WORK/drivers" || warn "Driver download had problems; carrying on without them." ;;
+                 W11C_PC_CHECK="$W11C_PC_CHECK" run_drv "$WORK/drivers" || warn "Driver download had problems; carrying on without them." ;;
         none)    say "No extra drivers (the stick is for another PC that wasn't checked)" ;;
         *)       say "Getting Windows drivers for this PC's Wi-Fi, Bluetooth, network and storage"
-                 python3 -I "$SELF/fetch-drivers.py" "$WORK/drivers" || warn "Driver download had problems; carrying on without them." ;;
+                 run_drv "$WORK/drivers" || warn "Driver download had problems; carrying on without them." ;;
     esac
     echo "$DRVMODE" > "$WORK/drivers.mode"
 fi
@@ -360,7 +370,7 @@ if [[ -n $(find "$WORK/drivers" -iname '*.inf' -print -quit 2>/dev/null) ]]; the
     mkdir -p "$STAGE/\$WinPEDriver\$"
     cp -r "$WORK/drivers/." "$STAGE/\$WinPEDriver\$/"
 fi
-python3 -I "$SELF/fetch-drivers.py" --split "$STAGE"
+run_drv --split "$STAGE"
 NDRV="$(find "$STAGE/\$WinPEDriver\$" "$STAGE/Drivers" -iname '*.inf' 2>/dev/null | wc -l || true)"
 
 # ---------------------------------------------------------------- start straight into the Nord installer window
@@ -513,7 +523,7 @@ ls -la "$USB_MNT" | sed 's/^/  /'
 echo "  sources/: $(find "$USB_MNT/sources" -type f | wc -l) files, including $(find "$USB_MNT/sources" -name 'install*.swm' | wc -l) install.swm part(s)"
 # The Wi-Fi this PC knows, so the new Windows is online by itself. Written to the stick only (never to this
 # folder); the new Windows imports it and then deletes it from the stick.
-python3 -I "$SELF/w11c.py" wifi "$USB_MNT/Wifi" || true
+run_cli wifi "$USB_MNT/Wifi" || true
 rmdir "$USB_MNT/Wifi" 2>/dev/null || true
 umount "$USB_MNT"; sync
 STICK_STATE="is ready"

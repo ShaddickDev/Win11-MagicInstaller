@@ -12,8 +12,12 @@ VERSION="${1:-$(git describe --tags --always 2>/dev/null || echo v2.1.0)}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# 1. Always rebuild autounattend.xml so the release payload is 100% in sync
-python3 app/source/build.py app/autounattend.xml >/dev/null
+# 1. Always rebuild autounattend.xml so the release payload is 100% in sync (prefer compiled Rust CLI)
+if [[ -x "$ROOT/app/linux/win11-magic-cli" ]]; then
+    "$ROOT/app/linux/win11-magic-cli" build-xml app/source app/autounattend.xml >/dev/null
+else
+    python3 app/source/build.py app/autounattend.xml >/dev/null
+fi
 
 # 2. Stage clean release payload
 STAGE="$TMP/payload"

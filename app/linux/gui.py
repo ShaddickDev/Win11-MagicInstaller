@@ -907,7 +907,11 @@ class Win(Gtk.ApplicationWindow):
         self.dl_then_build = then_build
         self.dl_file, self.dl_size = None, 0
         env = dict(os.environ, PYTHONUNBUFFERED="1")
-        argv = [sys.executable, "-I", "-u", os.path.join(SELF, "w11c.py"), "download", HERE]
+        rust_cli = os.path.join(SELF, "win11-magic-cli")
+        if os.path.isfile(rust_cli) and os.access(rust_cli, os.X_OK):
+            argv = [rust_cli, "download", HERE]
+        else:
+            argv = [sys.executable, "-I", "-u", os.path.join(SELF, "w11c.py"), "download", HERE]
         self.begin("Downloading Windows 11", "Download finished", DOWNLOAD_STEPS,
                    [("From", "Microsoft's update servers, checked against Microsoft's checksum"),
                     ("To", HERE)], "About 6 GB. It carries on where it stopped if you close this.", argv, self.download_done, env=env)

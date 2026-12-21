@@ -58,9 +58,14 @@ jobs:
           else
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
-      - name: Build Win11-Magic-Install.run (static ELF) and internal payload zip
+      - name: Build static Linux Rust CLI (win11-magic-cli) and package .run / payload zip
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          (cd rust/win11-magic-cli && cargo test && cargo build --release --target x86_64-unknown-linux-musl)
+          cp rust/win11-magic-cli/target/x86_64-unknown-linux-musl/release/win11-magic-cli app/linux/win11-magic-cli
+          chmod +x app/linux/win11-magic-cli
+          file app/linux/win11-magic-cli
           chmod +x scripts/build-run.sh
           bash scripts/build-run.sh "${{ steps.meta.outputs.tag }}"
           file dist/Win11-Magic-Install.run
@@ -71,6 +76,8 @@ jobs:
           test -f /tmp/test-run-extract/app/autounattend.xml
           test -f /tmp/test-run-extract/app/autowipe.cmd
           test -f /tmp/test-run-extract/app/bin/win11-magic-wm.exe
+          test -x /tmp/test-run-extract/app/linux/win11-magic-cli
+          /tmp/test-run-extract/app/linux/win11-magic-cli --version
           test -x /tmp/test-run-extract/win11-magic-install
           rm -rf /tmp/test-run-extract
       - uses: actions/upload-artifact@v4

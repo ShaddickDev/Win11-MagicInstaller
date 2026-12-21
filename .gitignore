@@ -18,3 +18,4 @@ Thumbs.db
 /dist/
 rust/*/target/
 /app/bin/
+/app/linux/win11-magic-cli
