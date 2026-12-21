@@ -195,13 +195,14 @@ for %%T in (1 2 3) do if not defined CL_OK (
 if not defined CL_OK goto fail
 ping -n 3 127.0.0.1 >nul
 
-rem Phase 1B: create GPT partitions & assign drive letters FIRST (512 MB EFI for 512e + 4Kn NVMe compatibility)
+rem Phase 1B: Strategy 1 - create 512 MB Primary (NOT hidden EFI yet), format FAT32 first, THEN set EFI System Partition GUID
+echo --- Strategy 1: Primary-then-EFI at default offset --- >> "%LOG%"
 (
 echo select disk %TARGET%
 echo online disk noerr
 echo attributes disk clear readonly noerr
 echo convert gpt noerr
-echo create partition efi size=512
+echo create partition primary size=512
 echo assign letter=%SL%
 echo create partition msr size=16
 echo create partition primary
@@ -221,39 +222,100 @@ for %%T in (1 2) do if not defined PT_OK (
 if not defined PT_OK goto fail
 ping -n 3 127.0.0.1 >nul
 
-rem Phase 1C: format EFI (%SL%:) with NVMe-safe fallbacks (handles controllers that reject TRIM / quick format with "Incorrect function")
 set "FAILSTEP=STEP 1 (format EFI %SL%:)"
 set "EFI_OK="
-echo --- formatting EFI %SL%: --- >> "%LOG%"
+set "EFI_PART=1"
+set "WIN_PART=3"
+echo --- formatting EFI %SL%: (Strategy 1) --- >> "%LOG%"
 format %SL%: /FS:FAT32 /Q /V:System /Y >> "%LOG%" 2>&1 && set "EFI_OK=1"
 if not defined EFI_OK (
-    echo   quick FAT32 failed, trying non-quick FAT32 on 512 MB EFI... >> "%LOG%"
-    format %SL%: /FS:FAT32 /V:System /Y >> "%LOG%" 2>&1 && set "EFI_OK=1"
-)
-if not defined EFI_OK (
-    echo   standard FAT32 failed, trying 4K cluster FAT32... >> "%LOG%"
-    format %SL%: /FS:FAT32 /A:4096 /V:System /Y >> "%LOG%" 2>&1 && set "EFI_OK=1"
-)
-if not defined EFI_OK (
-    echo   format.com failed, trying diskpart format quick override... >> "%LOG%"
     (echo select volume %SL%& echo format quick fs=fat32 label="System" override)> X:\aw-fefi.txt
     diskpart /s X:\aw-fefi.txt >> "%LOG%" 2>&1 && set "EFI_OK=1"
 )
-if not defined EFI_OK goto fail
 
-rem Phase 1D: format Windows NTFS (%WL%:) with NVMe-safe fallbacks
-set "FAILSTEP=STEP 1 (format Windows %WL%:)"
-set "WIN_OK="
-echo --- formatting Windows %WL%: --- >> "%LOG%"
-format %WL%: /FS:NTFS /Q /V:Windows /Y >> "%LOG%" 2>&1 && set "WIN_OK=1"
-if not defined WIN_OK (
-    echo   quick NTFS failed, trying 4K cluster NTFS... >> "%LOG%"
-    format %WL%: /FS:NTFS /Q /A:4096 /V:Windows /Y >> "%LOG%" 2>&1 && set "WIN_OK=1"
+rem Strategy 2: if early NAND / Track 0 failed, shift partitions 64 MB forward (offset=65536 KB)
+if not defined EFI_OK (
+    echo --- Strategy 1 failed; trying Strategy 2: offset=65536 KB (skip first 64 MB) --- >> "%LOG%"
+    diskpart /s X:\aw-clean.txt >> "%LOG%" 2>&1
+    ping -n 3 127.0.0.1 >nul
+    (
+    echo select disk %TARGET%
+    echo convert gpt noerr
+    echo create partition primary size=512 offset=65536
+    echo assign letter=%SL%
+    echo create partition msr size=16
+    echo create partition primary
+    echo assign letter=%WL%
+    echo rescan
+    )> X:\aw-part2.txt
+    diskpart /s X:\aw-part2.txt >> "%LOG%" 2>&1
+    ping -n 3 127.0.0.1 >nul
+    format %SL%: /FS:FAT32 /Q /V:System /Y >> "%LOG%" 2>&1 && set "EFI_OK=1"
 )
+
+rem Strategy 3: test NTFS first and place 512 MB EFI at the END of the drive (valid per UEFI spec!)
+set "WIN_OK="
+if not defined EFI_OK (
+    echo --- Strategy 2 failed; trying Strategy 3: NTFS first + EFI at end of drive --- >> "%LOG%"
+    diskpart /s X:\aw-clean.txt >> "%LOG%" 2>&1
+    ping -n 3 127.0.0.1 >nul
+    (
+    echo select disk %TARGET%
+    echo convert gpt noerr
+    echo create partition msr size=16
+    echo create partition primary
+    echo shrink desired=520
+    echo assign letter=%WL%
+    echo create partition primary size=512
+    echo assign letter=%SL%
+    echo rescan
+    )> X:\aw-part3.txt
+    diskpart /s X:\aw-part3.txt >> "%LOG%" 2>&1
+    ping -n 3 127.0.0.1 >nul
+    set "EFI_PART=3"
+    set "WIN_PART=2"
+    echo --- testing NTFS on %WL%: (Strategy 3) --- >> "%LOG%"
+    format %WL%: /FS:NTFS /Q /V:Windows /Y >> "%LOG%" 2>&1 && set "WIN_OK=1"
+    echo --- testing FAT32 on end-of-disk EFI %SL%: (Strategy 3) --- >> "%LOG%"
+    format %SL%: /FS:FAT32 /Q /V:System /Y >> "%LOG%" 2>&1 && set "EFI_OK=1"
+)
+
+if not defined EFI_OK (
+    echo --- ALL 3 strategies failed on disk %TARGET%; logging sectorinfo + NTFS diagnostic --- >> "%LOG%"
+    fsutil fsinfo sectorinfo %WL%: >> "%LOG%" 2>&1
+    if not defined WIN_OK (
+        echo --- diagnostic NTFS test on %WL%: --- >> "%LOG%"
+        format %WL%: /FS:NTFS /Q /V:Windows /Y >> "%LOG%" 2>&1
+    )
+    set "FAILSTEP=STEP 1 (Disk %TARGET% rejected all FAT32/NTFS format strategies - try another drive or check BIOS/NVMe)"
+    goto fail
+)
+
+rem Convert formatted FAT32 partition into proper UEFI System Partition GUID (c12a7328-f81f-11d2-ba4b-00a0c93ec93b)
+echo --- setting EFI System Partition GUID on partition %EFI_PART% --- >> "%LOG%"
+(
+echo select disk %TARGET%
+echo select partition %EFI_PART%
+echo set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override
+echo assign letter=%SL% noerr
+echo rescan
+)> X:\aw-efiguid.txt
+diskpart /s X:\aw-efiguid.txt >> "%LOG%" 2>&1
+
+rem Phase 1D: format Windows NTFS (%WL%:) if not already formatted in Strategy 3
 if not defined WIN_OK (
-    echo   format.com failed, trying diskpart format quick ntfs override... >> "%LOG%"
-    (echo select volume %WL%& echo format quick fs=ntfs label="Windows" override)> X:\aw-fwin.txt
-    diskpart /s X:\aw-fwin.txt >> "%LOG%" 2>&1 && set "WIN_OK=1"
+    set "FAILSTEP=STEP 1 (format Windows %WL%:)"
+    echo --- formatting Windows %WL%: --- >> "%LOG%"
+    format %WL%: /FS:NTFS /Q /V:Windows /Y >> "%LOG%" 2>&1 && set "WIN_OK=1"
+    if not defined WIN_OK (
+        echo   quick NTFS failed, trying 4K cluster NTFS... >> "%LOG%"
+        format %WL%: /FS:NTFS /Q /A:4096 /V:Windows /Y >> "%LOG%" 2>&1 && set "WIN_OK=1"
+    )
+    if not defined WIN_OK (
+        echo   format.com failed, trying diskpart format quick ntfs override... >> "%LOG%"
+        (echo select volume %WL%& echo format quick fs=ntfs label="Windows" override)> X:\aw-fwin.txt
+        diskpart /s X:\aw-fwin.txt >> "%LOG%" 2>&1 && set "WIN_OK=1"
+    )
 )
 if not defined WIN_OK goto fail
 
@@ -261,7 +323,7 @@ rem Wait up to 6s for WinPE to expose newly formatted %WL%:\ and %SL%:\ volumes
 for %%W in (1 2 3) do if not exist %WL%:\ ping -n 2 127.0.0.1 >nul
 if not exist %WL%:\ (
     echo   %WL%:\ not visible after format, retrying assign... >> "%LOG%"
-    (echo select disk %TARGET%& echo select partition 3& echo assign letter=%WL%& echo select partition 1& echo assign letter=%SL%)> X:\aw-assign.txt
+    (echo select disk %TARGET%& echo select partition %WIN_PART%& echo assign letter=%WL% noerr& echo select partition %EFI_PART%& echo assign letter=%SL% noerr)> X:\aw-assign.txt
     diskpart /s X:\aw-assign.txt >> "%LOG%" 2>&1
     ping -n 3 127.0.0.1 >nul
 )
@@ -315,6 +377,8 @@ rem The board's firmware (MSI/ASUS) carries its own "Recommended Installer" that
 rem boot (WPBT). Switched off before Windows first starts; setup installs the parts you want silently.
 reg load HKLM\AWSYS %WL%:\Windows\System32\config\SYSTEM >> "%LOG%" 2>&1
 reg add "HKLM\AWSYS\ControlSet001\Control\Session Manager" /v DisableWpbtExecution /t REG_DWORD /d 1 /f >> "%LOG%" 2>&1
+rem Cap NVMe HMB allocation to 64 MB (fixes Windows 11 24H2 BSODs on DRAM-less NVMe SSDs like Digiera/WD/Phison)
+reg add "HKLM\AWSYS\ControlSet001\Control\StorPort" /v HmbAllocationPolicy /t REG_DWORD /d 2 /f >> "%LOG%" 2>&1
 reg unload HKLM\AWSYS >> "%LOG%" 2>&1
 
 set "FAILSTEP=STEP 4 (bcdboot)"

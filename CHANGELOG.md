@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.9.4 — 3-Strategy NVMe Partition/Format Fallback & 24H2 HMB Fix
+
+- **3-strategy UEFI partition & format fallback (`app/autowipe.cmd`):**
+  - Strategy 1: Creates 512 MB primary partition, formats FAT32 first, then applies the UEFI System Partition GUID (`c12a7328-f81f-11d2-ba4b-00a0c93ec93b`).
+  - Strategy 2: Shifts partitions 64 MB forward (`offset=65536`) to bypass bad Track 0 / early NAND blocks.
+  - Strategy 3: Formats Windows NTFS first and places the 512 MB EFI partition at the end of the drive (valid per UEFI spec), logging `fsutil fsinfo sectorinfo` + NTFS write diagnostics if a drive rejects all writes.
+- **Windows 11 24H2 DRAM-less NVMe stability fix:** Injects `HKLM\SYSTEM\ControlSet001\Control\StorPort\HmbAllocationPolicy = 2` (64 MB cap) into the installed Windows `SYSTEM` hive during Step 3 to prevent 24H2 HMB BSODs on DRAM-less NVMe SSDs.
+
 ## 2.9.3 — Fix NVMe `Incorrect function.` Format Error & `MODE=AUTO_NVME` Batch CRLF
 
 - **Fixed `Incorrect function.` at 0% during WinPE EFI formatting on NVMe SSDs (`app/autowipe.cmd`):**
