@@ -27,7 +27,7 @@ gh release download --repo ShaddickDev/win11-magic-install -p 'Win11-Magic-Insta
 1. **Run the `.run` or `.exe`** — downloads Windows 11 automatically if no `.iso`/`.esd` is next to it, and guides you through account, region, drive, bar layout, and apps.
 2. **Build USB stick** (8 GB+, ~2–3 min).
 3. **Boot target PC from UEFI USB** — auto-picks the primary internal NVMe (skips USB drives, 10s countdown to cancel).
-4. **Lands straight on your live desktop** (no extra reboot): tiling WM, hotkeys, full-featured multi-edge Native Bar (workspaces, calendar, weather, CPU/RAM/Battery, media, quick folders, integrated Wi-Fi/Bluetooth/Notifications Quick Settings), themes, Chrome, and zero bloat — extra apps and updates finish silently in the background.
+4. **Lands straight on your live desktop** (no extra reboot, `explorer.exe` replaced by a lean custom shell host for near-zero overhead): tiling WM, hotkeys, wallpaper canvas, full-featured multi-edge Native Bar (workspaces, calendar, weather, CPU/RAM/Battery, media, quick folders, integrated Wi-Fi/Bluetooth/Notifications Quick Settings), themes, Chrome, and zero bloat — switch back to Classic Explorer anytime from `Super+Alt+Space → System`.
 
 - Need exact drivers / 2023 Secure Boot check for another PC? Run `Win11-Magic-Install.exe --check-pc` (Windows) or `./Win11-Magic-Install.run --check-pc` (Linux) on that PC first.
 

@@ -25,6 +25,7 @@ if (-not ('Wall.Native' -as [type])) {
     Add-Type -Namespace Wall -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d);'
 }
 [Wall.Native]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
+try { $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicShellReload'); [void]$ev.Set(); $ev.Dispose() } catch { }
 try {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
     $asTaskOp = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {

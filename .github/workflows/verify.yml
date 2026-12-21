@@ -47,7 +47,8 @@ jobs:
             @{ Src = 'Launcher.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Keybinds.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Bar.cs';           Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
-            @{ Src = 'QuickSettings.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
+            @{ Src = 'QuickSettings.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'Shell.cs';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
           )
           foreach ($t in $targets) {
             $src = Join-Path "app\source" $t.Src
@@ -57,4 +58,4 @@ jobs:
             & $csc /nologo /codepage:65001 /target:winexe /optimize+ "/out:$exe" @refs $src
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile $($t.Src)" }
           }
-          Write-Host "All 8 C# 5 tools compiled cleanly!"
+          Write-Host "All 9 C# 5 tools compiled cleanly!"

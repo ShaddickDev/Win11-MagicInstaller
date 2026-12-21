@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0 — Lean Custom Shell (Explorer-Free Mode)
+
+- **Replaces `explorer.exe` with `Win11 Magic Install Shell.exe` (`Shell.cs` + `Set-Shell.ps1`):**
+  - Registers per-user `Winlogon\Shell` and unloads `explorer.exe`, `StartMenuExperienceHost`, `SearchHost`, `Widgets`, `WidgetService`, and `ShellExperienceHost` for near-zero OS shell footprint.
+  - Hosts a bottom-most per-monitor desktop wallpaper canvas (live-reloads on theme/wallpaper switch), right-click desktop menu, and self-healing supervisor for `komorebi`, `whkd`, `Bar.exe`/`YASB`, `Notify-Bar.ps1`, and `Desktop-Shell.ps1`.
+  - Updated `Bar.cs` to reserve/restore screen work areas directly via Win32 `SPI_SETWORKAREA` whenever `explorer.exe` isn't running.
+  - Instant 1-click switch between **Lean Custom Shell** and **Classic Windows Explorer** in `Super+Alt+Space → System` or via `Set-Shell.ps1 -Mode custom|explorer|toggle`.
+
 ## 2.0.2 — Instant Live Desktop & Zero Extra Reboot
 
 - **No extra reboot after first sign-in:** `firstlogon.ps1` launches the full tiled desktop (`Desktop-Shell`, `komorebi`, `whkd`, `Notify-Bar`, active bar) and starts `Finish-Later.ps1` live immediately instead of forcing a reboot.

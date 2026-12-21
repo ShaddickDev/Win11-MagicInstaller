@@ -40,6 +40,8 @@ EMBED = {
     r"C:\Windows\Setup\Scripts\Launcher.cs": SRC / "Launcher.cs",
     r"C:\Windows\Setup\Scripts\Bar.cs": SRC / "Bar.cs",
     r"C:\Windows\Setup\Scripts\QuickSettings.cs": SRC / "QuickSettings.cs",
+    r"C:\Windows\Setup\Scripts\Shell.cs": SRC / "Shell.cs",
+    r"C:\Windows\Setup\Scripts\Set-Shell.ps1": SRC / "Set-Shell.ps1",
     r"C:\Windows\Setup\Scripts\Set-Bar.ps1": SRC / "Set-Bar.ps1",
     r"C:\Windows\Setup\Scripts\Toggle-Transparency.ps1": SRC / "Toggle-Transparency.ps1",
     r"C:\Windows\Setup\Scripts\Sync-SignalRGB.ps1": SRC / "Sync-SignalRGB.ps1",

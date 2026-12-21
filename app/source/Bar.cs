@@ -1238,6 +1238,8 @@ sealed class BarForm : Form
     const uint ABM_QUERYPOS = 2;
     const uint ABM_SETPOS = 3;
     const int ABN_POSCHANGED = 1;
+    const uint SPI_SETWORKAREA = 0x002F;
+    const uint SPIF_SENDCHANGE = 0x0002;
     const int WS_EX_TOOLWINDOW = 0x00000080;
     const int WS_EX_NOACTIVATE = 0x08000000;
     const int WM_USER = 0x0400;
@@ -1265,6 +1267,8 @@ sealed class BarForm : Form
 
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref RECT pvParam, uint fWinIni);
 
     readonly BarController ctrl;
     readonly Screen screen;
@@ -1273,6 +1277,7 @@ sealed class BarForm : Form
     bool draggingBar;
     Point dragStartScreen;
     bool registered;
+    bool usedSpiWorkArea;
     float scale = 1f;
     Font fText, fBold, fIcon, fSmall;
 
@@ -1358,14 +1363,27 @@ sealed class BarForm : Form
         return new Rectangle(b.Left, b.Top, b.Width, thick);
     }
 
+    static bool HasExplorerShell()
+    {
+        return FindWindow("Shell_TrayWnd", null) != IntPtr.Zero;
+    }
+
     void RegisterAppBar()
     {
         if (registered || !IsHandleCreated) return;
-        APPBARDATA abd = new APPBARDATA();
-        abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
-        abd.hWnd = Handle;
-        abd.uCallbackMessage = CALLBACK_MSG;
-        SHAppBarMessage(ABM_NEW, ref abd);
+        if (HasExplorerShell())
+        {
+            APPBARDATA abd = new APPBARDATA();
+            abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+            abd.hWnd = Handle;
+            abd.uCallbackMessage = CALLBACK_MSG;
+            SHAppBarMessage(ABM_NEW, ref abd);
+            usedSpiWorkArea = false;
+        }
+        else
+        {
+            usedSpiWorkArea = true;
+        }
         registered = true;
     }
 
@@ -1374,6 +1392,21 @@ sealed class BarForm : Form
         if (!registered || !IsHandleCreated) return;
         Rectangle b = screen.Bounds;
         int thick = IsVertical ? S(42) : S(32);
+
+        if (!HasExplorerShell())
+        {
+            // Custom Shell mode (no explorer.exe): reserve screen edge directly via SPI_SETWORKAREA
+            usedSpiWorkArea = true;
+            Rectangle nextB = ComputeBounds(b, thick);
+            if (Bounds != nextB) Bounds = nextB;
+            RECT wa = new RECT { left = b.Left, top = b.Top, right = b.Right, bottom = b.Bottom };
+            if (ctrl.Edge == BarEdge.Top) wa.top += thick;
+            else if (ctrl.Edge == BarEdge.Bottom) wa.bottom -= thick;
+            else if (ctrl.Edge == BarEdge.Left) wa.left += thick;
+            else wa.right -= thick;
+            SystemParametersInfo(SPI_SETWORKAREA, 0, ref wa, SPIF_SENDCHANGE);
+            return;
+        }
 
         APPBARDATA abd = new APPBARDATA();
         abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
@@ -1412,11 +1445,21 @@ sealed class BarForm : Form
     {
         if (registered && IsHandleCreated)
         {
-            APPBARDATA abd = new APPBARDATA();
-            abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
-            abd.hWnd = Handle;
-            SHAppBarMessage(ABM_REMOVE, ref abd);
+            if (usedSpiWorkArea && !HasExplorerShell())
+            {
+                Rectangle b = screen.Bounds;
+                RECT full = new RECT { left = b.Left, top = b.Top, right = b.Right, bottom = b.Bottom };
+                SystemParametersInfo(SPI_SETWORKAREA, 0, ref full, SPIF_SENDCHANGE);
+            }
+            else
+            {
+                APPBARDATA abd = new APPBARDATA();
+                abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+                abd.hWnd = Handle;
+                SHAppBarMessage(ABM_REMOVE, ref abd);
+            }
             registered = false;
+            usedSpiWorkArea = false;
         }
     }
 

@@ -460,12 +460,14 @@ Set-Content (Join-Path $state 'current-theme') $Name
 # What the bar has now, for the theme dropdown; and which wallpaper these colours were made from
 $palette = [ordered]@{ theme = $Name; background = $bg; foreground = $fg; accent = $ac; wallpaper = "$wall"; fromWallpaper = [bool]($matchWall -and $wall) }
 [IO.File]::WriteAllText((Join-Path $state 'palette.json'), ($palette | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-# Signal the native multi-edge bar (Bar.cs) to recolour immediately without restarting
-try {
-    $barEv = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicBarReload')
-    [void]$barEv.Set()
-    $barEv.Dispose()
-} catch { }
+# Signal the native multi-edge bar (Bar.cs) and custom shell canvas (Shell.cs) to recolour immediately
+foreach ($evName in @('Local\Win11MagicBarReload', 'Local\Win11MagicShellReload')) {
+    try {
+        $ev = [System.Threading.EventWaitHandle]::OpenExisting($evName)
+        [void]$ev.Set()
+        $ev.Dispose()
+    } catch { }
+}
 # Sync SignalRGB asynchronously when enabled so theme switching stays instant
 $sigSyncFlag = Join-Path $state 'signalrgb-sync'
 $sigSyncScript = Join-Path $here 'Sync-SignalRGB.ps1'

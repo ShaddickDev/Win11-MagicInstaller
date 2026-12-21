@@ -237,6 +237,11 @@
       "matching_strategy": "Equals"
     },
     {
+      "kind": "Exe",
+      "id": "Win11 Magic Install Shell.exe",
+      "matching_strategy": "Equals"
+    },
+    {
       "kind": "Title",
       "id": "Set a password",
       "matching_strategy": "Equals"

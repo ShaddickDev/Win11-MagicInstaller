@@ -1215,14 +1215,17 @@ if ($failed.Count -gt 0) {
 Set-Content $doneMarker (Get-Date -Format s)
 Save-Progress 'done'
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
-# Launch the full tiled desktop LIVE immediately (zero extra reboot!)
-try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
-foreach ($n in 'komorebi', 'whkd', 'notify', 'yasb') {
-    $lnk = Join-Path $startup "$n.lnk"
-    if (Test-Path $lnk) { try { Start-Process explorer.exe -ArgumentList "`"$lnk`"" } catch { } }
+# Launch Lean Custom Shell (replaces explorer.exe with Win11 Magic Install Shell.exe + full desktop stack)
+if (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1') {
+    try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode custom | Out-Host } catch { }
+} else {
+    try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
+    foreach ($n in 'komorebi', 'whkd', 'notify', 'yasb') {
+        $lnk = Join-Path $startup "$n.lnk"
+        if (Test-Path $lnk) { try { Start-Process explorer.exe -ArgumentList "`"$lnk`"" } catch { } }
+    }
+    try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
 }
-# Start background app/update completion immediately while you use the desktop
-try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
 Start-Sleep -Milliseconds 800
 Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $msg = if ($failed.Count -gt 0) { "Desktop ready ($($failed.Count) note(s) in SETUP-PROBLEMS.txt). Extra apps finishing in background." } else { 'Desktop ready. Extra apps and updates are finishing silently in the background.' }
