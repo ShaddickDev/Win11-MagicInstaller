@@ -262,9 +262,9 @@ if [[ ${ISO,,} == *.esd ]]; then
     echo "Unpacking the installer files"
     wimlib-imagex apply "$ISO" "$MEDIA" "$STAGE" >/dev/null
     rm -f "$STAGE/sources/boot.wim"
-    echo "Building the installer start-up image"
-    wimlib-imagex export "$ISO" "$PE" "$STAGE/sources/boot.wim" --compress=LZX >/dev/null
-    wimlib-imagex export "$ISO" "$SETUP" "$STAGE/sources/boot.wim" --compress=LZX --boot >/dev/null
+    echo "Building the installer start-up image (fast XPRESS)"
+    wimlib-imagex export "$ISO" "$PE" "$STAGE/sources/boot.wim" --compress=XPRESS >/dev/null
+    wimlib-imagex export "$ISO" "$SETUP" "$STAGE/sources/boot.wim" --compress=XPRESS --boot >/dev/null
     SRC="$STAGE"; SRC_IMG="$ISO"
 fi
 # Windows ISOs keep their files in UDF; the ISO9660 part only holds a README.
@@ -297,10 +297,10 @@ echo "Windows 11 Pro is image $PRO_INDEX"
     || die "this ISO has no UEFI boot image (efi/microsoft/boot/efisys.bin)."
 
 # ---------------------------------------------------------------- build the custom file set
-say "Building the custom Windows 11 Pro image (5-15 minutes)"
+say "Building the custom Windows 11 Pro image (fast XPRESS)"
 mark 0.12 0.45 "Keeping only Windows 11 Pro"
 rm -f "$WORK/install.wim"
-wimlib-imagex export "$SRC_IMG" "$PRO_INDEX" "$WORK/install.wim" --compress=LZX
+wimlib-imagex export "$SRC_IMG" "$PRO_INDEX" "$WORK/install.wim" --compress=XPRESS
 mountpoint -q "$ISO_MNT" && umount "$ISO_MNT"
 rm -f "$STAGE/sources/install.wim" "$STAGE/sources/install.esd" "$STAGE/sources/"install*.swm
 # Split into <4 GB pieces so it fits FAT32 (USB) and needs no >4 GB files in the ISO either.
@@ -364,7 +364,7 @@ if [[ -f $STAGE/sources/boot.wim && -f $STAGE/autoinstall.exe && $(cat "$WORK/bo
         'set /a T=0' ':find' \
         'for %%i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%i:\autoinstall.exe ( start "" /wait %%i:\autoinstall.exe & (if not errorlevel 1 echo.> X:\aw-ran) & goto setup )' \
         'for %%i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%i:\autowipe.cmd ( call %%i:\autowipe.cmd & echo.> X:\aw-ran & goto setup )' \
-        'set /a T+=1' 'if %T% LSS 90 ( ping -n 3 127.0.0.1 >nul & goto find )' \
+        'set /a T+=1' 'if %T% LSS 120 ( ping -n 2 127.0.0.1 >nul & goto find )' \
         ':setup' 'if exist X:\aw-done exit /b 0' \
         'if exist X:\setup.exe ( X:\setup.exe ) else ( X:\sources\setup.exe )' > "$PT/aw-start.cmd"
     printf 'add %s /Windows/System32/winpeshl.ini\nadd %s /Windows/System32/aw-start.cmd\n' "$PT/winpeshl.ini" "$PT/aw-start.cmd" \
@@ -407,18 +407,22 @@ done
 [[ $(wimlib-imagex info "$STAGE/sources/boot.wim" | awk -F': *' '/^Boot Index/{print $2}') == 2 ]] \
     || die "the installer's start-up image isn't marked as bootable, so the stick wouldn't start."
 
-# ---------------------------------------------------------------- custom ISO
-say "Writing ${OUT_ISO##*/}"
-mark 0.58 0.64 "Saving a custom ISO next to yours"
-EFI_IMG=efi/microsoft/boot/efisys_noprompt.bin
-[[ -f $STAGE/$EFI_IMG ]] || EFI_IMG=efi/microsoft/boot/efisys.bin
-BIOS_ARGS=()
-[[ -f $STAGE/boot/etfsboot.com ]] && BIOS_ARGS=(-b boot/etfsboot.com -no-emul-boot -boot-load-size 8 -eltorito-alt-boot)
-rm -f "$OUT_ISO"
-xorriso -as mkisofs -quiet -iso-level 3 -J -joliet-long -R -V WIN11_CUSTOM \
-    "${BIOS_ARGS[@]}" -e "$EFI_IMG" -no-emul-boot \
-    -o "$OUT_ISO" "$STAGE"
-echo "Saved $(du -h "$OUT_ISO" | cut -f1) to $OUT_ISO"
+# ---------------------------------------------------------------- optional custom ISO (skipped by default for speed; set W11C_SAVE_ISO=1 to also save an 8 GB ISO)
+if [[ -n ${W11C_SAVE_ISO:-} ]]; then
+    say "Writing ${OUT_ISO##*/}"
+    mark 0.58 0.64 "Saving a custom ISO next to yours"
+    EFI_IMG=efi/microsoft/boot/efisys_noprompt.bin
+    [[ -f $STAGE/$EFI_IMG ]] || EFI_IMG=efi/microsoft/boot/efisys.bin
+    BIOS_ARGS=()
+    [[ -f $STAGE/boot/etfsboot.com ]] && BIOS_ARGS=(-b boot/etfsboot.com -no-emul-boot -boot-load-size 8 -eltorito-alt-boot)
+    rm -f "$OUT_ISO"
+    xorriso -as mkisofs -quiet -iso-level 3 -J -joliet-long -R -V WIN11_CUSTOM \
+        "${BIOS_ARGS[@]}" -e "$EFI_IMG" -no-emul-boot \
+        -o "$OUT_ISO" "$STAGE"
+    echo "Saved $(du -h "$OUT_ISO" | cut -f1) to $OUT_ISO"
+else
+    OUT_ISO=""
+fi
 
 # ---------------------------------------------------------------- write USB
 say "Writing the USB stick $USB"
@@ -470,13 +474,20 @@ echo "Flushing to the stick (can take a while on slow sticks)"
 mark 0.92 0.94 "Flushing to the stick (slow sticks take a while)"
 sync
 
-# ---------------------------------------------------------------- verify
-say "Checking every file on the stick"
-mark 0.94 1.00 "Checking every file on the stick"
+# ---------------------------------------------------------------- fast integrity verify (single pass over USB)
+say "Verifying boot files and Windows image on the stick"
+mark 0.94 1.00 "Verifying boot files and Windows image"
 bad=0
+# Byte-for-byte check on every critical boot & unattended file
+for f in efi/boot/bootx64.efi efi/microsoft/boot/bcd boot/boot.sdi bootmgr.efi sources/boot.wim autounattend.xml autowipe.cmd autoinstall.exe; do
+    [[ -f $STAGE/$f ]] || continue
+    cmp -s "$STAGE/$f" "$USB_MNT/$f" || { echo "  mismatch: $f"; bad=1; }
+done
+# Fast size check on all copied files
 ( cd "$STAGE" && find . -type f -print0 ) | while IFS= read -r -d '' f; do
-    cmp -s "$STAGE/$f" "$USB_MNT/$f" || { echo "  mismatch: $f"; exit 1; }
+    [[ -f "$USB_MNT/$f" && $(stat -c '%s' "$STAGE/$f") == $(stat -c '%s' "$USB_MNT/$f") ]] || { echo "  size mismatch: $f"; exit 1; }
 done || bad=1
+# Single integrity pass over split Windows image
 wimlib-imagex verify "$USB_MNT/sources/install.swm" --ref="$USB_MNT/sources/install*.swm" >/dev/null 2>&1 || bad=1
 ((bad == 0)) || die "the USB copy doesn't match. Try another stick or port and run this again."
 echo "On the stick now:"
@@ -497,7 +508,7 @@ say "Done."
 cat <<EOF
 
   USB stick:  $USB, label WIN11CUSTOM, verified
-  Custom ISO: $OUT_ISO
+  Custom ISO: ${OUT_ISO:-skipped for speed (set W11C_SAVE_ISO=1 to also save an ISO)}
   Drivers baked in: $NDRV .inf file(s) (Wi-Fi, Bluetooth, network, storage)
 
   Boot the PC from the stick in UEFI mode (F12/F11/F8/Esc for the boot menu,

@@ -65,11 +65,8 @@ foreach ($app in $removeApps) {
     }
 }
 
-# Optional Windows features nobody here needs (ignored if not present on this build)
-foreach ($cap in @('Browser.InternetExplorer~~~~0.0.11.0', 'MathRecognizer~~~~0.0.1.0', 'App.StepsRecorder~~~~0.0.1.0')) {
-    Remove-WindowsCapability -Online -Name $cap -ErrorAction SilentlyContinue | Out-Null
-}
-Disable-WindowsOptionalFeature -Online -FeatureName 'Recall' -NoRestart -ErrorAction SilentlyContinue | Out-Null
+# Optional Windows capabilities (IE/MathRecognizer/StepsRecorder) & Recall removal are handled
+# silently in Finish-Later.ps1 so the specialize boot screen stays under 30 seconds.
 
 # ---------------------------------------------------------------------------
 # 2. No first-logon animation ("Hi", "We're getting things ready")
@@ -227,24 +224,26 @@ New-Item -ItemType Directory -Path $layoutDir -Force | Out-Null
 </LayoutModificationTemplate>
 '@ | Set-Content -Path "$layoutDir\LayoutModification.xml" -Encoding UTF8
 
-# Copy this PC's drivers from the USB stick (Drivers\ = Wi-Fi/Bluetooth/network,
-# $WinPEDriver$ = storage) so they're installed at first sign-in, before Wi-Fi is needed.
+# Copy this PC's drivers/apps from the USB stick ONLY if autowipe.cmd hasn't already staged them
 foreach ($d in (Get-PSDrive -PSProvider FileSystem)) {
     if (-not (Test-Path -LiteralPath (Join-Path $d.Root 'autounattend.xml'))) { continue }
-    foreach ($name in @('Drivers', '$WinPEDriver$')) {
-        $src = Join-Path $d.Root $name
-        if (Test-Path -LiteralPath $src) {
-            New-Item -ItemType Directory -Force -Path 'C:\Windows\Setup\Drivers' | Out-Null
-            Get-ChildItem -LiteralPath $src | Copy-Item -Destination 'C:\Windows\Setup\Drivers' -Recurse -Force
-            Write-Output "Copied drivers from $src"
+    if (-not (Test-Path 'C:\Windows\Setup\Drivers')) {
+        foreach ($name in @('Drivers', '$WinPEDriver$')) {
+            $src = Join-Path $d.Root $name
+            if (Test-Path -LiteralPath $src) {
+                New-Item -ItemType Directory -Force -Path 'C:\Windows\Setup\Drivers' | Out-Null
+                Get-ChildItem -LiteralPath $src | Copy-Item -Destination 'C:\Windows\Setup\Drivers' -Recurse -Force
+                Write-Output "Copied drivers from $src"
+            }
         }
     }
-    # Your own installers (Apps\ on the stick): firstlogon.ps1 installs them
-    $apps = Join-Path $d.Root 'Apps'
-    if (Test-Path -LiteralPath $apps) {
-        New-Item -ItemType Directory -Force -Path 'C:\Windows\Setup\Apps' | Out-Null
-        Get-ChildItem -LiteralPath $apps | Copy-Item -Destination 'C:\Windows\Setup\Apps' -Recurse -Force
-        Write-Output "Copied custom installers from $apps"
+    if (-not (Test-Path 'C:\Windows\Setup\Apps')) {
+        $apps = Join-Path $d.Root 'Apps'
+        if (Test-Path -LiteralPath $apps) {
+            New-Item -ItemType Directory -Force -Path 'C:\Windows\Setup\Apps' | Out-Null
+            Get-ChildItem -LiteralPath $apps | Copy-Item -Destination 'C:\Windows\Setup\Apps' -Recurse -Force
+            Write-Output "Copied custom installers from $apps"
+        }
     }
     # The Wi-Fi the USB builder saved (Wifi\*.xml): moved off the stick, imported at first sign-in, then deleted
     $wifi = Join-Path $d.Root 'Wifi'

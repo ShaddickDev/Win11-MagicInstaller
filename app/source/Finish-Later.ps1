@@ -17,7 +17,14 @@ Set-ItemProperty $sys -Name ConsentPromptBehaviorAdmin -Value 5 -Type DWord -Err
 Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 1 -Type DWord -ErrorAction SilentlyContinue
 $later = Get-Content "$S\later.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
 if (-not $later) { Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue; Stop-Transcript | Out-Null; exit }
-Start-Sleep -Seconds 20     # let the desktop finish starting first
+Start-Sleep -Seconds 5      # let the desktop finish starting first
+# Optional legacy Windows features moved out of specialize.ps1 so boot stays blazing fast
+Start-Job -ScriptBlock {
+    foreach ($cap in @('Browser.InternetExplorer~~~~0.0.11.0', 'MathRecognizer~~~~0.0.1.0', 'App.StepsRecorder~~~~0.0.1.0')) {
+        Remove-WindowsCapability -Online -Name $cap -ErrorAction SilentlyContinue | Out-Null
+    }
+    Disable-WindowsOptionalFeature -Online -FeatureName 'Recall' -NoRestart -ErrorAction SilentlyContinue | Out-Null
+} | Out-Null
 $online = $false
 for ($i = 0; $i -lt 120 -and -not $online; $i++) {
     $online = [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' })
@@ -131,14 +138,14 @@ if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-S
     }
 }
 
-# The remaining apps, 6 at a time (a few slow installers never hold up the rest)
+# The remaining apps, 10 at a time (a few slow installers never hold up the rest)
 $okCodes = @(0, -1978335189, -1978335135, -1978335215, 3010, 1641)
 if ($winget -and $online -and $later.Apps) {
     $queue = [System.Collections.Generic.Queue[object]]::new()
     foreach ($a in @($later.Apps)) { $queue.Enqueue([pscustomobject]@{ Id = $a.Id; Name = $a.Name; Try = 1 }) }
     $running = @{}
     while ($queue.Count -gt 0 -or $running.Count -gt 0) {
-        while ($queue.Count -gt 0 -and $running.Count -lt 6) {
+        while ($queue.Count -gt 0 -and $running.Count -lt 10) {
             $job = $queue.Dequeue()
             $src = if ($job.Id -match '^[0-9A-Z]{12}$') { 'msstore' } else { 'winget' }
             $p = Start-Process $winget -PassThru -WindowStyle Hidden -ArgumentList "install --id $($job.Id) --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
@@ -153,11 +160,79 @@ if ($winget -and $online -and $later.Apps) {
             }
             $job = $running[$p]; $running.Remove($p)
             if ($okCodes -contains $p.ExitCode) { Write-Host "done   $($job.Name)" }
+            elseif ($p.ExitCode -in 1618, -1978334974 -and $job.Try -lt 10) { $job.Try++; $queue.Enqueue($job) }
             elseif ($job.Try -lt 3) { $job.Try++; $queue.Enqueue($job) }
             else { $failed.Add("$($job.Name) [winget id $($job.Id), code $($p.ExitCode)]") }
         }
     }
 }
+
+# Configure deferred desktop apps (Files default, Twinkle Tray brightness, ShareX/Everything, pwsh Terminal, Git, Yazi)
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+try {
+    $wshPost = New-Object -ComObject WScript.Shell
+    $tt = @("$env:LOCALAPPDATA\Programs\twinkle-tray\Twinkle Tray.exe", "$env:ProgramFiles\Twinkle Tray\Twinkle Tray.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($tt) {
+        New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
+        $l = $wshPost.CreateShortcut('C:\ProgramData\CustomDesktop\Brightness.lnk')
+        $l.TargetPath = $tt; $l.Arguments = '--All --Offset=0 --Panel'; $l.WindowStyle = 7; $l.Save()
+        if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$tt`"" }
+    }
+    $wtFile = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
+    if (Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe") {
+        New-Item -ItemType Directory -Force -Path (Split-Path $wtFile) | Out-Null
+        $wt = if (Test-Path $wtFile) { ((Get-Content $wtFile -Raw) -replace '(?m)^\s*//.*$', '') | ConvertFrom-Json } else { [pscustomobject]@{} }
+        $wt | Add-Member -NotePropertyName defaultProfile -NotePropertyValue '{574e775e-4f2a-5b96-ac1e-a2962a402336}' -Force
+        [IO.File]::WriteAllText($wtFile, ($wt | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+    }
+    $gitExe = @((Get-Command git.exe -ErrorAction SilentlyContinue).Source, "$env:ProgramFiles\Git\cmd\git.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if ($gitExe) {
+        & $gitExe config --global init.defaultBranch main
+        & $gitExe config --global fetch.prune true
+        & $gitExe config --global push.autoSetupRemote true
+        & $gitExe config --global rerere.enabled true
+        & $gitExe config --global core.sshCommand 'C:/Windows/System32/OpenSSH/ssh.exe'
+    }
+    $launcherDir = Join-Path $env:LOCALAPPDATA 'Files'
+    $launcher = Join-Path $launcherDir 'Files.App.Launcher.exe'
+    if (-not (Test-Path $launcher)) {
+        $src = Get-AppxPackage | Where-Object { $_.Name -match 'Files' -and $_.InstallLocation } | ForEach-Object {
+            Get-ChildItem $_.InstallLocation -Recurse -Filter 'Files.App.Launcher.exe' -File -ErrorAction SilentlyContinue } | Select-Object -First 1
+        if ($src) { New-Item -ItemType Directory -Force -Path $launcherDir | Out-Null; Copy-Item (Join-Path $src.DirectoryName '*') $launcherDir -Recurse -Force }
+    }
+    if (Test-Path $launcher) {
+        $fcmd = '"%LOCALAPPDATA%\Files\Files.App.Launcher.exe" "%1"'
+        foreach ($verb in 'open', 'explore') {
+            $k = "HKCU:\SOFTWARE\Classes\Folder\shell\$verb\command"
+            New-Item $k -Force | Out-Null; New-ItemProperty $k -Name '(default)' -Value $fcmd -PropertyType ExpandString -Force | Out-Null; New-ItemProperty $k -Name 'DelegateExecute' -Value '' -PropertyType String -Force | Out-Null
+        }
+    }
+    $fileExe = "$env:ProgramFiles\Git\usr\bin\file.exe"
+    if (Test-Path $fileExe) { [Environment]::SetEnvironmentVariable('YAZI_FILE_ONE', $fileExe, 'User') }
+    $pz7 = "$env:ProgramFiles\PeaZip\res\bin\7z"
+    if (Test-Path "$pz7\7z.exe") {
+        $up = [Environment]::GetEnvironmentVariable('Path', 'User')
+        if ($up -notlike "*$pz7*") { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ";$pz7"), 'User') }
+    }
+    $ya = (Get-Command ya.exe -ErrorAction SilentlyContinue).Source
+    $yaziCfg = Join-Path $env:APPDATA 'yazi\config'
+    if ($ya -and -not (Test-Path (Join-Path $yaziCfg 'flavors\nord.yazi'))) {
+        New-Item -ItemType Directory -Force -Path $yaziCfg | Out-Null
+        & $ya pkg add AdithyanA2005/nord 2>&1 | Out-Null
+        if (Test-Path (Join-Path $yaziCfg 'flavors\nord.yazi')) {
+            Set-Content (Join-Path $yaziCfg 'theme.toml') "[flavor]`ndark = `"nord`"`nlight = `"nord`"`n" -Encoding ASCII
+        }
+    }
+    $flowExe = @("$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe", "$env:ProgramFiles\FlowLauncher\Flow.Launcher.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($flowExe) {
+        $flowAutostart = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart'
+        New-Item -ItemType Directory -Force -Path $flowAutostart | Out-Null
+        $fl = $wshPost.CreateShortcut((Join-Path $flowAutostart 'flow.lnk'))
+        $fl.TargetPath = $flowExe; $fl.Arguments = ''; $fl.WindowStyle = 7; $fl.Save()
+    }
+    if (Test-Path "$S\Setup-Extras.ps1") { & "$S\Setup-Extras.ps1" | Out-Null }
+    if (Test-Path "$S\Set-Autostart.ps1") { & "$S\Set-Autostart.ps1" | Out-Null }
+} catch { }
 
 # SignalRGB theme sync: if enabled, push the active theme palette once SignalRGB is installed
 $srgbMarker = Join-Path $env:USERPROFILE '.config\desktop-theme\signalrgb-sync'

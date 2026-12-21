@@ -517,8 +517,8 @@ function Build-Usb($isoItem, $disk) {
             Remove-Item "$Stage\sources\boot.wim" -Force -ErrorAction SilentlyContinue
             Run-Step 'Building the installer start-up image' 0.05 0.10 {
                 param($e, $a, $b, $w)
-                Export-WindowsImage -SourceImagePath $e -SourceIndex $a -DestinationImagePath $w -CompressionType max | Out-Null
-                Export-WindowsImage -SourceImagePath $e -SourceIndex $b -DestinationImagePath $w -CompressionType max -Setbootable | Out-Null
+                Export-WindowsImage -SourceImagePath $e -SourceIndex $a -DestinationImagePath $w -CompressionType fast | Out-Null
+                Export-WindowsImage -SourceImagePath $e -SourceIndex $b -DestinationImagePath $w -CompressionType fast -Setbootable | Out-Null
             } @($esd, $pe.ImageIndex, $setup.ImageIndex, "$Stage\sources\boot.wim") $null 40 'Windows Setup and its start-up system' | Out-Null
             $tmp = Join-Path $Work 'install.wim'
             Remove-Item $tmp -ErrorAction SilentlyContinue
@@ -588,7 +588,7 @@ function Build-Usb($isoItem, $disk) {
                     'for %%i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%i:\autoinstall.exe ( start "" /wait %%i:\autoinstall.exe & (if not errorlevel 1 echo.> X:\aw-ran) & goto setup )'
                     'for %%i in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%i:\autowipe.cmd ( call %%i:\autowipe.cmd & echo.> X:\aw-ran & goto setup )'
                     'set /a T+=1'
-                    'if %T% LSS 90 ( ping -n 3 127.0.0.1 >nul & goto find )'
+                    'if %T% LSS 120 ( ping -n 2 127.0.0.1 >nul & goto find )'
                     ':setup'
                     'if exist X:\aw-done exit /b 0'
                     'if exist X:\setup.exe ( X:\setup.exe ) else ( X:\sources\setup.exe )'
@@ -600,8 +600,8 @@ function Build-Usb($isoItem, $disk) {
                 # screen (winload.efi, 0xc000000f) before anything runs.
                 $n = "$w.new"
                 Remove-Item $n -Force -ErrorAction SilentlyContinue
-                Export-WindowsImage -SourceImagePath $w -SourceIndex 1 -DestinationImagePath $n -CompressionType max | Out-Null
-                Export-WindowsImage -SourceImagePath $w -SourceIndex 2 -DestinationImagePath $n -CompressionType max -Setbootable | Out-Null
+                Export-WindowsImage -SourceImagePath $w -SourceIndex 1 -DestinationImagePath $n -CompressionType fast | Out-Null
+                Export-WindowsImage -SourceImagePath $w -SourceIndex 2 -DestinationImagePath $n -CompressionType fast -Setbootable | Out-Null
                 Move-Item $n $w -Force
             } @("$Stage\sources\boot.wim", $mnt) $null 60 'so the blue Windows Setup screens never show' | Out-Null
             Set-Content $bootDone "$isoKey|3"
@@ -694,7 +694,7 @@ function Build-Usb($isoItem, $disk) {
     $base = (Get-Volume -DriveLetter $letter).SizeRemaining
     $script:copyStart = Get-Date
     $code = Run-Step "Copying to the stick ($usb)" 0.66 0.94 {
-        param($s, $d) robocopy $s $d /E /J /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null; $LASTEXITCODE
+        param($s, $d) robocopy $s $d /E /J /MT:8 /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null; $LASTEXITCODE
     } @($Stage, "$usb\") {
         $done = $base - (Get-Volume -DriveLetter $letter).SizeRemaining
         $secs = ((Get-Date) - $script:copyStart).TotalSeconds

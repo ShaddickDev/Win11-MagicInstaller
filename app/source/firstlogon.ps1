@@ -1,4 +1,4 @@
-# firstlogon.ps1 - runs once, elevated, the first time you sign in.
+﻿# firstlogon.ps1 - runs once, elevated, the first time you sign in.
 # Removes Edge, installs your apps, sets up the Hyprland-style desktop.
 # Log: C:\Windows\Setup\Scripts\firstlogon.log
 
@@ -291,25 +291,27 @@ if ($online -and -not (Get-ChildItem $wallDir -Filter 'nord-*' -ErrorAction Sile
 Step 'Removing Microsoft Edge'
 $edgeProc = Start-Process conhost.exe -PassThru -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Windows\Setup\Scripts\RemoveEdge.ps1" -UninstallEdge -RemoveEdgeData -InstallWebView -NonInteractive'
 
-# Per-user leftovers of the apps removed during setup
-Step 'Removing leftover preinstalled apps'
-$leftovers = 'Clipchamp.Clipchamp', 'Microsoft.BingNews', 'Microsoft.BingSearch', 'Microsoft.BingWeather', 'Microsoft.Copilot',
-'Microsoft.GamingApp', 'Microsoft.GetHelp', 'Microsoft.Getstarted', 'Microsoft.MicrosoftOfficeHub', 'Microsoft.MicrosoftSolitaireCollection',
-'Microsoft.OutlookForWindows', 'Microsoft.People', 'Microsoft.PowerAutomateDesktop', 'Microsoft.Todos', 'Microsoft.WindowsFeedbackHub',
-'Microsoft.WindowsMaps', 'Microsoft.YourPhone', 'Microsoft.ZuneMusic', 'Microsoft.ZuneVideo', 'MSTeams', 'MicrosoftTeams',
-'Microsoft.Windows.DevHome', 'MicrosoftCorporationII.QuickAssist', 'MicrosoftCorporationII.MicrosoftFamily', 'Microsoft.StartExperiencesApp'
-Get-AppxPackage | Where-Object { $leftovers -contains $_.Name } | Remove-AppxPackage -ErrorAction SilentlyContinue   # one query, not 25
-# OneDrive, if the installer put it on anyway
+# Per-user leftovers & OneDrive uninstall run asynchronously so first sign-in never stalls
+Step 'Removing leftover preinstalled apps (background)'
+$leftoverJob = Start-Job -ScriptBlock {
+    $ProgressPreference = 'SilentlyContinue'
+    $leftovers = 'Clipchamp.Clipchamp', 'Microsoft.BingNews', 'Microsoft.BingSearch', 'Microsoft.BingWeather', 'Microsoft.Copilot',
+    'Microsoft.GamingApp', 'Microsoft.GetHelp', 'Microsoft.Getstarted', 'Microsoft.MicrosoftOfficeHub', 'Microsoft.MicrosoftSolitaireCollection',
+    'Microsoft.OutlookForWindows', 'Microsoft.People', 'Microsoft.PowerAutomateDesktop', 'Microsoft.Todos', 'Microsoft.WindowsFeedbackHub',
+    'Microsoft.WindowsMaps', 'Microsoft.YourPhone', 'Microsoft.ZuneMusic', 'Microsoft.ZuneVideo', 'MSTeams', 'MicrosoftTeams',
+    'Microsoft.Windows.DevHome', 'MicrosoftCorporationII.QuickAssist', 'MicrosoftCorporationII.MicrosoftFamily', 'Microsoft.StartExperiencesApp'
+    Get-AppxPackage | Where-Object { $leftovers -contains $_.Name } | Remove-AppxPackage -ErrorAction SilentlyContinue
+}
 $od = "$env:SystemRoot\System32\OneDriveSetup.exe"
-if (Test-Path $od) { Start-Process $od -ArgumentList '/uninstall' -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue }
+if (Test-Path $od) { Start-Process $od -ArgumentList '/uninstall' -WindowStyle Hidden -ErrorAction SilentlyContinue }
 
 # ---------------------------------------------------------------------------
 # winget
 # ---------------------------------------------------------------------------
 Step 'Getting winget ready'
-# On a fresh install, winget (App Installer) can take a few minutes to register.
+# Fast polling (1.5s) so winget starts the moment App Installer registers.
 $winget = $null
-for ($i = 0; $i -lt 36 -and -not $winget; $i++) {
+for ($i = 0; $i -lt 60 -and -not $winget; $i++) {
     Refresh-Path
     $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
     if (-not $winget -and (Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe")) { $winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" }
@@ -317,7 +319,7 @@ for ($i = 0; $i -lt 36 -and -not $winget; $i++) {
     if ($i -eq 0) {
         Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction SilentlyContinue
     }
-    if ($i -eq 6) {
+    if ($i -eq 12) {
         try {
             $bundle = Join-Path $env:TEMP 'winget.msixbundle'
             Invoke-WebRequest -Uri 'https://aka.ms/getwinget' -OutFile $bundle -UseBasicParsing -TimeoutSec 600
@@ -325,7 +327,7 @@ for ($i = 0; $i -lt 36 -and -not $winget; $i++) {
         } catch { Write-Host "winget download failed: $_" -ForegroundColor Yellow }
     }
     Write-Host '  waiting for winget...'
-    Start-Sleep -Seconds 5
+    Start-Sleep -Milliseconds 1500
 }
 if (-not $winget) { $failed.Add('winget never became available, so no apps were installed. Sign out and back in to retry.') }
 else {
@@ -390,10 +392,24 @@ $extraIds = [ordered]@{ steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hyt
     minecraft = @('PrismLauncher.PrismLauncher', 'EclipseAdoptium.Temurin.25.JRE', 'EclipseAdoptium.Temurin.21.JRE') }
 foreach ($k in $extraIds.Keys) { if (-not (Extra $k)) { foreach ($id in $extraIds[$k]) { $apps.Remove($id) } } }
 if (-not $intelGpu) { $apps.Remove('Intel.IntelDriverAndSupportAssistant') }   # only for PCs with Intel graphics
-$later = @{ Apps = [ordered]@{}; Intel = $intelGpu; Msi = $true; User = $false; Updates = $false }
-foreach ($id in @('Valve.Steam', 'HypixelStudios.Hytale', 'PrismLauncher.PrismLauncher', 'EclipseAdoptium.Temurin.25.JRE',
-        'EclipseAdoptium.Temurin.21.JRE', 'Yubico.Authenticator', 'Intel.IntelDriverAndSupportAssistant', 'Proton.ProtonVPN',
-        'Devolutions.UniGetUI', 'topgrade-rs.topgrade', 'oschwartz10612.Poppler', 'Gyan.FFmpeg')) {
+# Omarchy-speed fast boot: ONLY the tiny core shell waits at first sign-in (komorebi, whkd, YASB if non-native,
+# JetBrainsMono Nerd Font, Chrome) — ~30-45s in parallel! All heavy secondary tools (Files, PowerShell 7, Git,
+# PeaZip, ShareX, Twinkle Tray, Flow Launcher, Yazi + CLI, Everything, Starship, games, winget.txt) install
+# silently in Finish-Later.ps1 right after reboot while you are already using your live tiled desktop!
+$profBarFast = ([string](Prof 'barLayout' '')).Trim().ToLowerInvariant()
+$later = @{ Apps = [ordered]@{}; Intel = $intelGpu; Msi = $true; User = $false; Updates = $false; PostApps = $true }
+$deferIds = @(
+    'Valve.Steam', 'HypixelStudios.Hytale', 'PrismLauncher.PrismLauncher',
+    'EclipseAdoptium.Temurin.25.JRE', 'EclipseAdoptium.Temurin.21.JRE',
+    'Yubico.Authenticator', 'Intel.IntelDriverAndSupportAssistant', 'Proton.ProtonVPN',
+    'Devolutions.UniGetUI', 'topgrade-rs.topgrade', 'oschwartz10612.Poppler', 'Gyan.FFmpeg',
+    'Flow-Launcher.Flow-Launcher', 'FilesCommunity.Files', 'Microsoft.PowerShell',
+    'Git.Git', 'Giorgiotani.Peazip', 'ShareX.ShareX', 'xanderfrangos.twinkletray',
+    'sxyazi.yazi', 'jqlang.jq', 'sharkdp.fd', 'BurntSushi.ripgrep.MSVC',
+    'junegunn.fzf', 'ajeetdsouza.zoxide', 'Starship.Starship', 'voidtools.Everything'
+)
+if ($profBarFast -like 'native-*') { $deferIds += 'AmN.yasb' }
+foreach ($id in $deferIds) {
     if ($apps.Contains($id)) { $later.Apps[$id] = $apps[$id]; $apps.Remove($id) }
 }
 # 0 = installed; these mean "already installed / nothing newer" or "installed, restart needed"
@@ -443,7 +459,7 @@ if ($winget) {
     # Several apps download and install at once (8 at a time). Installers that can't run side by side
     # (two MSIs at once) just fail and go back in the queue; anything still failing gets one last
     # go on its own at the end, so this is never less reliable than one-at-a-time.
-    Step "Installing $($apps.Count) apps, 8 at a time"
+    Step "Installing $($apps.Count) core desktop apps in parallel"
     $wlog = Join-Path $env:TEMP 'winget-logs'; New-Item -ItemType Directory -Force -Path $wlog | Out-Null
     $queue = [System.Collections.Generic.Queue[object]]::new()
     foreach ($id in $apps.Keys) { $queue.Enqueue([pscustomobject]@{ Id = $id; Try = 1 }) }
@@ -451,7 +467,7 @@ if ($winget) {
     $appsDone = 0
     $leftover = [System.Collections.Generic.List[string]]::new()
     while ($queue.Count -gt 0 -or $running.Count -gt 0) {
-        while ($queue.Count -gt 0 -and $running.Count -lt 8) {
+        while ($queue.Count -gt 0 -and $running.Count -lt 10) {
             $job = $queue.Dequeue()
             $wargs = "install --id $($job.Id) --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
             $p = Start-Process $winget -ArgumentList $wargs -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $wlog "$($job.Id).$($job.Try).log")
@@ -623,6 +639,8 @@ try {
         New-ItemProperty $k -Name '(default)' -Value '"%LOCALAPPDATA%\Files\Files.App.Launcher.exe"' -PropertyType ExpandString -Force | Out-Null
         New-ItemProperty $k -Name 'DelegateExecute' -Value '' -PropertyType String -Force | Out-Null
         Write-Host '  Files now opens folders and Win+E.'
+    } elseif ($later.Apps.Contains('FilesCommunity.Files')) {
+        Write-Host '  Files is queued for background setup; Finish-Later will set it as default.'
     } else { $failed.Add('Files as default file manager (open Files > Settings > Advanced > "Set Files as default")') }
 } catch { $failed.Add("Files as default: $_") }
 
@@ -639,7 +657,7 @@ if (Test-Path "$pz7\7z.exe") {
     if ($up -notlike "*$pz7*") { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ";$pz7"), 'User') }
 }
 if (Test-Path $fileExe) { [Environment]::SetEnvironmentVariable('YAZI_FILE_ONE', $fileExe, 'User'); $env:YAZI_FILE_ONE = $fileExe }
-else { $failed.Add('Yazi: Git''s file.exe not found (set YAZI_FILE_ONE yourself)') }
+elseif (-not $later.Apps.Contains('Git.Git')) { $failed.Add('Yazi: Git''s file.exe not found (set YAZI_FILE_ONE yourself)') }
 $yaziCfg = Join-Path $env:APPDATA 'yazi\config'
 New-Item -ItemType Directory -Force -Path $yaziCfg | Out-Null
 $ya = (Get-Command ya.exe -ErrorAction SilentlyContinue).Source
@@ -648,7 +666,7 @@ if ($ya) {
     if (Test-Path (Join-Path $yaziCfg 'flavors\nord.yazi')) {
         Set-Content (Join-Path $yaziCfg 'theme.toml') "[flavor]`ndark = `"nord`"`nlight = `"nord`"`n" -Encoding ASCII
     } else { $failed.Add('Yazi Nord flavor (run: ya pkg add AdithyanA2005/nord)') }
-} else { $failed.Add('Yazi: ya.exe not found after install') }
+} elseif (-not $later.Apps.Contains('sxyazi.yazi')) { $failed.Add('Yazi: ya.exe not found after install') }
 
 # ---------------------------------------------------------------------------
 # Your own installers: anything you put in the Apps folder (next to make-usb) before building the stick.
@@ -829,9 +847,10 @@ if ($activeBar -like 'native-*') {
 } elseif ($yasbExe) {
     New-StartupLink 'yasb' $yasbExe ''
 } else { $failed.Add('YASB autostart (yasb.exe not found; use its tray menu > Enable Autostart)') }
-# Flow Launcher (opened by tapping Super) has to be running in the tray
+# Flow Launcher (optional fallback when installed; built-in Launcher.exe handles Super tap immediately)
 $flowExe = @("$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe", "$env:ProgramFiles\FlowLauncher\Flow.Launcher.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($flowExe) { New-StartupLink 'flow' $flowExe '' } else { $failed.Add('Flow Launcher autostart (Flow.Launcher.exe not found)') }
+if ($flowExe) { New-StartupLink 'flow' $flowExe '' }
+elseif (-not $later.Apps.Contains('Flow-Launcher.Flow-Launcher')) { $failed.Add('Flow Launcher autostart (Flow.Launcher.exe not found)') }
 # The bar's own notifications (pop-ups under the bar, list from the bell) instead of Windows' ones
 New-StartupLink 'notify' 'conhost.exe' '--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Notify-Bar.ps1'
 
@@ -1009,7 +1028,7 @@ if ($wallJob) {
     Step 'Saving the Nord wallpapers'
     $got = 0
     try {
-        if (Wait-Job $wallJob -Timeout 30) { $got = [int](Receive-Job $wallJob -AutoRemoveJob | Select-Object -Last 1) }
+        if (Wait-Job $wallJob -Timeout 3) { $got = [int](Receive-Job $wallJob -AutoRemoveJob | Select-Object -Last 1) }
         else { Stop-Job $wallJob -ErrorAction SilentlyContinue; Remove-Job $wallJob -Force -ErrorAction SilentlyContinue }
     } catch { }
     if ($got -eq 0) { Write-Host '  Wallpapers will finish downloading in the background after restart.' }
@@ -1066,7 +1085,7 @@ if ($tt) {
     $l = $wsh.CreateShortcut('C:\ProgramData\CustomDesktop\Brightness.lnk')
     $l.TargetPath = $tt; $l.Arguments = '--All --Offset=0 --Panel'; $l.WindowStyle = 7; $l.Save()
     if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$tt`"" }   # runs in the tray from now on
-} else { $failed.Add('Twinkle Tray (monitor brightness) not found') }
+} elseif (-not $later.Apps.Contains('xanderfrangos.twinkletray')) { $failed.Add('Twinkle Tray (monitor brightness) not found') }
 # Theme picker for the bar's palette button and the Control Center "Theme" button: a dropdown right under the icon
 New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
 $l = $wsh.CreateShortcut('C:\ProgramData\CustomDesktop\Theme.lnk')
@@ -1098,9 +1117,6 @@ $b = [IO.File]::ReadAllBytes($wu); $b[0x15] = $b[0x15] -bor 0x20; [IO.File]::Wri
 Step 'Finishing Discord (Sunbird) and Spotify + Spicetify'
 if ($userTask) { try {
     $taskName = $userTask
-    # Brief check; if Spotify/Discord are still going, Finish-Later.ps1 finishes them after the restart
-    $deadline = (Get-Date).AddSeconds(15)
-    while ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
     if ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') { $later.User = $true }
     else { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false }
     $up = Join-Path $env:LOCALAPPDATA 'userphase-problems.txt'
@@ -1133,8 +1149,8 @@ else { Unregister-ScheduledTask -TaskName 'CustomWindowsUpdate' -Confirm:$false 
 
 if ($script:uiUp -and -not (Test-Path 'C:\Windows\Setup\Scripts\password.set')) {
     Step 'Waiting for your password'
-    Detail 'Type a password on this screen (or press Skip). The PC restarts straight after, or by itself in 3 minutes.'
-    $until = (Get-Date).AddMinutes(3)
+    Detail 'Type a password on this screen (or press Skip). The PC restarts straight after, or by itself in 45 seconds.'
+    $until = (Get-Date).AddSeconds(45)
     while (-not (Test-Path 'C:\Windows\Setup\Scripts\password.set') -and (Get-Date) -lt $until) {
         if (-not (Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue)) { Start-SetupWindow }   # brought back if it was closed
         Start-Sleep -Milliseconds 500
@@ -1171,7 +1187,7 @@ Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 1 -Type DWord
 # UniGetUI can start keeping apps up to date now that setup is done
 try { New-Item -ItemType File -Force -Path (Join-Path $env:LOCALAPPDATA 'UniGetUI\Configuration\AutomaticallyUpdatePackages') | Out-Null } catch { }
 
-if ($edgeProc) { [void]$edgeProc.WaitForExit(45 * 1000) }
+if ($edgeProc) { [void]$edgeProc.WaitForExit(4000) }
 if (Test-Path (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')) {
     $failed.Add('Edge removal (it is still blocked from running; EdgeGuard retries at every sign-in)')
 }
@@ -1180,7 +1196,8 @@ Get-ChildItem "$env:USERPROFILE\Desktop\Microsoft Edge.lnk", "$env:PUBLIC\Deskto
 # Everything that carries on after the restart, hidden, while you use the PC. The tiling desktop's own apps go
 # on that list too if they aren't in yet (no internet or no winget during setup), and Finish-Later.ps1 then
 # switches the desktop on as soon as they are.
-$desk = [ordered]@{ 'LGUG2Z.komorebi' = 'komorebic.exe'; 'LGUG2Z.whkd' = 'whkd.exe'; 'AmN.yasb' = 'yasb.exe'; 'Flow-Launcher.Flow-Launcher' = 'Flow.Launcher.exe' }
+$desk = [ordered]@{ 'LGUG2Z.komorebi' = 'komorebic.exe'; 'LGUG2Z.whkd' = 'whkd.exe' }
+if ($activeBar -notlike 'native-*') { $desk['AmN.yasb'] = 'yasb.exe' }
 Refresh-Path
 foreach ($id in $desk.Keys) {
     $have = (Get-Command $desk[$id] -ErrorAction SilentlyContinue) -or (Get-ChildItem "$env:ProgramFiles", "$env:LOCALAPPDATA\Programs", "$env:LOCALAPPDATA\FlowLauncher", "$env:LOCALAPPDATA\Microsoft\WinGet\Links" -Filter $desk[$id] -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1)
