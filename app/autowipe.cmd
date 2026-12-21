@@ -576,10 +576,10 @@ if not defined ERRDETAIL for /f "delims=" %%e in ('type "%LOG%" ^| find /i "erro
 :fail_show
 call :explain
 call :report
-rem the window keeps at most 511 characters of this line
-if defined ERRDETAIL set "ERRDETAIL= Detail: !ERRDETAIL:~0,110!"
-if "%ERASED%"=="yes" >>"%ST%" echo FAIL [%EC%] !EMSG! !EFIX! The drive was already being erased, so Windows needs installing again.!ERRDETAIL! Report for AI: autowipe-error.txt on the stick.
-if not "%ERASED%"=="yes" >>"%ST%" echo FAIL [%EC%] !EMSG! !EFIX! Nothing was erased.!ERRDETAIL! Report for AI: autowipe-error.txt on the stick.
+rem the window shows four lines, about 290 characters, so the tool's own message is only in the report
+set "LOST=Nothing was erased."
+if "%ERASED%"=="yes" set "LOST=The drive may be erased."
+>>"%ST%" echo FAIL [%EC%] !EMSG! !EFIX! %LOST% Paste autowipe-error.txt from the stick to an AI.
 if not defined AW_GUI ( type "%ERRTXT%" & ping -n 61 127.0.0.1 >nul )
 exit /b 0
 

@@ -107,8 +107,8 @@ foreach ($c in $cases) {
         if (-not $r.StickLog) { $why += 'the log was not copied to the stick' }
     }
     if (-not $c.C -and $r.Stderr -match 'unexpected at this time') { $why += "script mistake: $($r.Stderr.Trim())" }
-    # the window keeps 511 characters after the first word
-    foreach ($l in $r.Status -split "`r?`n") { if ($l.Length -gt 516) { $why += "status line too long for the window ($($l.Length))" } }
+    # the window shows four lines of a stop message (about 290 characters) and keeps 511 characters of any line
+    foreach ($l in $r.Status -split "`r?`n") { if ($l.Length -gt $(if ($l -match '^(FAIL|SKIP) ') { 295 } else { 516 })) { $why += "status line too long for the window ($($l.Length))" } }
     if ($why) {
         $failed++
         Write-Host "FAIL  $($c.N): $($why -join '; ')" -ForegroundColor Red

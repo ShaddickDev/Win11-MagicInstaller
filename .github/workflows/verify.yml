@@ -91,22 +91,3 @@ jobs:
       - name: Run autowipe.cmd on real cmd.exe with fake disk tools
         shell: powershell
         run: scripts\test-autowipe.ps1
-      - uses: actions/checkout@v4
-        if: always()
-        with: { fetch-depth: 0 }
-      - name: TMP old script
-        if: always()
-        continue-on-error: true
-        shell: powershell
-        run: |
-          cmd /c "git show 19865a2:app/autowipe.cmd > old.cmd"
-          $s=[IO.File]::ReadAllText("$PWD\old.cmd") -replace "`r?`n","`r`n"; [IO.File]::WriteAllText("$PWD\old.cmd",$s)
-          scripts\test-autowipe.ps1 -Script old.cmd -Only 'blank drive'
-          scripts\test-autowipe.ps1 -Script old.cmd -Only 'drive with old partitions'
-      - name: TMP shot
-        if: always()
-        shell: powershell
-        run: scripts\tmp-shot.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: shots, path: shot-*.png }
