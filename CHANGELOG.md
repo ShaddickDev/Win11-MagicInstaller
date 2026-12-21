@@ -3,6 +3,7 @@
 ## 2.0.0 — Win11 Magic Install
 
 - **Unattended WinPE install & driver setup fixes (`autowipe.cmd`, `make-usb.sh`, `make-usb.ps1`, `fetch-drivers.py`):**
+  - **Smart cross-PC auto-pick (`MODE=AUTO_NVME`):** when building a USB on another computer (with or without `Check This PC.cmd`), selecting **Auto-pick on target PC (favours NVMe)** (now the default for "Another PC") scans all internal drives live in WinPE, excludes the boot stick and all USB/SD/MMC drives, ranks **NVMe > RAID/SCSI (VMD) > SATA**, picks the primary NVMe automatically, and displays the exact chosen drive with a 10-second countdown to cancel or switch drives.
   - **Pre-load WinPE storage drivers immediately (`drvload`)** from `$WinPEDriver$` before `diskpart` scans disks, so Intel VMD/RST and AMD RAID NVMe drives are visible instead of falling through to Windows Setup's "Install driver to show hardware" screen.
   - **Copy `Drivers\` and `Apps\` onto `Windows\Setup\` before rebooting** in `autowipe.cmd` Step 3, so unplugging the USB stick when the screen goes dark no longer drops drivers or `winget.txt` apps.
   - **Fixed storage driver classification (`$WinPEDriver$` vs `Drivers\`):** both Windows (`make-usb.ps1`) and Linux (`fetch-drivers.py`) now inspect every `.inf` in a driver folder, strip quotes on `Class="SCSIAdapter"`, expand Intel VMD (11th–15th gen / Core Ultra) + AMD RAID PCI IDs, and stop misrouting multi-INF storage packs out of `$WinPEDriver$`.

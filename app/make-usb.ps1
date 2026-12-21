@@ -842,6 +842,11 @@ function Write-Target {
     $t = "$Stage\target.txt"
     Remove-Item $t -ErrorAction SilentlyContinue
     $d = (Get-Profile).disk
+    if ($d -and $d.auto -eq 'nvme') {
+        [IO.File]::WriteAllText($t, "MODE=AUTO_NVME`r`n", (New-Object Text.ASCIIEncoding))
+        Log 'Install onto: Auto-pick on target PC (scans internal drives, favours NVMe)'
+        return
+    }
     if (-not $d -or -not $d.model -or -not $d.sizeGB) { Log 'Install onto: you choose during install'; return }
     $model = ([string]$d.model -replace '[^A-Za-z0-9 ._-]', ' ' -replace '\s+', ' ').Trim()
     $bus = ([string]$d.bus -replace '[^A-Za-z0-9]', '')

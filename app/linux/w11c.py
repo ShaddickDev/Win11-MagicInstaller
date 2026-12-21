@@ -391,15 +391,23 @@ def profile(kit):
         print("  Nothing matches that. Try a city like Europe/Berlin, or part of a name like Pacific.")
 
     ds = disks()
-    opts = ["Let me choose in Windows Setup (nothing is erased by itself)"] + [
+    opts = [
+        "Let me choose in Windows Setup (nothing is erased by itself)",
+        "Auto-pick on target PC (scans drives, favours NVMe)",
+    ] + [
         f"{d['model']}  ·  {human(d['size'])}  ·  {d['bus']}  ·  {d['path']}" + ("  ·  THIS LINUX IS ON IT" if d["linux"] else "")
         for d in ds]
     curd = p.get("disk") or {}
-    di = next((i + 1 for i, d in enumerate(ds) if d["model"] == curd.get("model") and gb(d["size"]) == int(curd.get("sizeGB") or 0)), 0)
+    if curd.get("auto") == "nvme":
+        di = 1
+    else:
+        di = next((i + 2 for i, d in enumerate(ds) if d["model"] == curd.get("model") and gb(d["size"]) == int(curd.get("sizeGB") or 0)), 0)
     k = pick("Install onto (this drive is erased by itself when the stick starts, after a countdown you can stop)", opts, di)
     disk = None
-    if k:
-        d = ds[k - 1]
+    if k == 1:
+        disk = {"auto": "nvme"}
+    elif k >= 2:
+        d = ds[k - 2]
         same = [x for x in ds if x["model"] == d["model"] and x["bus"] == d["bus"]]
         if len(same) > 1:
             print("  Two drives here have that exact model, so the installer couldn't tell them apart. You'll pick it in Windows Setup instead.")
@@ -440,7 +448,10 @@ def profile(kit):
     if disk:
         out["disk"] = disk
     json.dump(out, open(path, "w", encoding="utf-8"), indent=2)
-    print(f"\n  Saved: {u} on {pc}, {loc}, {tz}, " + (f"installs onto {disk['model']} ({disk['sizeGB']} GB)" if disk else "you pick the drive in Windows Setup"))
+    disk_desc = ("auto-picks internal drive on target PC (favours NVMe)" if (disk and disk.get("auto") == "nvme")
+                 else f"installs onto {disk['model']} ({disk['sizeGB']} GB)" if disk
+                 else "you pick the drive in Windows Setup")
+    print(f"\n  Saved: {u} on {pc}, {loc}, {tz}, {disk_desc}")
 
 
 # ---------------------------------------------------------------- Windows download
@@ -609,6 +620,10 @@ def target(prof, stick):
     if os.path.exists(t):
         os.remove(t)
     d = load(prof).get("disk") or {}
+    if d.get("auto") == "nvme":
+        open(t, "w", encoding="ascii", newline="\r\n").write("MODE=AUTO_NVME\n")
+        print("  Install onto: Auto-pick on target PC (scans internal drives, favours NVMe; 10s countdown to stop)")
+        return
     if not d.get("model") or not d.get("sizeGB"):
         print("  Install onto: you pick the drive in Windows Setup")
         return
@@ -669,7 +684,10 @@ if __name__ == "__main__":
     elif c == "show":
         p = load(a[1]); d = p.get("disk") or {}
         print("\n  Your PC: %s on %s, %s, %s" % (p.get("user"), p.get("pc"), p.get("locale"), p.get("tz")))
-        print("  Install onto: " + ("%s (%s GB), erased by itself after a countdown" % (d["model"], d["sizeGB"]) if d.get("model") else "you pick the drive in Windows Setup"))
+        print("  Install onto: " + (
+            "Auto-pick on target PC (favours NVMe), erased by itself after a countdown" if d.get("auto") == "nvme"
+            else "%s (%s GB), erased by itself after a countdown" % (d["model"], d["sizeGB"]) if d.get("model")
+            else "you pick the drive in Windows Setup"))
         print("  Custom installs: " + (", ".join(p.get("extras") or []) or "none"))
     elif c == "wifi":
         wifi(a[1])

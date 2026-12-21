@@ -1,11 +1,13 @@
 @echo off
 rem autowipe.cmd - runs inside Windows Setup (WinPE) from the USB stick, before the disk screen.
 rem Wipes ONLY the drive you picked in the Win11 Magic Install app ("Install onto", saved in target.txt on the
-rem stick), partitions it (GPT/UEFI) and installs Windows 11 Pro onto it, then reboots. It goes ahead by itself
-rem only when all of these pass:
+rem stick), OR if target.txt has MODE=AUTO_NVME, scans internal drives on the target PC and automatically favours
+rem NVMe (then RAID/SCSI, then SATA; never USB/SD/MMC or the boot stick), then partitions it (GPT/UEFI), installs
+rem Windows 11 Pro onto it and reboots. It goes ahead by itself only when all of these pass:
 rem   - PC booted in UEFI mode, and Windows 11 Pro is in the stick's image (otherwise: Windows Setup, nothing erased)
 rem   - target.txt is on the stick and this stick hasn't installed Windows already (autowipe.done)
-rem   - exactly ONE disk whose model contains the picked model name, on the same bus (NVMe, SATA...),
+rem   - either MODE=AUTO_NVME finds an eligible internal drive (>= 50 GB, non-USB, non-boot), OR
+rem     exactly ONE disk whose model contains the picked model name, on the same bus (NVMe, SATA...),
 rem     within 3% of the picked size, that is not the disk Setup booted from
 rem Other drives and the USB stick can never match. When one of the last two fails, or you stop the countdown,
 rem the installer window (autoinstall.exe) lists the drives (never the stick, nothing under 50 GB) and you
@@ -16,13 +18,13 @@ setlocal EnableExtensions EnableDelayedExpansion
 set "U=%~d0"
 set "LOG=X:\autowipe.log"
 set "USBLOG=%U%\autowipe-last.log"
-set "MODEL=" & set "BUS=" & set "SIZEGB="
+set "MODE=" & set "MODEL=" & set "BUS=" & set "SIZEGB="
 if exist "%U%\target.txt" for /f "usebackq tokens=1,* delims==" %%a in ("%U%\target.txt") do set "%%a=%%b"
 set "ST=X:\aw-status.txt"
 set "FAILSTEP=init"
 rem AW_GUI=1: started hidden by autoinstall.exe, which shows the window; progress goes to %ST%
 echo autowipe started %date% %time% (stick %U%) > "%LOG%"
-echo target.txt: MODEL=[%MODEL%] BUS=[%BUS%] SIZEGB=[%SIZEGB%] >> "%LOG%"
+echo target.txt: MODE=[%MODE%] MODEL=[%MODEL%] BUS=[%BUS%] SIZEGB=[%SIZEGB%] >> "%LOG%"
 
 reg query HKLM\System\CurrentControlSet\Control /v PEFirmwareType | find "0x2" >nul || ( echo Not UEFI: skipping. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP This PC started the stick in legacy BIOS mode, not UEFI. Restart, open the boot menu and pick the stick's UEFI: entry. Nothing was erased.& exit /b 0 )
 
@@ -72,6 +74,7 @@ for /f "tokens=2" %%a in ('type X:\aw-disks.txt ^| find "  Disk "') do (
 rem In the window, every case that used to hand over to Windows Setup's own disk screen shows the
 rem drive list instead (WHY says why), so the blue Setup screens never show. Without the window: as before.
 if exist "%U%\autowipe.done" ( echo autowipe.done found on the stick: no automatic install. >> "%LOG%" & set "WHY=This stick has installed Windows once already, so it won't erase a drive by itself again. Choose one to install again." & goto pick )
+if /i "%MODE%"=="AUTO_NVME" goto auto_nvme
 if not defined MODEL ( echo No drive picked in the app. >> "%LOG%" & set "WHY=No drive was picked in the app. Choose where Windows goes." & goto pick )
 if not defined SIZEGB ( echo target.txt has no size. >> "%LOG%" & set "WHY=The drive picked in the app has incomplete details. Choose where Windows goes." & goto pick )
 set /a MINGB=SIZEGB*97/100
@@ -107,10 +110,32 @@ if not "%COUNT%"=="1" ( echo Found %COUNT% matching disks, need exactly 1. >> "%
 rem ---- last chance to stop (N cancels)
 set "DMODEL=%MODEL% %BUS%"
 for /f "delims=" %%m in ('type X:\aw-d%TARGET%.txt ^| find /i "%MODEL%"') do if "!DMODEL!"=="%MODEL% %BUS%" set "DMODEL=%%m"
+goto confirm_target
+
+:auto_nvme
+echo Auto-pick mode (MODE=AUTO_NVME): scanning internal drives and favouring NVMe... >> "%LOG%"
+set "TARGET="
+set "TSIZE="
+set "DMODEL="
+set /a BESTTIER=0
+set /a ELIG=0
+for /f "tokens=2,4,5" %%a in ('type X:\aw-disks.txt ^| find "  Disk "') do (
+    set "NUM=%%a"
+    for /f "delims=0123456789" %%z in ("%%a") do set "NUM="
+    if defined NUM if exist X:\aw-d%%a.txt call :auto_check_disk %%a %%b %%c
+)
+if not defined TARGET (
+    echo Auto-pick found 0 eligible internal drives. >> "%LOG%"
+    set "WHY=No internal drive of 64 GB or more was found apart from the USB stick. Check Intel VMD/RAID in BIOS or pick a drive below."
+    goto pick
+)
+echo Auto-picked disk !TARGET! [!DMODEL!, !TSIZE!, tier !BESTTIER! of !ELIG! eligible internal drives]. >> "%LOG%"
+
+:confirm_target
 if defined AW_GUI goto ask_gui
 type X:\aw-d%TARGET%.txt
 echo.
-echo   Erasing disk %TARGET% (%MODEL%) and installing Windows 11 Pro onto it in 10 seconds.
+echo   Erasing disk %TARGET% (!DMODEL!, %TSIZE%) and installing Windows 11 Pro onto it in 10 seconds.
 echo   Press N to cancel and choose the disk yourself.
 if exist X:\Windows\System32\choice.exe ( choice /c YN /t 10 /d Y /n >nul & if errorlevel 2 ( echo Cancelled by user. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & exit /b 0 ) ) else ( ping -n 11 127.0.0.1 >nul )
 goto go
@@ -270,4 +295,55 @@ echo FAILED at %FAILSTEP%. >> "%LOG%"
 copy /y "%LOG%" "%USBLOG%" >nul 2>&1
 >>"%ST%" echo FAIL Something went wrong at %FAILSTEP% after the drive was erased, so Windows needs installing again: choose Try again. Full log saved to X:\autowipe.log and %USBLOG% (Shift+F10 opens a command prompt).
 type "%LOG%"
+exit /b 0
+
+rem ---- helper subroutine for MODE=AUTO_NVME: evaluates one disk (%1=num, %2=size, %3=unit)
+:auto_check_disk
+set "AD_NUM=%~1"
+set "AD_SZ=%~2"
+set "AD_UNIT=%~3"
+set "AD_OK=1"
+type X:\aw-d%AD_NUM%.txt | find /i "Boot Disk" | find /i ": Yes" >nul && set "AD_OK="
+type X:\aw-d%AD_NUM%.txt | find /i "WIN11CUSTOM" >nul && set "AD_OK="
+set /a AD_GB=%AD_SZ% 2>nul
+if /i "%AD_UNIT%"=="TB" set /a AD_GB=%AD_SZ%*1024
+if /i not "%AD_UNIT%"=="GB" if /i not "%AD_UNIT%"=="TB" set "AD_OK="
+if !AD_GB! LSS 50 set "AD_OK="
+if not defined AD_OK (
+    echo   auto-scan disk %AD_NUM% [%AD_SZ% %AD_UNIT%]: skipped - boot/stick/too small >> "%LOG%"
+    exit /b 0
+)
+set "PM=" & set "PB=" & set "PREV="
+for /f "usebackq delims=" %%l in ("X:\aw-d%AD_NUM%.txt") do (
+    set "L=%%l"
+    if "!L:~0,7!"=="Disk ID" if not defined PM set "PM=!PREV!"
+    if "!L:~0,4!"=="Type" if not defined PB for /f "tokens=2 delims=:" %%t in ("%%l") do set "PB=%%t"
+    set "PREV=%%l"
+)
+if defined PB for /f "tokens=*" %%t in ("!PB!") do set "PB=%%t"
+if not defined PM set "PM=Disk %AD_NUM%"
+if not defined PB set "PB=Unknown"
+rem Never auto-pick removable external buses (USB, SD, MMC, 1394)
+if /i "!PB!"=="USB" set "AD_OK="
+if /i "!PB!"=="SD" set "AD_OK="
+if /i "!PB!"=="MMC" set "AD_OK="
+if /i "!PB!"=="1394" set "AD_OK="
+if not defined AD_OK (
+    echo   auto-scan disk %AD_NUM% [!PM!, bus=!PB!, %AD_SZ% %AD_UNIT%]: skipped - external bus >> "%LOG%"
+    exit /b 0
+)
+set /a ELIG+=1
+rem Tier ranking: 3 = NVMe (direct or NVME location path / model), 2 = RAID/SCSI (often Intel VMD / NVMe HBA), 1 = SATA/ATA/SAS/other internal
+set /a TIER=1
+if /i "!PB!"=="RAID" set /a TIER=2
+if /i "!PB!"=="SCSI" set /a TIER=2
+if /i "!PB!"=="NVMe" set /a TIER=3
+type X:\aw-d%AD_NUM%.txt | find /i "NVME" >nul && set /a TIER=3
+echo   auto-scan disk %AD_NUM% (!PM!, bus=!PB!, %AD_SZ% %AD_UNIT%): eligible tier !TIER! >> "%LOG%"
+if !TIER! GTR !BESTTIER! (
+    set "TARGET=%AD_NUM%"
+    set "TSIZE=%AD_SZ% %AD_UNIT%"
+    set "DMODEL=!PM! [!PB!, auto-picked]"
+    set /a BESTTIER=!TIER!
+)
 exit /b 0

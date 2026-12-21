@@ -671,10 +671,12 @@ class Win(Gtk.ApplicationWindow):
         p = load_profile()
         if p.get("user"):
             chk = load_check() if p.get("forOtherPc") else None
-            drive = f"installs onto {p['disk']['model']}" if p.get("disk") else "drive picked in Windows Setup"
-            drive = f"onto {p['disk']['model']}" if p.get("disk") else "drive picked in Setup"
+            d = p.get("disk") or {}
+            drive = ("auto-pick NVMe" if d.get("auto") == "nvme"
+                     else f"onto {d['model']}" if d.get("model")
+                     else "drive picked in Setup")
             where = (f"{chk.get('pc', 'another PC')}, checked" if chk else "another PC, not checked") if p.get("forOtherPc") else "this PC"
-            self.set_row("pc", "ok" if chk or not p.get("forOtherPc") else "warn", f"{p['user']}  ·  {where}  ·  {drive}")
+            self.set_row("pc", "ok" if chk or not p.get("forOtherPc") or d.get("auto") == "nvme" else "warn", f"{p['user']}  ·  {where}  ·  {drive}")
         else:
             self.set_row("pc", "warn", "Not set up yet: press Build, or Guided setup below")
         lb = last_build()
@@ -804,7 +806,10 @@ class Win(Gtk.ApplicationWindow):
             lines.append((f"For      {chk.get('pc', 'the other PC')}: its drivers, "
                           f"{'2023' if boot2023(chk) else '2011'}-signed boot manager", "muted"))
         elif p.get("forOtherPc"):
-            lines.append(("For      another PC, not checked: no extra drivers, you pick the drive in Windows Setup", "warn"))
+            if (p.get("disk") or {}).get("auto") == "nvme":
+                lines.append(("For      another PC, not checked: auto-picks internal drive (favours NVMe, 10s countdown), no extra drivers", "muted"))
+            else:
+                lines.append(("For      another PC, not checked: no extra drivers, you pick the drive in Windows Setup", "warn"))
         if from_watcher:
             lines.insert(0, ("A new Windows ISO arrived in the folder.", "muted"))
         self.ask("Erase and write", lines, "Erase and build", lambda: self.with_root(lambda: self.run_build(s)),
@@ -832,8 +837,11 @@ class Win(Gtk.ApplicationWindow):
             p = load_profile()
             chk = load_check() if p.get("forOtherPc") else None
             who = (chk or {}).get("pc") or ("the other PC" if p.get("forOtherPc") else "this PC")
-            drive = f"It installs onto {p['disk']['model']} by itself, after a 10 second countdown." if p.get("disk") else \
-                "Windows Setup asks which drive to use."
+            d = p.get("disk") or {}
+            drive = ("It scans internal drives on that PC (favouring NVMe) and installs automatically after a 10-second countdown."
+                     if d.get("auto") == "nvme"
+                     else f"It installs onto {d['model']} by itself, after a 10 second countdown." if d.get("model")
+                     else "Windows Setup asks which drive to use.")
             if p.get("forOtherPc"):
                 sub = (f"Next, on {who}: plug the stick into a USB port on the back, turn it on and press the boot menu key "
                        f"(F12, F11, F8 or Esc, depending on the maker), then pick the UEFI entry for the stick. {drive} "
@@ -1151,7 +1159,9 @@ class Win(Gtk.ApplicationWindow):
         status_txt = "✓  Ready for unattended install" if info["ok"] else "✕  Issues found on this stick"
         card.append(lbl(status_txt, "good section" if info["ok"] else "bad section"))
         t = info["target"]
-        tgt_txt = f"{t['MODEL']}  ·  {t.get('BUS', '?')}  ·  {t.get('SIZEGB', '?')} GB" if t.get("MODEL") else "None (you pick the drive in Setup)"
+        tgt_txt = ("Auto-pick on target PC (scans internal drives, favours NVMe)" if t.get("MODE", "").upper() == "AUTO_NVME"
+                   else f"{t['MODEL']}  ·  {t.get('BUS', '?')}  ·  {t.get('SIZEGB', '?')} GB" if t.get("MODEL")
+                   else "None (you pick the drive in Setup)")
         rows = [
             ("Mount", mp),
             ("Boot manager", "2023-signed (KB5025885)" if info["boot2023"] else "2011-signed"),
@@ -1374,8 +1384,8 @@ class Win(Gtk.ApplicationWindow):
                         "It saves pc-check.json next to itself and on every USB stick plugged in.",
                         "Bring the stick back here and press Read the check."], 1):
                     box.append(hbox(10, lbl(f"{i}.", "muted"), lbl(t, "row-val", wrap=True)))
-                box.append(lbl("Then the stick picks that PC's drive by itself, carries its network and storage drivers, and uses "
-                               "the boot manager its Secure Boot trusts. Without it you pick the drive in Windows Setup.", "dim", wrap=True))
+                box.append(lbl("Checking that PC adds its exact network/storage drivers and 2023 Secure Boot check. Without it, the stick "
+                               "can still scan drives on that PC and automatically favour its NVMe drive (with a 10-second countdown).", "dim", wrap=True))
                 box.append(hbox(10, spacer(), btn("Read the check…", "btn-acc", lambda: self.import_check(then=lambda: self.open_wizard(1)))))
         there.connect("toggled", draw)
         draw()
@@ -1437,14 +1447,18 @@ class Win(Gtk.ApplicationWindow):
         chk = load_check() if o else None
         who = (chk or {}).get("pc") or ("the other PC" if o else "this PC")
         self.wz_title(f"Where does Windows go on {who}?",
-                      "Pick the drive and the stick installs onto it by itself. Or leave it to Windows Setup and pick it there.")
+                      "Auto-pick scans the target PC's internal drives and favours NVMe, or pick a specific drive — always with a 10-second countdown to stop.")
         dl = self.drive_list(o, chk)
         curd = p.get("disk") or {}
         pick0 = "Let me choose in Windows Setup (nothing is erased by itself)"
-        sel = next((i + 1 for i, d in enumerate(dl) if d["model"] == curd.get("model") and d["sizeGB"] == int(curd.get("sizeGB") or 0)), 0)
-        if not curd and o and len(dl) == 1:
-            sel = 1                         # the other PC has one drive: that's the one
-        disk = self.dropdown([pick0] + [self.drive_text(d, o) for d in dl], sel)
+        pick_auto = "Auto-pick on target PC (scans internal drives, favours NVMe)"
+        if curd.get("auto") == "nvme":
+            sel = 1
+        else:
+            sel = next((i + 2 for i, d in enumerate(dl) if d["model"] == curd.get("model") and d["sizeGB"] == int(curd.get("sizeGB") or 0)), 0)
+            if not curd and o:
+                sel = 2 if len(dl) == 1 else 1   # another PC: exact single drive if checked, otherwise smart NVMe auto-pick
+        disk = self.dropdown([pick0, pick_auto] + [self.drive_text(d, o) for d in dl], sel)
         il = lbl("Install onto", "field-label")
         b.append(il)
         b.append(disk)
@@ -1453,10 +1467,8 @@ class Win(Gtk.ApplicationWindow):
         erase_linux = Gtk.Entry(placeholder_text="Type ERASE LINUX")
         b.append(erase_linux)
         if o and not chk:
-            b.append(lbl("You didn't read that PC's check, so its drives aren't known here. You pick the drive in Windows Setup "
-                         "on that PC. Go back to Which PC to read the check.", "muted", wrap=True))
-            disk.set_visible(False)
-            il.set_visible(False)
+            b.append(lbl("Tip: Check This PC.cmd wasn't loaded, so that PC's exact drives aren't listed here — Auto-pick (NVMe) "
+                         "will scan its drives live when the stick boots. Go back to Which PC if it needs custom Wi-Fi/VMD drivers.", "muted", wrap=True))
         mons = [str(m) for m in ((chk or {}).get("monitors") or [])] if o else w11c.monitors()
         keep = "Keep Windows' own arrangement"
         mon = self.dropdown([keep] + mons, (mons.index(p["mainScreen"]) + 1) if p.get("mainScreen") in mons else 0)
@@ -1468,10 +1480,13 @@ class Win(Gtk.ApplicationWindow):
 
         def sync(*_):
             k = disk.get_selected()
-            d = dl[k - 1] if k else None
+            d = dl[k - 2] if k >= 2 else None
             erase_linux.set_visible(bool(d and d["linux"]))
-            warn.set_visible(not (o and not chk))
-            if d and d.get("windows"):
+            warn.set_visible(True)
+            if k == 1:
+                warn.set_text("When the stick boots, it scans internal drives (never USB sticks), favours NVMe (then RAID/SCSI, then SATA), "
+                              "and shows the exact chosen drive with a 10-second countdown before erasing anything.")
+            elif d and d.get("windows"):
                 warn.set_text("Windows is on this drive now. Everything on it is erased when the stick boots (10 second "
                               "countdown to stop it). Back up anything you want to keep, and your BitLocker recovery key if it has one.")
             elif d and d["linux"]:
@@ -1484,12 +1499,14 @@ class Win(Gtk.ApplicationWindow):
         sync()
 
         def nxt():
-            k = disk.get_selected() if disk.get_visible() else 0
+            k = disk.get_selected()
             dsk = None
-            if k:
-                d = dl[k - 1]
+            if k == 1:
+                dsk = {"auto": "nvme"}
+            elif k >= 2:
+                d = dl[k - 2]
                 if len([x for x in dl if x["model"] == d["model"] and x["bus"] == d["bus"]]) > 1:
-                    return "Two drives there have that exact model, so the installer couldn't tell them apart. Pick 'Let me choose in Windows Setup'."
+                    return "Two drives there have that exact model, so the installer couldn't tell them apart. Pick 'Auto-pick' or 'Let me choose in Windows Setup'."
                 if d["linux"] and erase_linux.get_text().strip().upper() != "ERASE LINUX":
                     return "Type ERASE LINUX to really install onto the drive this Linux is on, or pick another drive."
                 dsk = {"model": d["model"], "bus": d["bus"], "sizeGB": d["sizeGB"]}
@@ -1601,11 +1618,15 @@ class Win(Gtk.ApplicationWindow):
             desk_bits.append("SignalRGB sync")
         if p.get("dictation"):
             desk_bits.append("AltGr dictation")
+        cur_d = p.get("disk") or {}
+        drive_rev = ("Auto-pick on target PC (favours NVMe), 10s countdown" if cur_d.get("auto") == "nvme"
+                     else f"{cur_d['model']} ({cur_d['sizeGB']} GB), erased by itself" if cur_d.get("model")
+                     else "picked in Windows Setup")
         rows = [
             ("PC", (((chk or {}).get("pc") or "another PC") + (", checked" if chk else ", not checked")) if o else "this PC", 1),
             ("Account", f"{p['user']}  ·  computer name {p.get('pc', '')}" if p.get("user") else "not set yet", 2),
             ("Region", f"{p['locale']}  ·  {p.get('tz', 'UTC')}" if p.get("locale") else "not set yet", 2),
-            ("Drive", f"{p['disk']['model']} ({p['disk']['sizeGB']} GB), erased by itself" if p.get("disk") else "picked in Windows Setup", 3),
+            ("Drive", drive_rev, 3),
             ("Desktop", "  ·  ".join(desk_bits), 4),
             ("Apps", (extras + ", " if extras else "") + f"{len(ids)} from search, {len(inst)} installer file{'s' * (len(inst) != 1)}", 5),
         ]
@@ -1809,17 +1830,21 @@ class Win(Gtk.ApplicationWindow):
 
         curd = p.get("disk") or {}
         pick0 = "Let me choose in Windows Setup (nothing is erased by itself)"
+        pick_auto = "Auto-pick on target PC (scans internal drives, favours NVMe)"
         # this PC's drives
         ds = [dict(d, sizeGB=w11c.gb(d["size"])) for d in w11c.disks()]
-        disk_here = self.dropdown([pick0] + [f"{d['model']}  ·  {human(d['size'])}  ·  {d['bus']}" + ("  ·  this Linux is on it now" if d["linux"] else "")
-                                             for d in ds],
-                                  next((i + 1 for i, d in enumerate(ds) if d["model"] == curd.get("model") and d["sizeGB"] == int(curd.get("sizeGB") or 0)), 0))
+        sel_here = 1 if curd.get("auto") == "nvme" else next(
+            (i + 2 for i, d in enumerate(ds) if d["model"] == curd.get("model") and d["sizeGB"] == int(curd.get("sizeGB") or 0)), 0)
+        disk_here = self.dropdown([pick0, pick_auto] + [f"{d['model']}  ·  {human(d['size'])}  ·  {d['bus']}" + ("  ·  this Linux is on it now" if d["linux"] else "")
+                                                        for d in ds], sel_here)
         # the other PC's drives, as its own Windows named them (the same names the installer on the stick sees)
         dso = [{"model": str(d.get("model", "")), "bus": str(d.get("bus", "")), "sizeGB": int(d.get("sizeGB") or 0), "linux": False,
                 "windows": bool(d.get("windows"))} for d in ((chk or {}).get("disks") or []) if d.get("model") and d.get("sizeGB")]
-        disk_other = self.dropdown([pick0] + [f"{d['model']}  ·  {d['sizeGB']} GB  ·  {d['bus']}" + ("  ·  Windows is on it now" if d["windows"] else "")
-                                              for d in dso],
-                                   next((i + 1 for i, d in enumerate(dso) if d["model"] == curd.get("model") and d["sizeGB"] == int(curd.get("sizeGB") or 0)), 0))
+        sel_other = 1 if curd.get("auto") == "nvme" else next(
+            (i + 2 for i, d in enumerate(dso) if d["model"] == curd.get("model") and d["sizeGB"] == int(curd.get("sizeGB") or 0)),
+            (1 if not curd else 0))
+        disk_other = self.dropdown([pick0, pick_auto] + [f"{d['model']}  ·  {d['sizeGB']} GB  ·  {d['bus']}" + ("  ·  Windows is on it now" if d["windows"] else "")
+                                                         for d in dso], sel_other)
         disk_l = lbl("Install onto", "field-label")
         disk_l.set_margin_top(8)
         disk_warn = lbl("", "warn", wrap=True)
@@ -1856,24 +1881,24 @@ class Win(Gtk.ApplicationWindow):
             mon_other.set_visible(o and len(mons_other) > 1)
             mon_l.set_visible(len(ml) > 1)
             k = disk.get_selected()
-            d = dl[k - 1] if k else None
+            d = dl[k - 2] if k >= 2 else None
             erase_linux.set_visible(bool(d and d["linux"]))
-            if o and not dso:
-                disk_warn.set_text("Without the other PC's check you pick the drive in Windows Setup there; nothing is erased by itself.")
+            disk_warn.remove_css_class("muted")
+            disk_warn.add_css_class("warn")
+            if k == 1:
+                disk_warn.set_text("When the stick boots on the target PC, it scans internal drives (never USB sticks), favours NVMe "
+                                   "(then RAID/SCSI, then SATA), and shows a 10-second countdown with the exact drive before erasing it.")
+            elif d and d.get("windows"):
+                disk_warn.set_text("Windows is on this drive on that PC now. Everything on it is erased when the stick boots "
+                                   "(10 second countdown to stop it). Back up anything you want to keep first.")
+            elif d and d["linux"]:
+                disk_warn.set_text("This is the drive the Linux you're using now is on. Installing Windows there erases this Linux.")
+            elif d:
+                disk_warn.set_text("Everything on the picked drive is erased when the stick boots (10 second countdown to stop it).")
+            else:
                 disk_warn.remove_css_class("warn")
                 disk_warn.add_css_class("muted")
-            else:
-                disk_warn.remove_css_class("muted")
-                disk_warn.add_css_class("warn")
-                if d and d.get("windows"):
-                    disk_warn.set_text("Windows is on this drive on that PC now. Everything on it is erased when the stick boots "
-                                       "(10 second countdown to stop it). Back up anything you want to keep first.")
-                elif d and d["linux"]:
-                    disk_warn.set_text("This is the drive the Linux you're using now is on. Installing Windows there erases this Linux.")
-                elif d:
-                    disk_warn.set_text("Everything on the picked drive is erased when the stick boots (10 second countdown to stop it).")
-                else:
-                    disk_warn.set_text("You pick the drive in Windows Setup. Nothing is erased by itself.")
+                disk_warn.set_text("You pick the drive in Windows Setup. Nothing is erased by itself.")
         other.connect("notify::active", sync)
         disk_here.connect("notify::selected", sync)
         disk_other.connect("notify::selected", sync)
@@ -1917,10 +1942,12 @@ class Win(Gtk.ApplicationWindow):
             dl, disk, ml, mon = cur()
             k = disk.get_selected()
             dsk = None
-            if k:
-                d = dl[k - 1]
+            if k == 1:
+                dsk = {"auto": "nvme"}
+            elif k >= 2:
+                d = dl[k - 2]
                 if len([x for x in dl if x["model"] == d["model"] and x["bus"] == d["bus"]]) > 1:
-                    err.set_text("Two drives here have that exact model, so the installer couldn't tell them apart. Pick 'Let me choose in Windows Setup'.")
+                    err.set_text("Two drives here have that exact model, so the installer couldn't tell them apart. Pick 'Auto-pick' or 'Let me choose in Windows Setup'.")
                     return
                 if d["linux"] and erase_linux.get_text().strip().upper() != "ERASE LINUX":
                     err.set_text("Type ERASE LINUX to really install onto the drive this Linux is on, or pick another drive.")
