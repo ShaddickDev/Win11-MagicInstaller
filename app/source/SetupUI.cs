@@ -829,7 +829,7 @@ class SetupForm : Form
             }
         }
 
-        // post-install Omarchy shortcut hint strip
+        // post-install shortcut hint strip
         float stripH = 44 * s, stripY = H - 34 * s - stripH - 10 * s;
         if (wf == null)
         {
@@ -837,9 +837,9 @@ class SetupForm : Form
             using (var p = new Pen(done ? Ok : Border, 1f)) DrawRoundRect(g, p, pad, stripY, bw, stripH, 6 * s);
             string[][] hints = new string[][] {
                 new string[] { "Super+Space", "Launcher" },
-                new string[] { "Super+Alt+Space", "Omarchy Menu" },
-                new string[] { "Super+K", "Keybindings" },
-                new string[] { "Super+Esc", "System" }
+                new string[] { "Super+Alt+Space", "System Menu" },
+                new string[] { "Super+A", "Quick Settings" },
+                new string[] { "Super+K", "Keybindings" }
             };
             float colW = bw / hints.Length;
             for (int i = 0; i < hints.Length; i++)

@@ -542,7 +542,7 @@ class MenuForm : Form
         if (box.Text.Length == 0)
         {
             string title;
-            if (!titles.TryGetValue(currentMenu, out title)) title = "Omarchy";
+            if (!titles.TryGetValue(currentMenu, out title)) title = "System Menu";
             TextRenderer.DrawText(g, title + "...", box.Font, new Point(box.Left - 2, box.Top), muted, TextFormatFlags.NoPrefix);
         }
 

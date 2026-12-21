@@ -519,7 +519,7 @@ while ($true) {
     $menu.Add(@('perf', $(if ($ult) { 'Turn performance mode off' } else { 'Turn performance mode on' })))
     $menu.Add(@('displays', 'Fix displays (refresh rate and layout)'))
     $menu.Add(@('tiling', 'Restart the tiling desktop and bar'))
-    $menu.Add(@('menu', 'Open Omarchy menu (Super+Alt+Space)'))
+    $menu.Add(@('menu', 'Open System menu (Super+Alt+Space)'))
     $menu.Add(@('keys', 'Show keybindings (Super+K)'))
     $menu.Add(@('signalrgb', $(if ($srgbOn) { 'SignalRGB theme sync: on' } else { 'SignalRGB theme sync: off' })))
     $menu.Add(@('hardware', 'Scan peripherals & apps'))
@@ -584,7 +584,7 @@ while ($true) {
         'tiling' { $note = Restart-Desktop }
         'menu' {
             $menuExe = Join-Path $S 'Win11 Magic Install Menu.exe'
-            if (Test-Path $menuExe) { Start-Process $menuExe; $note = 'Opened the Omarchy menu (Super+Alt+Space).' }
+            if (Test-Path $menuExe) { Start-Process $menuExe; $note = 'Opened the System menu (Super+Alt+Space).' }
             else { $note = 'Win11 Magic Install Menu.exe is missing. Run setup again.' }
         }
         'keys' {

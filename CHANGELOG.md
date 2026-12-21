@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.2 — Instant Live Desktop & Zero Extra Reboot
+
+- **No extra reboot after first sign-in:** `firstlogon.ps1` launches the full tiled desktop (`Desktop-Shell`, `komorebi`, `whkd`, `Notify-Bar`, active bar) and starts `Finish-Later.ps1` live immediately instead of forcing a reboot.
+- **Fast specialize pass (~10s):** moved the 34-app provisioned Store-package removal loop out of blocking `specialize.ps1` into `Finish-Later.ps1` background cleanup.
+- **Instant full-featured default bar (`native-top`):** defaults to the zero-download native AppBar (with workspaces, calendar, weather, CPU/RAM/Battery, media controls, quick folders, and QuickSettings Wi-Fi/BT/Notifications), eliminating YASB install latency at first sign-in while keeping all YASB layouts selectable.
+- **Clean unified UI naming:** replaced third-party brand strings in menus, launcher, keybinds, setup screen, and bar pickers with clean system labels while preserving all legacy layout aliases.
+
 ## 2.0.1 — Native Bar Full Feature Parity & Backwards Compatibility
 
 - **Native Bar (`Bar.cs`) now has full YASB feature parity across all 4 screen edges (`top`, `bottom`, `left`, `right`):**

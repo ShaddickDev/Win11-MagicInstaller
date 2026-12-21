@@ -17,9 +17,29 @@ Set-ItemProperty $sys -Name ConsentPromptBehaviorAdmin -Value 5 -Type DWord -Err
 Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 1 -Type DWord -ErrorAction SilentlyContinue
 $later = Get-Content "$S\later.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
 if (-not $later) { Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue; Stop-Transcript | Out-Null; exit }
-Start-Sleep -Seconds 5      # let the desktop finish starting first
-# Optional legacy Windows features moved out of specialize.ps1 so boot stays blazing fast
+Start-Sleep -Seconds 3      # let the desktop settle first
+# Provisioned Store bloat + optional legacy Windows features removed asynchronously in background
 Start-Job -ScriptBlock {
+    $bloat = @(
+        'Clipchamp.Clipchamp', 'Microsoft.549981C3F5F10', 'Microsoft.BingNews', 'Microsoft.BingSearch',
+        'Microsoft.BingWeather', 'Microsoft.Copilot', 'Microsoft.Edge.GameAssist', 'Microsoft.GamingApp',
+        'Microsoft.GetHelp', 'Microsoft.Getstarted', 'Microsoft.MicrosoftOfficeHub',
+        'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.MicrosoftStickyNotes',
+        'Microsoft.OutlookForWindows', 'Microsoft.People', 'Microsoft.PowerAutomateDesktop',
+        'Microsoft.Todos', 'Microsoft.Windows.DevHome', 'Microsoft.WindowsAlarms', 'Microsoft.WindowsCamera',
+        'microsoft.windowscommunicationsapps', 'Microsoft.WindowsFeedbackHub', 'Microsoft.WindowsMaps',
+        'Microsoft.WindowsSoundRecorder', 'Microsoft.YourPhone', 'Microsoft.ZuneMusic', 'Microsoft.ZuneVideo',
+        'MicrosoftCorporationII.MicrosoftFamily', 'MicrosoftCorporationII.QuickAssist', 'MicrosoftTeams',
+        'MSTeams', 'MicrosoftWindows.CrossDevice', 'Microsoft.MicrosoftJournal', 'Microsoft.StartExperiencesApp'
+    )
+    try {
+        $prov = Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue
+        foreach ($b in $bloat) {
+            $prov | Where-Object DisplayName -eq $b | ForEach-Object {
+                Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -AllUsers -ErrorAction SilentlyContinue | Out-Null
+            }
+        }
+    } catch { }
     foreach ($cap in @('Browser.InternetExplorer~~~~0.0.11.0', 'MathRecognizer~~~~0.0.1.0', 'App.StepsRecorder~~~~0.0.1.0')) {
         Remove-WindowsCapability -Online -Name $cap -ErrorAction SilentlyContinue | Out-Null
     }

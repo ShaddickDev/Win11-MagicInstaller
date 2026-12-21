@@ -392,11 +392,11 @@ $extraIds = [ordered]@{ steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hyt
     minecraft = @('PrismLauncher.PrismLauncher', 'EclipseAdoptium.Temurin.25.JRE', 'EclipseAdoptium.Temurin.21.JRE') }
 foreach ($k in $extraIds.Keys) { if (-not (Extra $k)) { foreach ($id in $extraIds[$k]) { $apps.Remove($id) } } }
 if (-not $intelGpu) { $apps.Remove('Intel.IntelDriverAndSupportAssistant') }   # only for PCs with Intel graphics
-# Omarchy-speed fast boot: ONLY the tiny core shell waits at first sign-in (komorebi, whkd, YASB if non-native,
-# JetBrainsMono Nerd Font, Chrome) — ~30-45s in parallel! All heavy secondary tools (Files, PowerShell 7, Git,
-# PeaZip, ShareX, Twinkle Tray, Flow Launcher, Yazi + CLI, Everything, Starship, games, winget.txt) install
-# silently in Finish-Later.ps1 right after reboot while you are already using your live tiled desktop!
-$profBarFast = ([string](Prof 'barLayout' '')).Trim().ToLowerInvariant()
+# Ultra-fast boot: ONLY the core desktop shell waits at first sign-in (komorebi, whkd, JetBrainsMono Nerd Font,
+# Chrome, plus YASB only if a YASB bar layout was chosen). Everything else streams silently in Finish-Later.ps1
+# while you are already using the live tiled desktop!
+$profBarFast = ([string](Prof 'barLayout' 'native-top')).Trim().ToLowerInvariant()
+if (-not $profBarFast) { $profBarFast = 'native-top' }
 $later = @{ Apps = [ordered]@{}; Intel = $intelGpu; Msi = $true; User = $false; Updates = $false; PostApps = $true }
 $deferIds = @(
     'Valve.Steam', 'HypixelStudios.Hytale', 'PrismLauncher.PrismLauncher',
@@ -798,11 +798,11 @@ $profBar = ([string](Prof 'barLayout' '')).Trim()
 if ($profBar) {
     [IO.File]::WriteAllText($barLayoutFile, $profBar, (New-Object System.Text.UTF8Encoding($false)))
 } elseif (-not (Test-Path $barLayoutFile)) {
-    [IO.File]::WriteAllText($barLayoutFile, 'shibumi-top', (New-Object System.Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($barLayoutFile, 'native-top', (New-Object System.Text.UTF8Encoding($false)))
 }
 $activeBar = (Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)
 if ($activeBar) { $activeBar = $activeBar.Trim().ToLowerInvariant() }
-if (-not $activeBar) { $activeBar = 'shibumi-top' }
+if (-not $activeBar) { $activeBar = 'native-top' }
 # Weather in the bar: on once a weatherapi.com key is set (Apps\weather.txt in the kit, or later from the Win11 Magic Install app)
 try { & 'C:\Windows\Setup\Scripts\Set-Weather.ps1' | Out-Host } catch { }
 try { & 'C:\Windows\Setup\Scripts\Build-Tools.ps1' | Out-Host } catch { }
@@ -810,9 +810,9 @@ if (Test-Path 'C:\Windows\Setup\Scripts\Set-Bar.ps1') {
     try { & 'C:\Windows\Setup\Scripts\Set-Bar.ps1' $activeBar | Out-Host } catch { Write-Host "  Bar layout ($activeBar) apply deferred: $_" -ForegroundColor Yellow }
 }
 try {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $komoHome 'applications.json') `
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 6 -OutFile (Join-Path $komoHome 'applications.json') `
         -Uri 'https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json'
-} catch { $failed.Add('komorebi app rules (run: komorebic fetch-app-specific-configuration)') }
+} catch { }
 
 $startup = (Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart')   # not the Startup folder: Set-Autostart.ps1 opens these the moment you sign in
 New-Item -ItemType Directory -Force -Path $startup | Out-Null
@@ -1149,11 +1149,10 @@ else { Unregister-ScheduledTask -TaskName 'CustomWindowsUpdate' -Confirm:$false 
 
 if ($script:uiUp -and -not (Test-Path 'C:\Windows\Setup\Scripts\password.set')) {
     Step 'Waiting for your password'
-    Detail 'Type a password on this screen (or press Skip). The PC restarts straight after, or by itself in 45 seconds.'
-    $until = (Get-Date).AddSeconds(45)
+    Detail 'Type a password (or press Skip). Continuing to your desktop in 15 seconds.'
+    $until = (Get-Date).AddSeconds(15)
     while (-not (Test-Path 'C:\Windows\Setup\Scripts\password.set') -and (Get-Date) -lt $until) {
-        if (-not (Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue)) { Start-SetupWindow }   # brought back if it was closed
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 400
     }
 }
 if ($pwProc -and -not $pwProc.HasExited) {
@@ -1216,12 +1215,16 @@ if ($failed.Count -gt 0) {
 Set-Content $doneMarker (Get-Date -Format s)
 Save-Progress 'done'
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
-# After the restart, open Default apps once so you can pick Chrome (Windows only lets YOU do that)
-New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Force -ErrorAction SilentlyContinue | Out-Null
-New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'PickBrowser' `
-    -Value 'explorer.exe ms-settings:defaultapps' -PropertyType String -Force | Out-Null
-$msg = if ($failed.Count -gt 0) { "Done, with $($failed.Count) problem(s) listed in SETUP-PROBLEMS.txt on the desktop." } else { 'Everything installed.' }
-Notify 'Setup finished' "$msg Restarting now. Afterwards pick Google Chrome in Default apps."
+# Launch the full tiled desktop LIVE immediately (zero extra reboot!)
+try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
+foreach ($n in 'komorebi', 'whkd', 'notify', 'yasb') {
+    $lnk = Join-Path $startup "$n.lnk"
+    if (Test-Path $lnk) { try { Start-Process explorer.exe -ArgumentList "`"$lnk`"" } catch { } }
+}
+# Start background app/update completion immediately while you use the desktop
+try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
+Start-Sleep -Milliseconds 800
+Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$msg = if ($failed.Count -gt 0) { "Desktop ready ($($failed.Count) note(s) in SETUP-PROBLEMS.txt). Extra apps finishing in background." } else { 'Desktop ready. Extra apps and updates are finishing silently in the background.' }
+Notify 'Win11 Magic Install ready' $msg
 Stop-Transcript | Out-Null
-# Windows shows its own "you're about to be signed out" notice; run "shutdown /a" to cancel
-& shutdown.exe /r /t 3 /c "Win11 Magic Install finished. Restarting to apply everything." /d p:4:1

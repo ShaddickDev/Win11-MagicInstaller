@@ -557,11 +557,12 @@ class LauncherForm : Form
         catch { }
         if (refreshUwp) ThreadPool.QueueUserWorkItem(delegate { RefreshUwpCache(); });
 
-        // Core Omarchy & Windows tools always reachable even before Start indexing finishes
+        // Core system & Windows tools always reachable even before Start indexing finishes
         AddBuiltin(seen, "\U000F018D", "Terminal", "wt.exe", "");
         AddBuiltin(seen, "\U000F024B", "Files", ExpandOr("%LOCALAPPDATA%\\Files\\Files.App.Launcher.exe", "explorer.exe"), "");
         AddBuiltin(seen, "\U000F03D8", "Themes", Path.Combine(scriptsDir, "Win11 Magic Install Themes.exe"), "--center");
-        AddBuiltin(seen, "\U000F035C", "Omarchy Menu", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "");
+        AddBuiltin(seen, "\U000F035C", "System Menu", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "");
+        AddBuiltin(seen, "\U000F0928", "Quick Settings (Wi-Fi / BT / Notifications)", Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe"), "");
         AddBuiltin(seen, "\U000F0E09", "Bar Layout & Edge", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "bar");
         AddBuiltin(seen, "\U000F030C", "Keybindings", Path.Combine(scriptsDir, "Win11 Magic Install Keybinds.exe"), "");
         AddBuiltin(seen, "\U000F0E09", "Next Wallpaper", "conhost.exe", "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scriptsDir, "Next-Wallpaper.ps1") + "\"");

@@ -167,15 +167,15 @@ static class KeybindParser
         HashSet<string> seenDesc = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         HashSet<string> seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // Core Omarchy keys handled directly by Desktop-Shell
+        // Core system keys handled directly by Desktop-Shell
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Space", "App launcher: apps, windows, =math, /files", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Launcher.exe") + "\"");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super (tap)", "App launcher", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Launcher.exe") + "\"");
-        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Alt + Space", "Omarchy menu: style, bar, setup, updates, power", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\"");
-        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Esc", "System menu: lock, sleep, relaunch, restart, shut down", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\" system");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Alt + Space", "System menu: style, bar, setup, updates, power", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\"");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Esc", "Power menu: lock, sleep, relaunch, restart, shut down", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\" system");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + K", "Show & search all keybindings", "");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Ctrl + V", "Clipboard history", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Launcher.exe") + "\" --clipboard");
-        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + N", "Notification list", "cmd.exe /c type nul > \"%LOCALAPPDATA%\\BarNotify\\toggle\"");
-        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + A", "Control Center / Quick setup", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\" setup");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + N", "Notifications (Quick Settings)", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe") + "\" --tab notifications");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + A", "Quick Settings: Wi-Fi, Bluetooth, Audio, Brightness", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe") + "\"");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Ctrl + Esc", "Windows Start menu (backup)", "");
 
         string rc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config\\whkdrc");

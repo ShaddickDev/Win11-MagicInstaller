@@ -34,16 +34,16 @@ EXTRAS = [
 
 # Status bar layouts (matched by Set-Bar.ps1 and firstlogon.ps1)
 BAR_LAYOUTS = [
+    ("native-top", "Native Bar (Top)", "Instant full-featured Win32 AppBar at the top (fastest boot)"),
+    ("native-bottom", "Native Bar (Bottom)", "Instant full-featured Win32 AppBar at the bottom"),
+    ("native-left", "Native Bar (Left)", "Instant full-featured Win32 AppBar on the left"),
+    ("native-right", "Native Bar (Right)", "Instant full-featured Win32 AppBar on the right"),
     ("islands-top", "Islands (Top)", "Three floating capsule islands along the top"),
     ("shibumi-top", "Shibumi (Top)", "Floating pills along the top"),
     ("shibumi-bottom", "Shibumi (Bottom)", "Floating pills along the bottom"),
-    ("omarchy-top", "Omarchy (Top)", "Flat full-width strip along the top"),
-    ("omarchy-bottom", "Omarchy (Bottom)", "Flat full-width strip along the bottom"),
+    ("omarchy-top", "Flat Strip (Top)", "Flat full-width YASB strip along the top"),
+    ("omarchy-bottom", "Flat Strip (Bottom)", "Flat full-width YASB strip along the bottom"),
     ("dock-bottom", "Dock (Bottom)", "Compact centered floating dock at the bottom"),
-    ("native-top", "Native Bar (Top)", "Ultra-light Win32 AppBar at the top"),
-    ("native-bottom", "Native Bar (Bottom)", "Ultra-light Win32 AppBar at the bottom"),
-    ("native-left", "Native Bar (Left)", "Ultra-light Win32 AppBar on the left"),
-    ("native-right", "Native Bar (Right)", "Ultra-light Win32 AppBar on the right"),
 ]
 
 # Peripheral vendor catalog mirroring Scan-Hardware.ps1 for guided onboarding recommendations
@@ -429,7 +429,7 @@ def profile(kit):
         main = mons[j - 1] if j else ""
 
     bar_opts = [f"{title}  ({key})  —  {desc}" for key, title, desc in BAR_LAYOUTS]
-    cur_bar = p.get("barLayout") or "islands-top"
+    cur_bar = p.get("barLayout") or "native-top"
     bi = next((i for i, (k, _, _) in enumerate(BAR_LAYOUTS) if k == cur_bar), 0)
     bar_layout = BAR_LAYOUTS[pick("Status bar layout", bar_opts, bi)][0]
     srgb = yes("Sync RGB lighting with desktop theme (SignalRGB)?", bool(p.get("signalRgbSync", False)))

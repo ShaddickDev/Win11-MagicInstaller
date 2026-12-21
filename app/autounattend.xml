@@ -148,55 +148,9 @@ function Set-Reg {
 # and Windows starts it on boot: WPBT). Off, so it never pops up; setup installs the useful parts itself.
 Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'DisableWpbtExecution' 1
 
-# ---------------------------------------------------------------------------
-# 1. Remove preinstalled Store apps (provisioned packages) so no user gets them
-# ---------------------------------------------------------------------------
-$removeApps = @(
-    'Clipchamp.Clipchamp'
-    'Microsoft.549981C3F5F10'            # Cortana
-    'Microsoft.BingNews'
-    'Microsoft.BingSearch'
-    'Microsoft.BingWeather'
-    'Microsoft.Copilot'
-    'Microsoft.Edge.GameAssist'
-    'Microsoft.GamingApp'                # Xbox app (Game Bar is kept)
-    'Microsoft.GetHelp'
-    'Microsoft.Getstarted'
-    'Microsoft.MicrosoftOfficeHub'
-    'Microsoft.MicrosoftSolitaireCollection'
-    'Microsoft.MicrosoftStickyNotes'
-    'Microsoft.OutlookForWindows'
-    'Microsoft.People'
-    'Microsoft.PowerAutomateDesktop'
-    'Microsoft.Todos'
-    'Microsoft.Windows.DevHome'
-    'Microsoft.WindowsAlarms'
-    'Microsoft.WindowsCamera'
-    'microsoft.windowscommunicationsapps'
-    'Microsoft.WindowsFeedbackHub'
-    'Microsoft.WindowsMaps'
-    'Microsoft.WindowsSoundRecorder'
-    'Microsoft.YourPhone'
-    'Microsoft.ZuneMusic'
-    'Microsoft.ZuneVideo'
-    'MicrosoftCorporationII.MicrosoftFamily'
-    'MicrosoftCorporationII.QuickAssist'
-    'MicrosoftTeams'
-    'MSTeams'
-    'MicrosoftWindows.CrossDevice'
-    'Microsoft.MicrosoftJournal'
-    'Microsoft.StartExperiencesApp'
-)
-$provisioned = Get-AppxProvisionedPackage -Online
-foreach ($app in $removeApps) {
-    $provisioned | Where-Object DisplayName -eq $app | ForEach-Object {
-        Write-Output "Removing provisioned app $($_.DisplayName)"
-        Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -AllUsers -ErrorAction SilentlyContinue | Out-Null
-    }
-}
-
-# Optional Windows capabilities (IE/MathRecognizer/StepsRecorder) &amp; Recall removal are handled
-# silently in Finish-Later.ps1 so the specialize boot screen stays under 30 seconds.
+# Provisioned Store bloat, optional Windows capabilities (IE/MathRecognizer/StepsRecorder),
+# and Recall are removed asynchronously in Finish-Later.ps1 so the specialize pass completes in ~10s
+# while DisableWindowsConsumerFeatures + empty Start pins keep the desktop clean from frame 1.
 
 # ---------------------------------------------------------------------------
 # 2. No first-logon animation ("Hi", "We're getting things ready")
@@ -795,11 +749,11 @@ $extraIds = [ordered]@{ steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hyt
     minecraft = @('PrismLauncher.PrismLauncher', 'EclipseAdoptium.Temurin.25.JRE', 'EclipseAdoptium.Temurin.21.JRE') }
 foreach ($k in $extraIds.Keys) { if (-not (Extra $k)) { foreach ($id in $extraIds[$k]) { $apps.Remove($id) } } }
 if (-not $intelGpu) { $apps.Remove('Intel.IntelDriverAndSupportAssistant') }   # only for PCs with Intel graphics
-# Omarchy-speed fast boot: ONLY the tiny core shell waits at first sign-in (komorebi, whkd, YASB if non-native,
-# JetBrainsMono Nerd Font, Chrome) — ~30-45s in parallel! All heavy secondary tools (Files, PowerShell 7, Git,
-# PeaZip, ShareX, Twinkle Tray, Flow Launcher, Yazi + CLI, Everything, Starship, games, winget.txt) install
-# silently in Finish-Later.ps1 right after reboot while you are already using your live tiled desktop!
-$profBarFast = ([string](Prof 'barLayout' '')).Trim().ToLowerInvariant()
+# Ultra-fast boot: ONLY the core desktop shell waits at first sign-in (komorebi, whkd, JetBrainsMono Nerd Font,
+# Chrome, plus YASB only if a YASB bar layout was chosen). Everything else streams silently in Finish-Later.ps1
+# while you are already using the live tiled desktop!
+$profBarFast = ([string](Prof 'barLayout' 'native-top')).Trim().ToLowerInvariant()
+if (-not $profBarFast) { $profBarFast = 'native-top' }
 $later = @{ Apps = [ordered]@{}; Intel = $intelGpu; Msi = $true; User = $false; Updates = $false; PostApps = $true }
 $deferIds = @(
     'Valve.Steam', 'HypixelStudios.Hytale', 'PrismLauncher.PrismLauncher',
@@ -1201,11 +1155,11 @@ $profBar = ([string](Prof 'barLayout' '')).Trim()
 if ($profBar) {
     [IO.File]::WriteAllText($barLayoutFile, $profBar, (New-Object System.Text.UTF8Encoding($false)))
 } elseif (-not (Test-Path $barLayoutFile)) {
-    [IO.File]::WriteAllText($barLayoutFile, 'shibumi-top', (New-Object System.Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($barLayoutFile, 'native-top', (New-Object System.Text.UTF8Encoding($false)))
 }
 $activeBar = (Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)
 if ($activeBar) { $activeBar = $activeBar.Trim().ToLowerInvariant() }
-if (-not $activeBar) { $activeBar = 'shibumi-top' }
+if (-not $activeBar) { $activeBar = 'native-top' }
 # Weather in the bar: on once a weatherapi.com key is set (Apps\weather.txt in the kit, or later from the Win11 Magic Install app)
 try { &amp; 'C:\Windows\Setup\Scripts\Set-Weather.ps1' | Out-Host } catch { }
 try { &amp; 'C:\Windows\Setup\Scripts\Build-Tools.ps1' | Out-Host } catch { }
@@ -1213,9 +1167,9 @@ if (Test-Path 'C:\Windows\Setup\Scripts\Set-Bar.ps1') {
     try { &amp; 'C:\Windows\Setup\Scripts\Set-Bar.ps1' $activeBar | Out-Host } catch { Write-Host "  Bar layout ($activeBar) apply deferred: $_" -ForegroundColor Yellow }
 }
 try {
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -OutFile (Join-Path $komoHome 'applications.json') `
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 6 -OutFile (Join-Path $komoHome 'applications.json') `
         -Uri 'https://raw.githubusercontent.com/LGUG2Z/komorebi-application-specific-configuration/master/applications.json'
-} catch { $failed.Add('komorebi app rules (run: komorebic fetch-app-specific-configuration)') }
+} catch { }
 
 $startup = (Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart')   # not the Startup folder: Set-Autostart.ps1 opens these the moment you sign in
 New-Item -ItemType Directory -Force -Path $startup | Out-Null
@@ -1552,11 +1506,10 @@ else { Unregister-ScheduledTask -TaskName 'CustomWindowsUpdate' -Confirm:$false 
 
 if ($script:uiUp -and -not (Test-Path 'C:\Windows\Setup\Scripts\password.set')) {
     Step 'Waiting for your password'
-    Detail 'Type a password on this screen (or press Skip). The PC restarts straight after, or by itself in 45 seconds.'
-    $until = (Get-Date).AddSeconds(45)
+    Detail 'Type a password (or press Skip). Continuing to your desktop in 15 seconds.'
+    $until = (Get-Date).AddSeconds(15)
     while (-not (Test-Path 'C:\Windows\Setup\Scripts\password.set') -and (Get-Date) -lt $until) {
-        if (-not (Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue)) { Start-SetupWindow }   # brought back if it was closed
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 400
     }
 }
 if ($pwProc -and -not $pwProc.HasExited) {
@@ -1619,15 +1572,19 @@ if ($failed.Count -gt 0) {
 Set-Content $doneMarker (Get-Date -Format s)
 Save-Progress 'done'
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
-# After the restart, open Default apps once so you can pick Chrome (Windows only lets YOU do that)
-New-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Force -ErrorAction SilentlyContinue | Out-Null
-New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'PickBrowser' `
-    -Value 'explorer.exe ms-settings:defaultapps' -PropertyType String -Force | Out-Null
-$msg = if ($failed.Count -gt 0) { "Done, with $($failed.Count) problem(s) listed in SETUP-PROBLEMS.txt on the desktop." } else { 'Everything installed.' }
-Notify 'Setup finished' "$msg Restarting now. Afterwards pick Google Chrome in Default apps."
+# Launch the full tiled desktop LIVE immediately (zero extra reboot!)
+try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
+foreach ($n in 'komorebi', 'whkd', 'notify', 'yasb') {
+    $lnk = Join-Path $startup "$n.lnk"
+    if (Test-Path $lnk) { try { Start-Process explorer.exe -ArgumentList "`"$lnk`"" } catch { } }
+}
+# Start background app/update completion immediately while you use the desktop
+try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
+Start-Sleep -Milliseconds 800
+Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+$msg = if ($failed.Count -gt 0) { "Desktop ready ($($failed.Count) note(s) in SETUP-PROBLEMS.txt). Extra apps finishing in background." } else { 'Desktop ready. Extra apps and updates are finishing silently in the background.' }
+Notify 'Win11 Magic Install ready' $msg
 Stop-Transcript | Out-Null
-# Windows shows its own "you're about to be signed out" notice; run "shutdown /a" to cancel
-&amp; shutdown.exe /r /t 3 /c "Win11 Magic Install finished. Restarting to apply everything." /d p:4:1
 </File>
     <File path="C:\Windows\Setup\Scripts\RemoveEdge.ps1">#Requires -Version 5.0
 
@@ -4911,15 +4868,15 @@ static class KeybindParser
         HashSet&lt;string&gt; seenDesc = new HashSet&lt;string&gt;(StringComparer.OrdinalIgnoreCase);
         HashSet&lt;string&gt; seenKeys = new HashSet&lt;string&gt;(StringComparer.OrdinalIgnoreCase);
 
-        // Core Omarchy keys handled directly by Desktop-Shell
+        // Core system keys handled directly by Desktop-Shell
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Space", "App launcher: apps, windows, =math, /files", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Launcher.exe") + "\"");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super (tap)", "App launcher", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Launcher.exe") + "\"");
-        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Alt + Space", "Omarchy menu: style, bar, setup, updates, power", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\"");
-        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Esc", "System menu: lock, sleep, relaunch, restart, shut down", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\" system");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Alt + Space", "System menu: style, bar, setup, updates, power", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\"");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Esc", "Power menu: lock, sleep, relaunch, restart, shut down", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\" system");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + K", "Show &amp; search all keybindings", "");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + Ctrl + V", "Clipboard history", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Launcher.exe") + "\" --clipboard");
-        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + N", "Notification list", "cmd.exe /c type nul &gt; \"%LOCALAPPDATA%\\BarNotify\\toggle\"");
-        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + A", "Control Center / Quick setup", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe") + "\" setup");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + N", "Notifications (Quick Settings)", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe") + "\" --tab notifications");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + A", "Quick Settings: Wi-Fi, Bluetooth, Audio, Brightness", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe") + "\"");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Ctrl + Esc", "Windows Start menu (backup)", "");
 
         string rc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config\\whkdrc");
@@ -5828,11 +5785,12 @@ class LauncherForm : Form
         catch { }
         if (refreshUwp) ThreadPool.QueueUserWorkItem(delegate { RefreshUwpCache(); });
 
-        // Core Omarchy &amp; Windows tools always reachable even before Start indexing finishes
+        // Core system &amp; Windows tools always reachable even before Start indexing finishes
         AddBuiltin(seen, "\U000F018D", "Terminal", "wt.exe", "");
         AddBuiltin(seen, "\U000F024B", "Files", ExpandOr("%LOCALAPPDATA%\\Files\\Files.App.Launcher.exe", "explorer.exe"), "");
         AddBuiltin(seen, "\U000F03D8", "Themes", Path.Combine(scriptsDir, "Win11 Magic Install Themes.exe"), "--center");
-        AddBuiltin(seen, "\U000F035C", "Omarchy Menu", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "");
+        AddBuiltin(seen, "\U000F035C", "System Menu", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "");
+        AddBuiltin(seen, "\U000F0928", "Quick Settings (Wi-Fi / BT / Notifications)", Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe"), "");
         AddBuiltin(seen, "\U000F0E09", "Bar Layout &amp; Edge", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "bar");
         AddBuiltin(seen, "\U000F030C", "Keybindings", Path.Combine(scriptsDir, "Win11 Magic Install Keybinds.exe"), "");
         AddBuiltin(seen, "\U000F0E09", "Next Wallpaper", "conhost.exe", "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scriptsDir, "Next-Wallpaper.ps1") + "\"");
@@ -11510,7 +11468,7 @@ while ($true) {
     $menu.Add(@('perf', $(if ($ult) { 'Turn performance mode off' } else { 'Turn performance mode on' })))
     $menu.Add(@('displays', 'Fix displays (refresh rate and layout)'))
     $menu.Add(@('tiling', 'Restart the tiling desktop and bar'))
-    $menu.Add(@('menu', 'Open Omarchy menu (Super+Alt+Space)'))
+    $menu.Add(@('menu', 'Open System menu (Super+Alt+Space)'))
     $menu.Add(@('keys', 'Show keybindings (Super+K)'))
     $menu.Add(@('signalrgb', $(if ($srgbOn) { 'SignalRGB theme sync: on' } else { 'SignalRGB theme sync: off' })))
     $menu.Add(@('hardware', 'Scan peripherals &amp; apps'))
@@ -11575,7 +11533,7 @@ while ($true) {
         'tiling' { $note = Restart-Desktop }
         'menu' {
             $menuExe = Join-Path $S 'Win11 Magic Install Menu.exe'
-            if (Test-Path $menuExe) { Start-Process $menuExe; $note = 'Opened the Omarchy menu (Super+Alt+Space).' }
+            if (Test-Path $menuExe) { Start-Process $menuExe; $note = 'Opened the System menu (Super+Alt+Space).' }
             else { $note = 'Win11 Magic Install Menu.exe is missing. Run setup again.' }
         }
         'keys' {
@@ -12934,7 +12892,7 @@ class SetupForm : Form
             }
         }
 
-        // post-install Omarchy shortcut hint strip
+        // post-install shortcut hint strip
         float stripH = 44 * s, stripY = H - 34 * s - stripH - 10 * s;
         if (wf == null)
         {
@@ -12942,9 +12900,9 @@ class SetupForm : Form
             using (var p = new Pen(done ? Ok : Border, 1f)) DrawRoundRect(g, p, pad, stripY, bw, stripH, 6 * s);
             string[][] hints = new string[][] {
                 new string[] { "Super+Space", "Launcher" },
-                new string[] { "Super+Alt+Space", "Omarchy Menu" },
-                new string[] { "Super+K", "Keybindings" },
-                new string[] { "Super+Esc", "System" }
+                new string[] { "Super+Alt+Space", "System Menu" },
+                new string[] { "Super+A", "Quick Settings" },
+                new string[] { "Super+K", "Keybindings" }
             };
             float colW = bw / hints.Length;
             for (int i = 0; i &lt; hints.Length; i++)
@@ -13781,7 +13739,7 @@ class MenuForm : Form
         if (box.Text.Length == 0)
         {
             string title;
-            if (!titles.TryGetValue(currentMenu, out title)) title = "Omarchy";
+            if (!titles.TryGetValue(currentMenu, out title)) title = "System Menu";
             TextRenderer.DrawText(g, title + "...", box.Font, new Point(box.Left - 2, box.Top), muted, TextFormatFlags.NoPrefix);
         }
 
@@ -14525,9 +14483,29 @@ Set-ItemProperty $sys -Name ConsentPromptBehaviorAdmin -Value 5 -Type DWord -Err
 Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 1 -Type DWord -ErrorAction SilentlyContinue
 $later = Get-Content "$S\later.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
 if (-not $later) { Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue; Stop-Transcript | Out-Null; exit }
-Start-Sleep -Seconds 5      # let the desktop finish starting first
-# Optional legacy Windows features moved out of specialize.ps1 so boot stays blazing fast
+Start-Sleep -Seconds 3      # let the desktop settle first
+# Provisioned Store bloat + optional legacy Windows features removed asynchronously in background
 Start-Job -ScriptBlock {
+    $bloat = @(
+        'Clipchamp.Clipchamp', 'Microsoft.549981C3F5F10', 'Microsoft.BingNews', 'Microsoft.BingSearch',
+        'Microsoft.BingWeather', 'Microsoft.Copilot', 'Microsoft.Edge.GameAssist', 'Microsoft.GamingApp',
+        'Microsoft.GetHelp', 'Microsoft.Getstarted', 'Microsoft.MicrosoftOfficeHub',
+        'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.MicrosoftStickyNotes',
+        'Microsoft.OutlookForWindows', 'Microsoft.People', 'Microsoft.PowerAutomateDesktop',
+        'Microsoft.Todos', 'Microsoft.Windows.DevHome', 'Microsoft.WindowsAlarms', 'Microsoft.WindowsCamera',
+        'microsoft.windowscommunicationsapps', 'Microsoft.WindowsFeedbackHub', 'Microsoft.WindowsMaps',
+        'Microsoft.WindowsSoundRecorder', 'Microsoft.YourPhone', 'Microsoft.ZuneMusic', 'Microsoft.ZuneVideo',
+        'MicrosoftCorporationII.MicrosoftFamily', 'MicrosoftCorporationII.QuickAssist', 'MicrosoftTeams',
+        'MSTeams', 'MicrosoftWindows.CrossDevice', 'Microsoft.MicrosoftJournal', 'Microsoft.StartExperiencesApp'
+    )
+    try {
+        $prov = Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue
+        foreach ($b in $bloat) {
+            $prov | Where-Object DisplayName -eq $b | ForEach-Object {
+                Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -AllUsers -ErrorAction SilentlyContinue | Out-Null
+            }
+        }
+    } catch { }
     foreach ($cap in @('Browser.InternetExplorer~~~~0.0.11.0', 'MathRecognizer~~~~0.0.1.0', 'App.StepsRecorder~~~~0.0.1.0')) {
         Remove-WindowsCapability -Online -Name $cap -ErrorAction SilentlyContinue | Out-Null
     }

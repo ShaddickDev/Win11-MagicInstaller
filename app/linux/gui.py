@@ -1612,7 +1612,7 @@ class Win(Gtk.ApplicationWindow):
         names = {k: n for k, n, _ in w11c.EXTRAS}
         extras = ", ".join(names[x] for x in p.get("extras") or [] if x in names)
         bar_titles = {k: t for k, t, _ in w11c.BAR_LAYOUTS}
-        bar_cur = p.get("barLayout") or "islands-top"
+        bar_cur = p.get("barLayout") or "native-top"
         desk_bits = [bar_titles.get(bar_cur, bar_cur)]
         if p.get("signalRgbSync"):
             desk_bits.append("SignalRGB sync")
@@ -1723,7 +1723,7 @@ class Win(Gtk.ApplicationWindow):
 
     def bar_dropdown(self, p):
         keys = [k for k, _, _ in w11c.BAR_LAYOUTS]
-        cur = p.get("barLayout") or "islands-top"
+        cur = p.get("barLayout") or "native-top"
         idx = keys.index(cur) if cur in keys else 0
         items = [(f"{title}  —  {desc}", f"{k} {title} {desc}") for k, title, desc in w11c.BAR_LAYOUTS]
         return self.dropdown(items, idx), keys

@@ -18,55 +18,9 @@ function Set-Reg {
 # and Windows starts it on boot: WPBT). Off, so it never pops up; setup installs the useful parts itself.
 Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'DisableWpbtExecution' 1
 
-# ---------------------------------------------------------------------------
-# 1. Remove preinstalled Store apps (provisioned packages) so no user gets them
-# ---------------------------------------------------------------------------
-$removeApps = @(
-    'Clipchamp.Clipchamp'
-    'Microsoft.549981C3F5F10'            # Cortana
-    'Microsoft.BingNews'
-    'Microsoft.BingSearch'
-    'Microsoft.BingWeather'
-    'Microsoft.Copilot'
-    'Microsoft.Edge.GameAssist'
-    'Microsoft.GamingApp'                # Xbox app (Game Bar is kept)
-    'Microsoft.GetHelp'
-    'Microsoft.Getstarted'
-    'Microsoft.MicrosoftOfficeHub'
-    'Microsoft.MicrosoftSolitaireCollection'
-    'Microsoft.MicrosoftStickyNotes'
-    'Microsoft.OutlookForWindows'
-    'Microsoft.People'
-    'Microsoft.PowerAutomateDesktop'
-    'Microsoft.Todos'
-    'Microsoft.Windows.DevHome'
-    'Microsoft.WindowsAlarms'
-    'Microsoft.WindowsCamera'
-    'microsoft.windowscommunicationsapps'
-    'Microsoft.WindowsFeedbackHub'
-    'Microsoft.WindowsMaps'
-    'Microsoft.WindowsSoundRecorder'
-    'Microsoft.YourPhone'
-    'Microsoft.ZuneMusic'
-    'Microsoft.ZuneVideo'
-    'MicrosoftCorporationII.MicrosoftFamily'
-    'MicrosoftCorporationII.QuickAssist'
-    'MicrosoftTeams'
-    'MSTeams'
-    'MicrosoftWindows.CrossDevice'
-    'Microsoft.MicrosoftJournal'
-    'Microsoft.StartExperiencesApp'
-)
-$provisioned = Get-AppxProvisionedPackage -Online
-foreach ($app in $removeApps) {
-    $provisioned | Where-Object DisplayName -eq $app | ForEach-Object {
-        Write-Output "Removing provisioned app $($_.DisplayName)"
-        Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -AllUsers -ErrorAction SilentlyContinue | Out-Null
-    }
-}
-
-# Optional Windows capabilities (IE/MathRecognizer/StepsRecorder) & Recall removal are handled
-# silently in Finish-Later.ps1 so the specialize boot screen stays under 30 seconds.
+# Provisioned Store bloat, optional Windows capabilities (IE/MathRecognizer/StepsRecorder),
+# and Recall are removed asynchronously in Finish-Later.ps1 so the specialize pass completes in ~10s
+# while DisableWindowsConsumerFeatures + empty Start pins keep the desktop clean from frame 1.
 
 # ---------------------------------------------------------------------------
 # 2. No first-logon animation ("Hi", "We're getting things ready")
