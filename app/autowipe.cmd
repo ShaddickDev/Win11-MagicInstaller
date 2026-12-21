@@ -172,6 +172,9 @@ echo Wiping disk %TARGET%, Pro index %IDX%, letters %SL% %WL% >> "%LOG%"
 set "FAILSTEP=STEP 1 (diskpart)"
 >>"%ST%" echo STEP 1
 
+rem Disable TRIM/Deallocate inside WinPE during formatting: prevents "Incorrect function." at 0% on NVMe SSDs (24H2/26100 bug)
+fsutil behavior set DisableDeleteNotify 1 >> "%LOG%" 2>&1
+
 rem Phase 1A: clear readonly/offline and clean disk (with settle + retry for fast NVMe / VDS locks)
 (
 echo select disk %TARGET%
@@ -192,18 +195,16 @@ for %%T in (1 2 3) do if not defined CL_OK (
 if not defined CL_OK goto fail
 ping -n 3 127.0.0.1 >nul
 
-rem Phase 1B: GPT + 512 MB EFI (required for 4Kn/4096-byte sector NVMe drives where 260 MB fails FAT32 format!) + MSR + Windows NTFS
+rem Phase 1B: create GPT partitions & assign drive letters FIRST (512 MB EFI for 512e + 4Kn NVMe compatibility)
 (
 echo select disk %TARGET%
 echo online disk noerr
 echo attributes disk clear readonly noerr
 echo convert gpt noerr
 echo create partition efi size=512
-echo format quick fs=fat32 label="System"
 echo assign letter=%SL%
 echo create partition msr size=16
 echo create partition primary
-echo format quick fs=ntfs label="Windows"
 echo assign letter=%WL%
 echo rescan
 )> X:\aw-part.txt
@@ -218,10 +219,48 @@ for %%T in (1 2) do if not defined PT_OK (
     )
 )
 if not defined PT_OK goto fail
-rem Wait up to 6s for WinPE to expose newly assigned %WL%:\ and %SL%:\ volumes
+ping -n 3 127.0.0.1 >nul
+
+rem Phase 1C: format EFI (%SL%:) with NVMe-safe fallbacks (handles controllers that reject TRIM / quick format with "Incorrect function")
+set "FAILSTEP=STEP 1 (format EFI %SL%:)"
+set "EFI_OK="
+echo --- formatting EFI %SL%: --- >> "%LOG%"
+format %SL%: /FS:FAT32 /Q /V:System /Y >> "%LOG%" 2>&1 && set "EFI_OK=1"
+if not defined EFI_OK (
+    echo   quick FAT32 failed, trying non-quick FAT32 on 512 MB EFI... >> "%LOG%"
+    format %SL%: /FS:FAT32 /V:System /Y >> "%LOG%" 2>&1 && set "EFI_OK=1"
+)
+if not defined EFI_OK (
+    echo   standard FAT32 failed, trying 4K cluster FAT32... >> "%LOG%"
+    format %SL%: /FS:FAT32 /A:4096 /V:System /Y >> "%LOG%" 2>&1 && set "EFI_OK=1"
+)
+if not defined EFI_OK (
+    echo   format.com failed, trying diskpart format quick override... >> "%LOG%"
+    (echo select volume %SL%& echo format quick fs=fat32 label="System" override)> X:\aw-fefi.txt
+    diskpart /s X:\aw-fefi.txt >> "%LOG%" 2>&1 && set "EFI_OK=1"
+)
+if not defined EFI_OK goto fail
+
+rem Phase 1D: format Windows NTFS (%WL%:) with NVMe-safe fallbacks
+set "FAILSTEP=STEP 1 (format Windows %WL%:)"
+set "WIN_OK="
+echo --- formatting Windows %WL%: --- >> "%LOG%"
+format %WL%: /FS:NTFS /Q /V:Windows /Y >> "%LOG%" 2>&1 && set "WIN_OK=1"
+if not defined WIN_OK (
+    echo   quick NTFS failed, trying 4K cluster NTFS... >> "%LOG%"
+    format %WL%: /FS:NTFS /Q /A:4096 /V:Windows /Y >> "%LOG%" 2>&1 && set "WIN_OK=1"
+)
+if not defined WIN_OK (
+    echo   format.com failed, trying diskpart format quick ntfs override... >> "%LOG%"
+    (echo select volume %WL%& echo format quick fs=ntfs label="Windows" override)> X:\aw-fwin.txt
+    diskpart /s X:\aw-fwin.txt >> "%LOG%" 2>&1 && set "WIN_OK=1"
+)
+if not defined WIN_OK goto fail
+
+rem Wait up to 6s for WinPE to expose newly formatted %WL%:\ and %SL%:\ volumes
 for %%W in (1 2 3) do if not exist %WL%:\ ping -n 2 127.0.0.1 >nul
 if not exist %WL%:\ (
-    echo   %WL%:\ not visible after partition, retrying assign... >> "%LOG%"
+    echo   %WL%:\ not visible after format, retrying assign... >> "%LOG%"
     (echo select disk %TARGET%& echo select partition 3& echo assign letter=%WL%& echo select partition 1& echo assign letter=%SL%)> X:\aw-assign.txt
     diskpart /s X:\aw-assign.txt >> "%LOG%" 2>&1
     ping -n 3 127.0.0.1 >nul

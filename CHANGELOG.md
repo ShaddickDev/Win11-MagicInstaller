@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.3 — Fix NVMe `Incorrect function.` Format Error & `MODE=AUTO_NVME` Batch CRLF
+
+- **Fixed `Incorrect function.` at 0% during WinPE EFI formatting on NVMe SSDs (`app/autowipe.cmd`):**
+  - Disables WinPE TRIM/Deallocate (`fsutil behavior set DisableDeleteNotify 1`) before formatting so NVMe controllers that reject 24H2 WinPE DSM TRIM ioctls (e.g. Digiera/Maxio/Phison) never abort at 0%.
+  - Creates GPT partitions (512 MB EFI + 16 MB MSR + primary) and assigns drive letters first, then formats EFI and Windows NTFS via `format.com` with 4-tier fallbacks (quick → non-quick non-TRIM 512 MB FAT32 → 4K cluster → `diskpart override`).
+- **Fixed `MODE=AUTO_NVME` silently skipping `:auto_check_disk`:** converted `app/autowipe.cmd` to proper Windows `CRLF` (`\r\n`) line endings and added `.gitattributes` (`*.cmd text eol=crlf`) so `cmd.exe` `call :label` never breaks on Unix `LF`.
+
 ## 2.9.2 — Fix WinPE STEP 1 (`diskpart`) Failure on 4Kn NVMe & Fast Drives
 
 - **Hardened `app/autowipe.cmd` Step 1 (`diskpart`):**
