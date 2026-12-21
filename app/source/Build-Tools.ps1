@@ -9,6 +9,7 @@
 #   Bar.cs           -> Win11 Magic Install Bar.exe           (the native multi-edge status bar)
 #   QuickSettings.cs -> Win11 Magic Install QuickSettings.exe (the integrated Wi-Fi/BT/Notifications Control Center)
 #   Shell.cs         -> Win11 Magic Install Shell.exe         (lean custom desktop shell replacing explorer.exe)
+#   AppStore.cs      -> Win11 Magic Install Apps.exe          (winstall-style bulk winget app store)
 # Rebuilds only when the source is newer than the program. Safe to run any number of times.
 $ErrorActionPreference = 'Continue'
 $S = 'C:\Windows\Setup\Scripts'
@@ -24,7 +25,8 @@ $targets = @(
     @{ Src = 'Keybinds.cs';      Out = 'Win11 Magic Install Keybinds.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Bar.cs';           Out = 'Win11 Magic Install Bar.exe';           Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'QuickSettings.cs'; Out = 'Win11 Magic Install QuickSettings.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
-    @{ Src = 'Shell.cs';         Out = 'Win11 Magic Install Shell.exe';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
+    @{ Src = 'Shell.cs';         Out = 'Win11 Magic Install Shell.exe';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+    @{ Src = 'AppStore.cs';      Out = 'Win11 Magic Install Apps.exe';          Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
 )
 $jobs = @()
 foreach ($t in $targets) {

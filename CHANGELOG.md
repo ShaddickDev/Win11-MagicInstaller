@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.7.0 — Winstall-Style Bulk Winget App Store (Linux + Windows)
+
+- **Shared curated catalog (`app/source/winstall-catalog.json`):** 76 verified `winget` apps across 7 categories (`Gaming`, `Browsers`, `Comms & Media`, `Dev Tools`, `Utilities`, `Creative & Docs`, `Security & VPN`) plus 4 1-click preset packs (`Gamer Pack`, `Developer Pack`, `Creator Pack`, `Clean Essentials`).
+- **Winstall-style bulk picker in the Linux USB Builder & Onboarding (`app/linux/gui.py`):** 2-column visual card grid with click-to-toggle selection, category pills, 1-click packs, live search across 8,000+ winget packages, winstall.app JSON import/export, and generated `winget install` batch script modal with copy-to-clipboard.
+- **Native Windows desktop App Store (`app/source/AppStore.cs` → `Win11 Magic Install Apps.exe`):** Strictly C# 5, live desktop theme sync, custom double-buffered 0-HWND card grid (~6 MB RAM, zero GDI/HWND leaks), 1-click packs, live `winget search`, winstall.app JSON import/export, script copy, and background silent batch installer with automatic MSI-busy retry — accessible from `Super+Alt+Space → Install → App Store` and `Super+Space → App Store`.
+
 ## 2.6.0 — Statically-Linked Rust CLI Backend (`win11-magic-cli`)
 
 - **Replaced all 3 critical Python backend scripts (`build.py`, `w11c.py`, `fetch-drivers.py`) with a single statically-linked Rust ELF binary (`rust/win11-magic-cli` → `app/linux/win11-magic-cli`):**

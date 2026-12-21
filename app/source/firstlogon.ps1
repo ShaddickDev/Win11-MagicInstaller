@@ -1112,6 +1112,10 @@ if (Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe') {
     $omLnk = $wsh.CreateShortcut((Join-Path $programs 'System menu.lnk'))
     $omLnk.TargetPath = 'C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe'; $omLnk.Arguments = ''; $omLnk.WindowStyle = 1; $omLnk.Save()
 }
+if (Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install Apps.exe') {
+    $appLnk = $wsh.CreateShortcut((Join-Path $programs 'App Store.lnk'))
+    $appLnk.TargetPath = 'C:\Windows\Setup\Scripts\Win11 Magic Install Apps.exe'; $appLnk.Arguments = ''; $appLnk.WindowStyle = 1; $appLnk.Description = 'Winstall-style bulk winget app installer'; $appLnk.Save()
+}
 New-Link (Join-Path $programs 'Fix displays.lnk') 'C:\Windows\Setup\Scripts\Set-Displays.ps1'
 # The Win11 Magic Install app itself (setup status, run setup again, themes, performance, displays, updates...)
 $l = $wsh.CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Win11 Magic Install.lnk'))

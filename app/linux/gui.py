@@ -115,6 +115,25 @@ switch { background: #4c566a; }
 .choice radio, .choice check { background: #4c566a; border: none; }
 .choice radio:checked, .choice check:checked { background: #88c0d0; color: #2e3440; }
 switch:checked { background: #88c0d0; }
+.pill { background: #3b4252; color: #d8dee9; border: 1px solid #434c5e; border-radius: 16px; padding: 4px 12px; font-size: 9.5pt; min-height: 26px; box-shadow: none; }
+.pill:hover { background: #434c5e; color: #eceff4; }
+.pill-on { background: #88c0d0; color: #2e3440; border: 1px solid #88c0d0; font-weight: 800; }
+.pill-on:hover { background: #8fbcbb; color: #2e3440; }
+.preset { background: #353c4a; color: #eceff4; border: 1px solid #4c566a; border-radius: 8px; padding: 5px 11px; font-size: 9pt; font-weight: 700; min-height: 28px; box-shadow: none; }
+.preset:hover { background: #434c5e; border-color: #88c0d0; }
+.preset-on { background: #34433d; color: #a3be8c; border: 1px solid #a3be8c; }
+.preset-on:hover { background: #3c4f47; }
+.wcard { background: #3b4252; border: 1px solid #434c5e; border-radius: 10px; padding: 10px 12px; box-shadow: none; }
+.wcard:hover { background: #434c5e; border-color: #5e81ac; }
+.wcard-on { background: #323d4c; border: 2px solid #88c0d0; padding: 9px 11px; }
+.wcard-on:hover { background: #3a4759; border-color: #8fbcbb; }
+.wcard-name { color: #eceff4; font-weight: 800; font-size: 10.5pt; }
+.wcard-desc { color: #d8dee9; font-size: 9pt; }
+.wcard-id { color: #81a1c1; font-family: monospace; font-size: 8.5pt; }
+.wcard-cat { background: #2e3440; color: #88c0d0; border-radius: 5px; padding: 1px 6px; font-size: 8pt; font-weight: 700; }
+.wcard-check { background: #88c0d0; color: #2e3440; border-radius: 9px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }
+.cart-bar { background: #353c4a; border: 1px solid #4c566a; border-radius: 10px; padding: 10px 14px; }
+.codebox { background: #242933; color: #eceff4; font-family: monospace; font-size: 9.5pt; padding: 10px; border-radius: 8px; }
 """
 
 
@@ -345,6 +364,70 @@ def save_winget_ids(ids, names):
             "# Lines starting with # are ignored. The Your apps page in the app keeps this up to date."]
     body = [i + (f"    # {names[i]}" if names.get(i) else "") for i in ids]
     open(WINGET_TXT, "w", encoding="utf-8").write("\n".join(head + body) + "\n")
+
+
+WINSTALL_CATALOG = os.path.join(APPDIR, "source", "winstall-catalog.json")
+_WINSTALL_CACHE = None
+
+
+def load_winstall_catalog():
+    global _WINSTALL_CACHE
+    if _WINSTALL_CACHE is not None:
+        return _WINSTALL_CACHE
+    try:
+        with open(WINSTALL_CATALOG, encoding="utf-8-sig") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("apps"), list):
+            _WINSTALL_CACHE = data
+            return data
+    except (OSError, ValueError):
+        pass
+    _WINSTALL_CACHE = {"categories": [], "presets": [], "apps": []}
+    return _WINSTALL_CACHE
+
+
+def parse_winstall_json(text):
+    """Parse winstall.app exported JSON ({"apps":[{"_id":"..."}]} or string/object lists)."""
+    data = json.loads(text)
+    raw = data.get("apps") or data.get("packages") or [] if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    found, seen = [], set()
+    for item in raw:
+        if isinstance(item, str):
+            pid, name = item.strip(), ""
+        elif isinstance(item, dict):
+            pid = str(item.get("_id") or item.get("id") or item.get("PackageIdentifier") or "").strip()
+            name = str(item.get("name") or item.get("Name") or "").strip()
+        else:
+            continue
+        if pid and re.fullmatch(r"[A-Za-z0-9][\w.+-]*\.[\w.+-]+", pid) and pid.lower() not in seen:
+            seen.add(pid.lower())
+            found.append((pid, name))
+    return found
+
+
+def export_winstall_json(ids, names):
+    """Export queued apps in winstall.app-compatible JSON pack format."""
+    pack = {
+        "name": "Win11 Magic Install Pack",
+        "apps": [{"_id": pid, "name": names.get(pid, pid)} for pid in ids],
+    }
+    return json.dumps(pack, indent=2) + "\n"
+
+
+def build_winget_script(ids):
+    """Generate a winstall.app-style winget bulk install command."""
+    if not ids:
+        return "# Select apps first to generate a winget bulk install command."
+    flags = "--exact --silent --accept-package-agreements --accept-source-agreements"
+    one_liner = " && ".join(f'winget install --id "{pid}" {flags}' for pid in ids)
+    lines = [
+        "# PowerShell / CMD bulk install (winstall style):",
+        "",
+        one_liner,
+        "",
+        "# Or line-by-line PowerShell script:",
+    ] + [f'winget install --id "{pid}" {flags}' for pid in ids]
+    return "\n".join(lines) + "\n"
 
 
 def last_build():
@@ -1693,7 +1776,7 @@ class Win(Gtk.ApplicationWindow):
             self.a_on_change = draw_recs
             b.append(pbox)
 
-        s = lbl("Search for more", "section")
+        s = lbl("Winstall App Store (bulk winget picker)", "section")
         s.set_margin_top(8)
         b.append(s)
         self.open_apps(box=b, wizard=True)
@@ -2186,43 +2269,19 @@ class Win(Gtk.ApplicationWindow):
         c._check = c
         return c
 
-    # ------------------------------------------------ Your apps
+    # ------------------------------------------------ Your apps (winstall.app-style bulk winget picker)
     def open_apps(self, box=None, wizard=False):
         b = box or self.apps_box
         if not wizard:
             self.a_on_change = None
             clear(b)
-            b.append(lbl("Your apps", "sheet-title"))
-            b.append(lbl("These install by themselves at first sign-in, on top of the apps the kit already has. Changes are saved straight away.",
+            b.append(lbl("Winstall App Store", "sheet-title"))
+            b.append(lbl("Pick apps visually or apply a 1-click pack — everything installs silently via winget at first sign-in. Supports winstall.app JSON packs and full live winget search.",
                          "sheet-sub", wrap=True))
-        q = Gtk.Entry(placeholder_text="Search for an app, like firefox or obs")
-        q.set_hexpand(True)
-        sb = btn("Search", "btn-acc", lambda: None)
-        b.append(hbox(12, q, sb))
-        self.a_hint = lbl("Results show here. Apps come from winget, the same place Windows gets them.", "dim", wrap=True)
-        b.append(self.a_hint)
-        self.a_results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.a_results.add_css_class("listbox")
-        rs = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=200, max_content_height=200)
-        rs.set_child(self.a_results)
-        b.append(rs)
-        self.a_added_t = lbl("", "section")
-        b.append(self.a_added_t)
-        self.a_added = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.a_added.add_css_class("listbox")
-        b.append(self.a_added)
-        self.a_inst_t = lbl("", "section")
-        self.a_inst_t.set_hexpand(True)
-        b.append(hbox(10, self.a_inst_t, btn("Add installer file", "small", self.add_installer)))
-        self.a_inst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        self.a_inst.add_css_class("listbox")
-        b.append(self.a_inst)
-        if not wizard:
-            row = hbox(12, spacer(), btn("Open Apps folder", "btn-plain", lambda: (os.makedirs(APPS, exist_ok=True), open_path(APPS))),
-                       btn("Done", "btn-acc", lambda: self.go("home")))
-            row.set_margin_top(10)
-            b.append(row)
-        self.a_names = {}
+
+        self.a_catalog = load_winstall_catalog()
+        self.a_cat_by_id = {a["id"]: a for a in self.a_catalog.get("apps", [])}
+        self.a_names = {a["id"]: a["name"] for a in self.a_catalog.get("apps", [])}
         try:
             for line in open(WINGET_TXT, encoding="utf-8-sig"):
                 m = re.match(r"\s*([^#\s]+)\s*#\s*(.+)", line)
@@ -2230,9 +2289,88 @@ class Win(Gtk.ApplicationWindow):
                     self.a_names[m.group(1)] = m.group(2).strip()
         except OSError:
             pass
+        self.a_cat = "All"
+        self.a_query = ""
         self.a_last = []
         self.a_seq = getattr(self, "a_seq", 0)
-        go = lambda *_: self.search_apps(q.get_text().strip())
+
+        # Winstall cart / batch action bar
+        self.a_cart_lbl = lbl("", "section")
+        self.a_cart_lbl.set_hexpand(True)
+        self.a_cart_lbl.set_valign(Gtk.Align.CENTER)
+        self.a_btn_script = btn("View script", "small", self.show_winget_script)
+        self.a_btn_import = btn("Import JSON", "small", self.import_winstall_pack)
+        self.a_btn_export = btn("Export JSON", "small", self.export_winstall_pack)
+        self.a_btn_clear = btn("Clear", "btn-remove", self.clear_all_winget)
+        cart = hbox(8, self.a_cart_lbl, self.a_btn_script, self.a_btn_import, self.a_btn_export, self.a_btn_clear, cls="cart-bar")
+        b.append(cart)
+
+        # 1-click preset packs row
+        if self.a_catalog.get("presets"):
+            self.a_presets_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False,
+                                             column_spacing=8, row_spacing=6, max_children_per_line=4)
+            b.append(vbox(4, lbl("1-click packs", "panel-title"), self.a_presets_box))
+        else:
+            self.a_presets_box = None
+
+        # Search bar + direct winget ID button
+        q = Gtk.Entry(placeholder_text="Filter curated apps or search 8,000+ winget packages (e.g. firefox, obs, Valve.Steam)")
+        q.set_hexpand(True)
+        self.a_entry = q
+        sb = btn("Search", "btn-acc", lambda: None)
+        b.append(hbox(10, q, sb))
+
+        # Category filter pills
+        self.a_pills_box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False,
+                                       column_spacing=6, row_spacing=6, max_children_per_line=10)
+        b.append(self.a_pills_box)
+
+        # 2-column visual app card grid
+        self.a_grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                                  min_children_per_line=1, max_children_per_line=2,
+                                  column_spacing=8, row_spacing=8)
+        self.a_grid.set_valign(Gtk.Align.START)
+        grid_h = 250 if wizard else 310
+        gs = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=grid_h, max_content_height=grid_h)
+        gs.set_child(self.a_grid)
+        b.append(gs)
+
+        # Live full-catalog winget search results (visible when searching >= 2 chars)
+        self.a_hint = lbl("Type to search the full Microsoft winget repository (8,000+ apps).", "dim", wrap=True)
+        self.a_results = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.a_results.add_css_class("listbox")
+        rs = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, min_content_height=150, max_content_height=170)
+        rs.set_child(self.a_results)
+        self.a_live_box = vbox(6, lbl("Full winget repository results", "panel-title"), self.a_hint, rs)
+        self.a_live_box.set_visible(False)
+        b.append(self.a_live_box)
+
+        # Selected apps list (quick remove) + custom installer files
+        self.a_added_t = lbl("", "section")
+        b.append(self.a_added_t)
+        self.a_added = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.a_added.add_css_class("listbox")
+        b.append(self.a_added)
+
+        self.a_inst_t = lbl("", "section")
+        self.a_inst_t.set_hexpand(True)
+        b.append(hbox(10, self.a_inst_t, btn("Add installer file", "small", self.add_installer)))
+        self.a_inst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.a_inst.add_css_class("listbox")
+        b.append(self.a_inst)
+
+        if not wizard:
+            row = hbox(12, spacer(), btn("Open Apps folder", "btn-plain", lambda: (os.makedirs(APPS, exist_ok=True), open_path(APPS))),
+                       btn("Done", "btn-acc", lambda: self.go("home")))
+            row.set_margin_top(10)
+            b.append(row)
+
+        def go(*_):
+            txt = q.get_text().strip()
+            self.a_query = txt
+            self.draw_winstall_grid()
+            self.search_apps(txt)
+
         q.connect("activate", go)
         sb.connect("clicked", go)
         if getattr(self, "a_timer", None):
@@ -2240,15 +2378,224 @@ class Win(Gtk.ApplicationWindow):
         self.a_timer = None
 
         def typed(*_):
+            self.a_query = q.get_text().strip()
+            self.draw_winstall_grid()
             if self.a_timer:
                 GLib.source_remove(self.a_timer)
-            self.a_timer = GLib.timeout_add(350, lambda: (setattr(self, "a_timer", None), go(), False)[-1])
+            self.a_timer = GLib.timeout_add(300, lambda: (setattr(self, "a_timer", None), self.search_apps(self.a_query), False)[-1])
+
         q.connect("changed", typed)
-        self.draw_added()
+        self.refresh_winstall_ui()
         if not wizard:
             self.go("apps")
         q.grab_focus()
         threading.Thread(target=self.winget.fetch, daemon=True).start()   # warm the index while you type
+
+    def refresh_winstall_ui(self):
+        self.draw_winstall_presets()
+        self.draw_winstall_pills()
+        self.draw_winstall_grid()
+        self.draw_added()
+
+    def draw_winstall_presets(self):
+        if not getattr(self, "a_presets_box", None):
+            return
+        clear(self.a_presets_box)
+        ids = set(winget_ids())
+        for pr in self.a_catalog.get("presets", []):
+            papps = pr.get("apps", [])
+            all_on = bool(papps) and all(pid in ids for pid in papps)
+            prefix = "✓ " if all_on else "+ "
+            pb = btn(f"{prefix}{pr['name']} ({len(papps)})", "preset preset-on" if all_on else "preset",
+                     lambda papps=papps: self.toggle_preset(papps))
+            pb.set_tooltip_text(pr.get("desc", ""))
+            self.a_presets_box.append(pb)
+
+    def draw_winstall_pills(self):
+        if not getattr(self, "a_pills_box", None):
+            return
+        clear(self.a_pills_box)
+        ids = winget_ids()
+        cats = ["All", f"Selected ({len(ids)})"] + list(self.a_catalog.get("categories", []))
+        for c in cats:
+            key = "Selected" if c.startswith("Selected (") else c
+            on = (self.a_cat == key)
+            pb = btn(c, "pill pill-on" if on else "pill", lambda key=key: self.set_winstall_cat(key))
+            self.a_pills_box.append(pb)
+
+    def set_winstall_cat(self, cat):
+        self.a_cat = cat
+        self.draw_winstall_pills()
+        self.draw_winstall_grid()
+
+    def draw_winstall_grid(self):
+        if not getattr(self, "a_grid", None):
+            return
+        clear(self.a_grid)
+        ids = winget_ids()
+        id_set = set(ids)
+        q = (getattr(self, "a_query", "") or "").lower()
+        apps = list(self.a_catalog.get("apps", []))
+        if self.a_cat == "Selected":
+            # Include both curated and custom selected apps
+            items = []
+            for pid in ids:
+                if pid in self.a_cat_by_id:
+                    items.append(self.a_cat_by_id[pid])
+                else:
+                    items.append({"id": pid, "name": self.a_names.get(pid, pid), "cat": "Custom", "desc": "Queued via winget"})
+        else:
+            items = [a for a in apps if self.a_cat == "All" or a.get("cat") == self.a_cat]
+
+        if q:
+            items = [a for a in items if q in a["name"].lower() or q in a["id"].lower()
+                     or q in a.get("desc", "").lower() or q in a.get("cat", "").lower()]
+
+        for a in items:
+            pid, name = a["id"], a["name"]
+            on = pid in id_set
+            head = hbox(6, lbl(name, "wcard-name", ellipsize=True))
+            head.get_first_child().set_hexpand(True)
+            head.append(lbl(a.get("cat", ""), "wcard-cat"))
+            if on:
+                head.append(lbl("✓ Added", "wcard-check"))
+            card_body = vbox(3, head, lbl(a.get("desc", ""), "wcard-desc", ellipsize=True), lbl(pid, "wcard-id", ellipsize=True))
+            card = Gtk.Button()
+            card.set_child(card_body)
+            card.add_css_class("wcard")
+            if on:
+                card.add_css_class("wcard-on")
+            card.set_tooltip_text(f"{name} ({pid})\n{a.get('desc', '')}\nClick to {'remove' if on else 'select'}")
+            card.connect("clicked", lambda *_, pid=pid, name=name: self.toggle_winget(pid, name))
+            self.a_grid.append(card)
+
+        if not items:
+            msg = "No selected apps yet — click any card or 1-click pack." if self.a_cat == "Selected" else \
+                  f"No curated apps match '{self.a_query}'. Check the full winget results below."
+            self.a_grid.append(lbl(msg, "dim", wrap=True))
+
+    def toggle_winget(self, pid, name):
+        if pid in winget_ids():
+            self.remove_winget(pid)
+        else:
+            self.add_winget(pid, name)
+
+    def toggle_preset(self, papps):
+        ids = winget_ids()
+        all_on = bool(papps) and all(pid in ids for pid in papps)
+        if all_on:
+            rem = set(papps)
+            ids = [i for i in ids if i not in rem]
+        else:
+            for pid in papps:
+                if pid not in ids:
+                    ids.append(pid)
+                    if pid in self.a_cat_by_id:
+                        self.a_names[pid] = self.a_cat_by_id[pid]["name"]
+        save_winget_ids(ids, self.a_names)
+        self.refresh_winstall_ui()
+        if self.a_last:
+            self.show_results(self.a_seq, self.a_query, self.a_last, None, redraw=True)
+        if getattr(self, "a_on_change", None):
+            self.a_on_change()
+
+    def clear_all_winget(self):
+        if not winget_ids():
+            return
+        save_winget_ids([], self.a_names)
+        self.refresh_winstall_ui()
+        if self.a_last:
+            self.show_results(self.a_seq, self.a_query, self.a_last, None, redraw=True)
+        if getattr(self, "a_on_change", None):
+            self.a_on_change()
+
+    def show_winget_script(self):
+        ids = winget_ids()
+        script = build_winget_script(ids)
+        win = Gtk.Window(transient_for=self, modal=True, title=f"Winget Bulk Install Script ({len(ids)} apps)",
+                         default_width=680, default_height=420)
+        tv = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        tv.add_css_class("codebox")
+        tv.get_buffer().set_text(script)
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        sc.set_child(tv)
+        status = lbl(f"{len(ids)} winget package{'s' if len(ids) != 1 else ''} ready — auto-installed at first sign-in or copy to run on any Windows PC.", "dim", wrap=True)
+
+        def copy_cmd():
+            cb = Gdk.Display.get_default().get_clipboard()
+            cb.set(script)
+            status.set_text("Copied winget bulk script to clipboard.")
+
+        body = vbox(10, status, sc, hbox(10, spacer(), btn("Copy script", "btn-acc", copy_cmd), btn("Close", "btn-plain", win.close)))
+        body.set_margin_top(16); body.set_margin_bottom(16); body.set_margin_start(18); body.set_margin_end(18)
+        win.set_child(body)
+        win.present()
+
+    def import_winstall_pack(self):
+        d = Gtk.FileDialog(title="Import winstall.app JSON pack")
+        f = Gtk.FileFilter()
+        f.set_name("Winstall JSON packs (*.json)")
+        f.add_suffix("json")
+        fl = Gio.ListStore.new(Gtk.FileFilter)
+        fl.append(f)
+        d.set_filters(fl)
+
+        def done(dlg, res):
+            try:
+                gfile = dlg.open_finish(res)
+            except GLib.Error:
+                return
+            path = gfile.get_path() if gfile else None
+            if not path:
+                return
+            try:
+                pairs = parse_winstall_json(open(path, encoding="utf-8-sig").read())
+            except (OSError, ValueError) as ex:
+                self.a_cart_lbl.set_text(f"Import failed: {ex}")
+                return
+            if not pairs:
+                self.a_cart_lbl.set_text("No valid winget IDs found in that JSON file.")
+                return
+            ids = winget_ids()
+            added = 0
+            for pid, name in pairs:
+                if pid not in ids:
+                    ids.append(pid)
+                    added += 1
+                if name and pid not in self.a_names:
+                    self.a_names[pid] = name
+            save_winget_ids(ids, self.a_names)
+            self.refresh_winstall_ui()
+            if getattr(self, "a_on_change", None):
+                self.a_on_change()
+            self.a_cart_lbl.set_text(f"{len(ids)} apps queued  (imported +{added} from JSON)")
+
+        d.open(self, None, done)
+
+    def export_winstall_pack(self):
+        ids = winget_ids()
+        if not ids:
+            self.a_cart_lbl.set_text("Select at least one app before exporting a pack.")
+            return
+        d = Gtk.FileDialog(title="Export winstall.app JSON pack", initial_name="winstall-pack.json")
+
+        def done(dlg, res):
+            try:
+                gfile = dlg.save_finish(res)
+            except GLib.Error:
+                return
+            path = gfile.get_path() if gfile else None
+            if not path:
+                return
+            try:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(export_winstall_json(ids, self.a_names))
+                self.a_cart_lbl.set_text(f"Exported {len(ids)} apps to {os.path.basename(path)}")
+            except OSError as ex:
+                self.a_cart_lbl.set_text(f"Export failed: {ex}")
+
+        d.save(self, None, done)
 
     def item(self, title, sub, button=None):
         r = hbox(10)
@@ -2263,9 +2610,14 @@ class Win(Gtk.ApplicationWindow):
     def search_apps(self, q):
         clear(self.a_results)
         if len(q) < 2:
-            self.a_hint.set_text("Results show here. Apps come from winget, the same place Windows gets them.")
+            self.a_last = []
+            if getattr(self, "a_live_box", None):
+                self.a_live_box.set_visible(False)
+            self.a_hint.set_text("Type to search the full Microsoft winget repository (8,000+ apps).")
             return
-        self.a_hint.set_text(f"Searching for {q}…")
+        if getattr(self, "a_live_box", None):
+            self.a_live_box.set_visible(True)
+        self.a_hint.set_text(f"Searching full winget repository for {q}…")
         self.a_seq = getattr(self, "a_seq", 0) + 1
         seq = self.a_seq
 
@@ -2284,18 +2636,19 @@ class Win(Gtk.ApplicationWindow):
         self.a_last = res
         ids = winget_ids()
         if e:
-            self.a_hint.set_text(f"Couldn't search: {e}. If you know the app's winget ID (like Mozilla.Firefox), type it and press Search to add it.")
+            self.a_hint.set_text(f"Couldn't search: {e}. If you know the exact winget ID (like Mozilla.Firefox), type it and press Enter.")
         elif redraw:
             pass
         elif not res:
-            self.a_hint.set_text(f"Nothing found for {q}.")
+            self.a_hint.set_text(f"No extra packages found for {q}.")
         else:
-            self.a_hint.set_text("Start typing a name, like  firefox  or  obs, then press Add.")
+            self.a_hint.set_text(f"Showing {len(res)} packages from the full winget catalog:")
         if not res and re.fullmatch(r"[A-Za-z0-9][\w.+-]*\.[\w.+-]+", q):
             res = [(q, "use this exact winget ID", "")]
         for pid, name, ver in res:
             have = pid in ids
-            add = btn("Added" if have else "Add", "btn-add", lambda pid=pid, name=name: self.add_winget(pid, name), sens=not have)
+            add = btn("✓ Added" if have else "+ Add", "btn-remove" if have else "btn-add",
+                      lambda pid=pid, name=name: self.toggle_winget(pid, name))
             self.a_results.append(self.item(name, f"{pid}" + (f"  ·  {ver}" if ver else ""), add))
         return False
 
@@ -2306,33 +2659,39 @@ class Win(Gtk.ApplicationWindow):
             if name and name != "use this exact winget ID":
                 self.a_names[pid] = name
             save_winget_ids(ids, self.a_names)
-        self.show_results(self.a_seq, "", self.a_last, None, redraw=True)
-        self.draw_added()
+        if self.a_last:
+            self.show_results(self.a_seq, self.a_query, self.a_last, None, redraw=True)
+        self.refresh_winstall_ui()
         if getattr(self, "a_on_change", None):
             self.a_on_change()
 
     def remove_winget(self, pid):
         save_winget_ids([i for i in winget_ids() if i != pid], self.a_names)
-        self.show_results(self.a_seq, "", self.a_last, None, redraw=True)
-        self.draw_added()
+        if self.a_last:
+            self.show_results(self.a_seq, self.a_query, self.a_last, None, redraw=True)
+        self.refresh_winstall_ui()
         if getattr(self, "a_on_change", None):
             self.a_on_change()
 
     def draw_added(self):
         inst, ids = my_apps()
-        self.a_added_t.set_text(f"Added apps  ({len(ids)})")
+        if getattr(self, "a_cart_lbl", None):
+            self.a_cart_lbl.set_text(f"{len(ids)} app{'s' if len(ids) != 1 else ''} queued for silent winget install" if ids else "Pick apps below or apply a 1-click pack")
+            self.a_btn_export.set_sensitive(bool(ids))
+            self.a_btn_clear.set_sensitive(bool(ids))
+        self.a_added_t.set_text(f"Selected winget queue  ({len(ids)})")
         clear(self.a_added)
         for i in ids:
-            self.a_added.append(self.item(self.a_names.get(i, i), f"{i}  ·  from winget", btn("Remove", "btn-remove", lambda i=i: self.remove_winget(i))))
+            self.a_added.append(self.item(self.a_names.get(i, i), f"{i}  ·  winget", btn("Remove", "btn-remove", lambda i=i: self.remove_winget(i))))
         if not ids:
-            self.a_added.append(self.item("Nothing added yet. Search above and press Add.", ""))
-        self.a_inst_t.set_text(f"Installer files  ({len(inst)})")
+            self.a_added.append(self.item("Nothing queued yet. Click any app card or 1-click pack above.", ""))
+        self.a_inst_t.set_text(f"Local installer files  ({len(inst)})")
         clear(self.a_inst)
         for f in inst:
             size = human(os.path.getsize(os.path.join(APPS, f)))
             self.a_inst.append(self.item(f, f"installer file  ·  {size}", btn("Remove", "btn-remove", lambda f=f: self.remove_installer(f))))
         if not inst:
-            self.a_inst.append(self.item("No installer files. Add .exe, .msi or .msix installers you trust.", ""))
+            self.a_inst.append(self.item("No local installer files. Add .exe, .msi or .msix installers you trust.", ""))
 
     def add_installer(self):
         d = Gtk.FileDialog(title="Add installer files")

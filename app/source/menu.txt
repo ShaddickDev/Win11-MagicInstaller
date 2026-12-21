@@ -73,7 +73,8 @@
 🛠️	WinUtil (Chris Titus Tech)	%APPDATA%\Microsoft\Windows\Start Menu\Programs\WinUtil (Chris Titus Tech).lnk	
 
 [install:Install]
-󰏖	Install package (winget search & install)	psterm:$q = Read-Host 'Search winget package'; if ($q) { winget search $q; $id = Read-Host 'Package ID to install (Enter to cancel)'; if ($id) { winget install --id $id --exact } }	
+󰀻	App Store (winstall-style winget bulk installer)	$SCRIPTS\Win11 Magic Install Apps.exe	
+󰏖	Install package (winget CLI search & install)	psterm:$q = Read-Host 'Search winget package'; if ($q) { winget search $q; $id = Read-Host 'Package ID to install (Enter to cancel)'; if ($id) { winget install --id $id --exact } }	
 󰌌	Scan desktop peripherals & install apps	psterm:& C:\Windows\Setup\Scripts\Scan-Hardware.ps1 -Interactive; Read-Host 'Press Enter to close'	
 󰀻	UniGetUI software centre	%LOCALAPPDATA%\Programs\UniGetUI\UniGetUI.exe	
 󰐱	Windhawk: clean Start menu	https://windhawk.net/mods/windows-11-start-menu-styler	

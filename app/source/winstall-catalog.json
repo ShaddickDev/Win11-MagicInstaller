@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "categories": [
+    "Gaming",
+    "Browsers",
+    "Comms & Media",
+    "Dev Tools",
+    "Utilities",
+    "Creative & Docs",
+    "Security & VPN"
+  ],
+  "presets": [
+    {
+      "id": "gamer",
+      "name": "Gamer Pack",
+      "desc": "Steam, Discord, OBS, Afterburner, VLC, 7-Zip, HWiNFO",
+      "apps": [
+        "Valve.Steam",
+        "Discord.Discord",
+        "OBSProject.OBSStudio",
+        "Guru3D.Afterburner",
+        "VideoLAN.VLC",
+        "7zip.7zip",
+        "REALiX.HWiNFO"
+      ]
+    },
+    {
+      "id": "dev",
+      "name": "Developer Pack",
+      "desc": "VS Code, Git, GitHub CLI, Node LTS, Python, Docker, Postman, PowerToys",
+      "apps": [
+        "Microsoft.VisualStudioCode",
+        "Git.Git",
+        "GitHub.cli",
+        "OpenJS.NodeJS.LTS",
+        "Python.Python.3.13",
+        "Docker.DockerDesktop",
+        "Postman.Postman",
+        "Microsoft.PowerToys"
+      ]
+    },
+    {
+      "id": "creator",
+      "name": "Creator Pack",
+      "desc": "OBS Studio, Blender, GIMP, Audacity, HandBrake, VLC, Obsidian",
+      "apps": [
+        "OBSProject.OBSStudio",
+        "BlenderFoundation.Blender",
+        "GIMP.GIMP",
+        "Audacity.Audacity",
+        "HandBrake.HandBrake",
+        "VideoLAN.VLC",
+        "Obsidian.Obsidian"
+      ]
+    },
+    {
+      "id": "essentials",
+      "name": "Clean Essentials",
+      "desc": "Brave, Bitwarden, 7-Zip, VLC, Notepad++, LocalSend, WizTree",
+      "apps": [
+        "Brave.Brave",
+        "Bitwarden.Bitwarden",
+        "7zip.7zip",
+        "VideoLAN.VLC",
+        "Notepad++.Notepad++",
+        "LocalSend.LocalSend",
+        "AntibodySoftware.WizTree"
+      ]
+    }
+  ],
+  "apps": [
+    { "id": "Valve.Steam", "name": "Steam", "cat": "Gaming", "desc": "Valve PC gaming store and launcher" },
+    { "id": "EpicGames.EpicGamesLauncher", "name": "Epic Games Launcher", "cat": "Gaming", "desc": "Epic Games store & Unreal Engine" },
+    { "id": "Blizzard.BattleNet", "name": "Battle.net", "cat": "Gaming", "desc": "Blizzard & Activision game launcher" },
+    { "id": "ElectronicArts.EADesktop", "name": "EA App", "cat": "Gaming", "desc": "Electronic Arts PC games launcher" },
+    { "id": "Ubisoft.Connect", "name": "Ubisoft Connect", "cat": "Gaming", "desc": "Ubisoft PC game launcher" },
+    { "id": "GOG.Galaxy", "name": "GOG Galaxy", "cat": "Gaming", "desc": "DRM-free games & unified library" },
+    { "id": "Playnite.Playnite", "name": "Playnite", "cat": "Gaming", "desc": "Open-source unified game library" },
+    { "id": "HeroicGamesLauncher.HeroicGamesLauncher", "name": "Heroic Games", "cat": "Gaming", "desc": "Fast open-source Epic/GOG/Amazon launcher" },
+    { "id": "PrismLauncher.PrismLauncher", "name": "Prism Launcher", "cat": "Gaming", "desc": "Fast open-source Minecraft launcher" },
+    { "id": "OBSProject.OBSStudio", "name": "OBS Studio", "cat": "Gaming", "desc": "Recording & streaming with NVENC/AV1" },
+    { "id": "Guru3D.Afterburner", "name": "MSI Afterburner", "cat": "Gaming", "desc": "GPU overclocking, fan curves & OSD" },
+    { "id": "MoonlightGameStreamingProject.Moonlight", "name": "Moonlight", "cat": "Gaming", "desc": "Low-latency local game streaming client" },
+    { "id": "Parsec.Parsec", "name": "Parsec", "cat": "Gaming", "desc": "Ultra-low-latency remote desktop & gaming" },
+
+    { "id": "Google.Chrome", "name": "Google Chrome", "cat": "Browsers", "desc": "Fast browser with uBlock Origin Lite preconfigured" },
+    { "id": "Mozilla.Firefox", "name": "Mozilla Firefox", "cat": "Browsers", "desc": "Open-source independent web browser" },
+    { "id": "Brave.Brave", "name": "Brave Browser", "cat": "Browsers", "desc": "Chromium browser with built-in ad & tracker blocking" },
+    { "id": "Zen-Team.Zen-Browser", "name": "Zen Browser", "cat": "Browsers", "desc": "Clean vertical-tabs Firefox-based browser" },
+    { "id": "Vivaldi.Vivaldi", "name": "Vivaldi", "cat": "Browsers", "desc": "Power-user customizable browser" },
+    { "id": "LibreWolf.LibreWolf", "name": "LibreWolf", "cat": "Browsers", "desc": "Privacy-hardened Firefox fork" },
+    { "id": "TorProject.TorBrowser", "name": "Tor Browser", "cat": "Browsers", "desc": "Private onion-routed browsing" },
+
+    { "id": "Discord.Discord", "name": "Discord", "cat": "Comms & Media", "desc": "Voice, video & gaming chat" },
+    { "id": "Spotify.Spotify", "name": "Spotify", "cat": "Comms & Media", "desc": "Music streaming (auto-themed with Spicetify)" },
+    { "id": "Telegram.TelegramDesktop", "name": "Telegram", "cat": "Comms & Media", "desc": "Fast native cross-platform messaging" },
+    { "id": "OpenWhisperSystems.Signal", "name": "Signal", "cat": "Comms & Media", "desc": "End-to-end encrypted private messaging" },
+    { "id": "SlackTechnologies.Slack", "name": "Slack", "cat": "Comms & Media", "desc": "Team workspace messaging" },
+    { "id": "Zoom.Zoom", "name": "Zoom", "cat": "Comms & Media", "desc": "Video conferencing & meetings" },
+    { "id": "VideoLAN.VLC", "name": "VLC Media Player", "cat": "Comms & Media", "desc": "Plays every video & audio format" },
+    { "id": "mpv.net", "name": "mpv.net", "cat": "Comms & Media", "desc": "Minimal hardware-accelerated media player" },
+    { "id": "Stremio.Stremio", "name": "Stremio", "cat": "Comms & Media", "desc": "Modern media center & streaming hub" },
+    { "id": "Jellyfin.JellyfinMediaPlayer", "name": "Jellyfin Media Player", "cat": "Comms & Media", "desc": "Desktop client for self-hosted Jellyfin" },
+    { "id": "Audacity.Audacity", "name": "Audacity", "cat": "Comms & Media", "desc": "Open-source multitrack audio editor" },
+    { "id": "qBittorrent.qBittorrent", "name": "qBittorrent", "cat": "Comms & Media", "desc": "Clean ad-free BitTorrent client" },
+
+    { "id": "Microsoft.VisualStudioCode", "name": "VS Code", "cat": "Dev Tools", "desc": "Extensible code editor by Microsoft" },
+    { "id": "Anysphere.Cursor", "name": "Cursor", "cat": "Dev Tools", "desc": "AI-first code editor" },
+    { "id": "ZedIndustries.Zed", "name": "Zed", "cat": "Dev Tools", "desc": "GPU-accelerated Rust code editor" },
+    { "id": "Neovim.Neovim", "name": "Neovim", "cat": "Dev Tools", "desc": "Hyperextensible terminal editor" },
+    { "id": "Git.Git", "name": "Git", "cat": "Dev Tools", "desc": "Version control & Git Bash" },
+    { "id": "GitHub.cli", "name": "GitHub CLI (gh)", "cat": "Dev Tools", "desc": "Official GitHub terminal client" },
+    { "id": "GitHub.GitHubDesktop", "name": "GitHub Desktop", "cat": "Dev Tools", "desc": "Visual Git & GitHub client" },
+    { "id": "Docker.DockerDesktop", "name": "Docker Desktop", "cat": "Dev Tools", "desc": "Containers & Docker Compose" },
+    { "id": "Python.Python.3.13", "name": "Python 3.13", "cat": "Dev Tools", "desc": "Python runtime & pip" },
+    { "id": "OpenJS.NodeJS.LTS", "name": "Node.js LTS", "cat": "Dev Tools", "desc": "JavaScript runtime & npm" },
+    { "id": "Rustlang.Rustup", "name": "Rustup", "cat": "Dev Tools", "desc": "Official Rust toolchain installer" },
+    { "id": "GoLang.Go", "name": "Go", "cat": "Dev Tools", "desc": "Go programming language toolchain" },
+    { "id": "Postman.Postman", "name": "Postman", "cat": "Dev Tools", "desc": "REST/GraphQL API platform" },
+    { "id": "DBeaver.DBeaver.Community", "name": "DBeaver", "cat": "Dev Tools", "desc": "Universal SQL & database manager" },
+    { "id": "JetBrains.Toolbox", "name": "JetBrains Toolbox", "cat": "Dev Tools", "desc": "Manage IntelliJ, Rider, RustRover & more" },
+
+    { "id": "7zip.7zip", "name": "7-Zip", "cat": "Utilities", "desc": "Fast open-source archive manager" },
+    { "id": "Notepad++.Notepad++", "name": "Notepad++", "cat": "Utilities", "desc": "Instant lightweight code & text editor" },
+    { "id": "Microsoft.PowerToys", "name": "PowerToys", "cat": "Utilities", "desc": "Color picker, OCR, Bulk Rename & utilities" },
+    { "id": "voidtools.Everything", "name": "Everything", "cat": "Utilities", "desc": "Instant filename search across NTFS drives" },
+    { "id": "ShareX.ShareX", "name": "ShareX", "cat": "Utilities", "desc": "Pro screenshot, GIF & screen capture" },
+    { "id": "LocalSend.LocalSend", "name": "LocalSend", "cat": "Utilities", "desc": "AirDrop-like local file sharing" },
+    { "id": "AntibodySoftware.WizTree", "name": "WizTree", "cat": "Utilities", "desc": "Ultra-fast disk space analyzer" },
+    { "id": "REALiX.HWiNFO", "name": "HWiNFO", "cat": "Utilities", "desc": "Hardware sensors, temps & diagnostics" },
+    { "id": "CPUID.CPU-Z", "name": "CPU-Z", "cat": "Utilities", "desc": "CPU, RAM & motherboard info" },
+    { "id": "TechPowerUp.GPU-Z", "name": "GPU-Z", "cat": "Utilities", "desc": "Detailed GPU specs & sensors" },
+    { "id": "Rufus.Rufus", "name": "Rufus", "cat": "Utilities", "desc": "Bootable USB image writer" },
+    { "id": "WinSCP.WinSCP", "name": "WinSCP", "cat": "Utilities", "desc": "SFTP/SCP/FTP file transfer client" },
+
+    { "id": "Obsidian.Obsidian", "name": "Obsidian", "cat": "Creative & Docs", "desc": "Local-first Markdown knowledge base" },
+    { "id": "Notion.Notion", "name": "Notion", "cat": "Creative & Docs", "desc": "Connected notes, docs & projects" },
+    { "id": "TheDocumentFoundation.LibreOffice", "name": "LibreOffice", "cat": "Creative & Docs", "desc": "Free full office suite" },
+    { "id": "BlenderFoundation.Blender", "name": "Blender", "cat": "Creative & Docs", "desc": "3D modeling, animation & rendering" },
+    { "id": "GIMP.GIMP", "name": "GIMP", "cat": "Creative & Docs", "desc": "Open-source image editor" },
+    { "id": "Inkscape.Inkscape", "name": "Inkscape", "cat": "Creative & Docs", "desc": "Vector graphics & SVG editor" },
+    { "id": "HandBrake.HandBrake", "name": "HandBrake", "cat": "Creative & Docs", "desc": "Fast open-source video transcoder" },
+    { "id": "KDE.Kdenlive", "name": "Kdenlive", "cat": "Creative & Docs", "desc": "Open-source non-linear video editor" },
+    { "id": "Figma.Figma", "name": "Figma", "cat": "Creative & Docs", "desc": "Collaborative UI/UX design tool" },
+
+    { "id": "Bitwarden.Bitwarden", "name": "Bitwarden", "cat": "Security & VPN", "desc": "Open-source encrypted password manager" },
+    { "id": "AgileBits.1Password", "name": "1Password", "cat": "Security & VPN", "desc": "Password & passkey manager" },
+    { "id": "KeePassXCTeam.KeePassXC", "name": "KeePassXC", "cat": "Security & VPN", "desc": "Offline local password vault" },
+    { "id": "Proton.ProtonVPN", "name": "Proton VPN", "cat": "Security & VPN", "desc": "Privacy-focused audited VPN" },
+    { "id": "MullvadVPN.MullvadVPN", "name": "Mullvad VPN", "cat": "Security & VPN", "desc": "Anonymous WireGuard VPN" },
+    { "id": "Tailscale.Tailscale", "name": "Tailscale", "cat": "Security & VPN", "desc": "Zero-config private mesh VPN" },
+    { "id": "WireGuard.WireGuard", "name": "WireGuard", "cat": "Security & VPN", "desc": "Fast modern kernel VPN tunnel" },
+    { "id": "Yubico.Authenticator", "name": "Yubico Authenticator", "cat": "Security & VPN", "desc": "Hardware 2FA codes for YubiKey" }
+  ]
+}

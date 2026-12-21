@@ -141,6 +141,10 @@ try {
         $kbLnk = $wsh.CreateShortcut((Join-Path $programs 'Keybindings.lnk'))
         $kbLnk.TargetPath = "$S\Win11 Magic Install Keybinds.exe"; $kbLnk.Arguments = ''; $kbLnk.WindowStyle = 1; $kbLnk.Save()
     }
+    if (Test-Path "$S\Win11 Magic Install Apps.exe") {
+        $appLnk = $wsh.CreateShortcut((Join-Path $programs 'App Store.lnk'))
+        $appLnk.TargetPath = "$S\Win11 Magic Install Apps.exe"; $appLnk.Arguments = ''; $appLnk.WindowStyle = 1; $appLnk.Description = 'Winstall-style bulk winget app installer'; $appLnk.Save()
+    }
     # Wi-Fi, Bluetooth and Airplane buttons in the bar switch the radios directly (Radios.ps1), no Windows flyout
     New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
     foreach ($r in @(@('WiFi', 'wifi'), @('Bluetooth', 'bluetooth'), @('Airplane', 'airplane'))) {
