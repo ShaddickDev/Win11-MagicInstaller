@@ -409,7 +409,7 @@ function Restart-Desktop {
     }
     foreach ($n in 'komorebi', 'whkd', 'yasb') {
         $l = Join-Path $startup "$n.lnk"
-        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`""; Busy; Start-Sleep -Seconds 2 }   # via Explorer, so never elevated
+        if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l; Busy; Start-Sleep -Seconds 2 }   # unelevated, zero explorer.exe
     }
     Start-Sleep -Seconds 2
     $k = [bool](Get-Process komorebi -ErrorAction SilentlyContinue); $h = [bool](Get-Process whkd -ErrorAction SilentlyContinue)
@@ -615,7 +615,7 @@ while ($true) {
         'wu' { $note = Show-WindowsUpdate }
         'winutil' {
             $l = Join-Path ([Environment]::GetFolderPath('Programs')) 'WinUtil (Chris Titus Tech).lnk'
-            if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" } else { $note = 'WinUtil shortcut is missing. Run setup again.' }
+            if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l } else { $note = 'WinUtil shortcut is missing. Run setup again.' }
         }
         'log' { Start-Process notepad.exe "$S\firstlogon.log" }
     }

@@ -11,8 +11,8 @@
 # Apps
 win + return            : Start-Process wt # terminal
 win + b                 : Start-Process 'https://duckduckgo.com' # browser
-win + e                 : if (Test-Path "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe") { Start-Process "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe" } else { Start-Process explorer } # file manager (Files)
-win + shift + f         : if (Test-Path "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe") { Start-Process "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe" } else { Start-Process explorer } # file manager (Files)
+win + e                 : & C:\Windows\Setup\Scripts\Open-Path.ps1 "$Env:USERPROFILE" # file manager (Files / Terminal)
+win + shift + f         : & C:\Windows\Setup\Scripts\Open-Path.ps1 "$Env:USERPROFILE" # file manager (Files / Terminal)
 win + shift + e         : Start-Process wt -ArgumentList 'yazi' # terminal file manager (Yazi)
 win + shift + t         : if (Get-Command btop.exe -ErrorAction SilentlyContinue) { Start-Process wt -ArgumentList 'btop' } else { Start-Process taskmgr } # activity monitor (btop / Task Manager)
 win + k                 : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Keybinds.exe' # show all keybindings

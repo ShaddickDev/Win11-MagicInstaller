@@ -54,7 +54,7 @@ if ($Restart) {
         Start-Sleep -Milliseconds 500
         $l = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart\yasb.lnk'
         if (-not (Test-Path $l)) { $l = Join-Path ([Environment]::GetFolderPath('Startup')) 'yasb.lnk' }
-        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+        if (Test-Path $l) { & "$PSScriptRoot\Launch-AsUser.ps1" -Target $l }
     }
 }
 if ($haveKey) { 'Weather is on.' } else { 'No weather key yet, so the weather is hidden.' }

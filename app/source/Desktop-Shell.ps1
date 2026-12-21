@@ -198,29 +198,66 @@ public static class DesktopShell {
     static IntPtr lastTray = IntPtr.Zero;
     static volatile bool barOwns;     // Notify-Bar is running and showing notifications itself
 
+    static bool TryQueueViaCustomShell(string exe, string args) {
+        try {
+            if (Process.GetProcessesByName("Win11 Magic Install Shell").Length == 0) return false;
+            string qDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Win11MagicShell\launch");
+            System.IO.Directory.CreateDirectory(qDir);
+            string req = System.IO.Path.Combine(qDir, Guid.NewGuid().ToString("N") + ".req");
+            string text = string.IsNullOrEmpty(args) ? (exe + "\r\n") : (exe + "\r\n" + args + "\r\n");
+            System.IO.File.WriteAllText(req, text, new System.Text.UTF8Encoding(false));
+            try {
+                System.Threading.EventWaitHandle ev = System.Threading.EventWaitHandle.OpenExisting("Local\\Win11MagicShellLaunch");
+                ev.Set();
+                ev.Dispose();
+            } catch { }
+            return true;
+        } catch { return false; }
+    }
+
+    static uint FindUnelevatedShellPid() {
+        IntPtr shell = GetShellWindow();
+        if (shell != IntPtr.Zero) {
+            uint pid;
+            GetWindowThreadProcessId(shell, out pid);
+            if (pid != 0) return pid;
+        }
+        try {
+            Process[] ps = Process.GetProcessesByName("Win11 Magic Install Shell");
+            if (ps.Length > 0) {
+                uint pid = (uint)ps[0].Id;
+                for (int i = 0; i < ps.Length; i++) { try { ps[i].Dispose(); } catch { } }
+                return pid;
+            }
+        } catch { }
+        return 0;
+    }
+
     static void StartAsUser(string exe, string args) {
         if (string.IsNullOrEmpty(exe)) return;
+        // URIs (ms-screenclip:, ms-settings:, etc.) and .lnk shortcuts route cleanly through Shell.exe IPC (zero explorer.exe)
+        bool isUri = exe.IndexOf(':') > 1 && !exe.StartsWith("\\\\") && !(exe.Length > 2 && exe[1] == ':' && (exe[2] == '\\' || exe[2] == '/'));
+        if (isUri || exe.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) {
+            if (TryQueueViaCustomShell(exe, args)) return;
+            try { Process.Start(new ProcessStartInfo(exe, args ?? "") { UseShellExecute = true }); return; } catch { }
+        }
         IntPtr proc = IntPtr.Zero, tok = IntPtr.Zero, dup = IntPtr.Zero;
         try {
-            IntPtr shell = GetShellWindow();
-            if (shell != IntPtr.Zero) {
-                uint pid;
-                GetWindowThreadProcessId(shell, out pid);
-                if (pid != 0) {
-                    proc = OpenProcess(0x0400, false, pid);
-                    if (proc != IntPtr.Zero && OpenProcessToken(proc, 0x000B, out tok)) {
-                        if (DuplicateTokenEx(tok, 0x02000000, IntPtr.Zero, 2, 1, out dup)) {
-                            STARTUPINFO si = new STARTUPINFO();
-                            si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
-                            si.lpDesktop = "winsta0\\default";
-                            string cmd = "\"" + exe + "\"" + (string.IsNullOrEmpty(args) ? "" : (" " + args));
-                            string cwd = System.IO.Path.GetDirectoryName(exe);
-                            PROCESS_INFORMATION pi;
-                            if (CreateProcessWithTokenW(dup, 1, null, cmd, 0, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi)) {
-                                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-                                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
-                                return;
-                            }
+            uint pid = FindUnelevatedShellPid();
+            if (pid != 0) {
+                proc = OpenProcess(0x0400, false, pid);
+                if (proc != IntPtr.Zero && OpenProcessToken(proc, 0x000B, out tok)) {
+                    if (DuplicateTokenEx(tok, 0x02000000, IntPtr.Zero, 2, 1, out dup)) {
+                        STARTUPINFO si = new STARTUPINFO();
+                        si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+                        si.lpDesktop = "winsta0\\default";
+                        string cmd = "\"" + exe + "\"" + (string.IsNullOrEmpty(args) ? "" : (" " + args));
+                        string cwd = System.IO.Path.GetDirectoryName(exe);
+                        PROCESS_INFORMATION pi;
+                        if (CreateProcessWithTokenW(dup, 1, null, cmd, 0, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi)) {
+                            if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                            if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                            return;
                         }
                     }
                 }
@@ -231,11 +268,7 @@ public static class DesktopShell {
             if (tok != IntPtr.Zero) CloseHandle(tok);
             if (proc != IntPtr.Zero) CloseHandle(proc);
         }
-        try {
-            if (string.IsNullOrEmpty(args)) Process.Start("explorer.exe", "\"" + exe + "\"");
-            else Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true });
-            return;
-        } catch { }
+        if (TryQueueViaCustomShell(exe, args)) return;
         try { Process.Start(new ProcessStartInfo(exe, args ?? "") { UseShellExecute = true }); } catch { }
     }
 
@@ -389,8 +422,7 @@ public static class DesktopShell {
             StartAsUser(sx, arg);
             return;
         }
-        string explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-        StartAsUser(System.IO.File.Exists(explorer) ? explorer : "explorer.exe", "ms-screenclip:");
+        StartAsUser("ms-screenclip:", "");
     }
 
     static IntPtr ResizeCmdForPoint(IntPtr hwnd, int mx, int my) {

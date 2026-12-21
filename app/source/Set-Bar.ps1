@@ -134,19 +134,14 @@ function Is-Elevated {
 }
 
 function Start-Unelevated([string]$exe, [string]$arguments, [string]$lnkPath) {
-    if ((Is-Elevated) -and $lnkPath -and (Test-Path -LiteralPath $lnkPath)) {
-        Start-Process 'explorer.exe' -ArgumentList "`"$lnkPath`""
+    $launcher = Join-Path $here 'Launch-AsUser.ps1'
+    if (Test-Path -LiteralPath $launcher) {
+        if ($lnkPath -and (Test-Path -LiteralPath $lnkPath)) { & $launcher -Target $lnkPath; return }
+        & $launcher -Target $exe -Arguments $arguments
         return
     }
-    if (Is-Elevated) {
-        Start-Process 'explorer.exe' -ArgumentList "`"$exe`""
-        return
-    }
-    if ($arguments) {
-        Start-Process -FilePath $exe -ArgumentList $arguments
-    } else {
-        Start-Process -FilePath $exe
-    }
+    if ($arguments) { Start-Process -FilePath $exe -ArgumentList $arguments }
+    else { Start-Process -FilePath $exe }
 }
 
 function Invoke-Retile {
@@ -189,11 +184,7 @@ function Start-NativeBar([string]$edge) {
         return
     }
     Update-BarShortcut $exe "--edge $edge"
-    if ((Is-Elevated) -and (Test-Path -LiteralPath $yasbLnk)) {
-        Start-Process 'explorer.exe' -ArgumentList "`"$yasbLnk`""
-    } else {
-        Start-Process -FilePath $exe -ArgumentList "--edge $edge"
-    }
+    Start-Unelevated $exe "--edge $edge" $yasbLnk
 }
 
 function Apply-BarLayout([string]$name) {

@@ -1085,7 +1085,7 @@ if ($tt) {
     New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
     $l = $wsh.CreateShortcut('C:\ProgramData\CustomDesktop\Brightness.lnk')
     $l.TargetPath = $tt; $l.Arguments = '--All --Offset=0 --Panel'; $l.WindowStyle = 7; $l.Save()
-    if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$tt`"" }   # runs in the tray from now on
+    if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $tt }   # runs in background from now on
 } elseif (-not $later.Apps.Contains('xanderfrangos.twinkletray')) { $failed.Add('Twinkle Tray (monitor brightness) not found') }
 # Theme picker for the bar's palette button and the Control Center "Theme" button: a dropdown right under the icon
 New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null

@@ -1169,6 +1169,28 @@ sealed class BarController : ApplicationContext
         catch { }
     }
 
+    public void OpenFolder(string path)
+    {
+        try
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string filesExe = Path.Combine(local, @"Files\Files.App.Launcher.exe");
+            if (File.Exists(filesExe))
+            {
+                RunExe(filesExe, "\"" + path + "\"", false);
+                return;
+            }
+            string wt = Path.Combine(local, @"Microsoft\WindowsApps\wt.exe");
+            if (File.Exists(wt) && Directory.Exists(path))
+            {
+                RunExe(wt, "-d \"" + path + "\"", false);
+                return;
+            }
+            OpenUrl(path);
+        }
+        catch { }
+    }
+
     static void RunExe(string exe, string args, bool hidden)
     {
         ThreadPool.QueueUserWorkItem(delegate
@@ -2259,7 +2281,7 @@ sealed class BarHomeForm : Form
             {
                 Close();
                 if (target == "MENU") ctrl.RunTool("Win11 Magic Install Menu.exe", "");
-                else ctrl.OpenUrl(target);
+                else ctrl.OpenFolder(target);
             };
             Controls.Add(b);
         }

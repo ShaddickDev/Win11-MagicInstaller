@@ -196,7 +196,7 @@ try {
         New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
         $l = $wshPost.CreateShortcut('C:\ProgramData\CustomDesktop\Brightness.lnk')
         $l.TargetPath = $tt; $l.Arguments = '--All --Offset=0 --Panel'; $l.WindowStyle = 7; $l.Save()
-        if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$tt`"" }
+        if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { & "$S\Launch-AsUser.ps1" -Target $tt }
     }
     $wtFile = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
     if (Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe") {
@@ -304,7 +304,7 @@ if ($later.Desktop) {
             Write-Host "desktop: $n switched on"
         }
         $proc = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = 'yasb'; flow = 'Flow.Launcher' }[$n]
-        if (-not (Get-Process $proc -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$lnkPath`"" }
+        if (-not (Get-Process $proc -ErrorAction SilentlyContinue)) { & "$S\Launch-AsUser.ps1" -Target $lnkPath }
     }
     if ($nativeBar) {
         Get-Process -Name 'yasb' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -318,7 +318,7 @@ if ($later.Desktop) {
                 $barLnk = Join-Path $startup 'yasb.lnk'
                 if (Test-Path $barExe) {
                     $l = $wsh.CreateShortcut($barLnk); $l.TargetPath = $barExe; $l.Arguments = "--edge $edge"; $l.WindowStyle = 7; $l.Save()
-                    Start-Process explorer.exe -ArgumentList "`"$barLnk`""
+                    & "$S\Launch-AsUser.ps1" -Target $barLnk
                 } else {
                     $failed.Add('Desktop: Win11 Magic Install Bar.exe is missing (Win11 Magic Install app > Run setup again)')
                 }

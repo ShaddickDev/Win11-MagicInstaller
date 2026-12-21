@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0 — Complete Explorer-Free Functionality Across Every App
+
+- **Zero accidental `explorer.exe` spawns:** added an unelevated IPC launch queue (`%LOCALAPPDATA%\Win11MagicShell\launch\*.req` + `Local\Win11MagicShellLaunch`) and `RunOnce` execution directly inside `Shell.cs` (`Win11 Magic Install Shell.exe`), backed by shared `Launch-AsUser.ps1` and `Open-Path.ps1` helpers.
+- **Native UWP / Store app activation without Explorer (`Launcher.cs`):** activates UWP/MSIX apps directly via Windows COM `IApplicationActivationManager` (`CLSID {45BA127D-10A8-46EA-8AB7-56EA9078943C}`), launches `ms-settings:` URIs directly, and opens folders in `Files` (or Terminal fallback).
+- **Hotkeys, Settings, Screenshots, Folders & Theme switching 100% Explorer-free:** updated `Desktop-Shell.ps1` (`StartAsUser` grabs the unelevated user token from `Win11 Magic Install Shell.exe` when Explorer is absent; `PrintScreen` launches `ms-screenclip:` directly), `Bar.cs` (`OpenFolder` opens `Files`), `menu.txt`, `whkdrc`, all 7 YASB configs, `Set-Bar.ps1`, `Set-Theme.ps1`, `Set-Weather.ps1`, `Setup-Extras.ps1`, `Finish-Later.ps1`, `Apply-Update.ps1`, `Win11Custom.ps1`, and `firstlogon.ps1`.
+
 ## 2.2.0 — Default Complete Guided Onboarding & Auto-ISO Discovery
 
 - **Guided onboarding opens by default:** launching the app opens straight into the full step-by-step setup experience with a live readiness check (Windows 11 image, USB stick, saved profile) and a 1-click **Jump to Build USB** shortcut for returning users (`--dashboard` opens the advanced dashboard directly).

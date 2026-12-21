@@ -112,6 +112,6 @@ try {
 foreach ($n in 'everything', 'sharex', 'flow') {
     $l = Join-Path $env:LOCALAPPDATA "CustomDesktop\Autostart\$n.lnk"
     if ($n -eq 'flow' -and -not $flowWasOn) { continue }
-    if ((Test-Path $l) -and -not (Get-Process ($(@{ everything = 'Everything'; sharex = 'ShareX'; flow = 'Flow.Launcher' })[$n]) -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+    if ((Test-Path $l) -and -not (Get-Process ($(@{ everything = 'Everything'; sharex = 'ShareX'; flow = 'Flow.Launcher' })[$n]) -ErrorAction SilentlyContinue)) { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $l }
 }
 $failed | ForEach-Object { "PROBLEM: $_" }

@@ -144,7 +144,7 @@ try {
     Start-Sleep -Milliseconds 500
     foreach ($n in 'komorebi', 'whkd', 'notify') {
         $l = Join-Path $startup "$n.lnk"
-        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }   # via Explorer: runs as you, not elevated
+        if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l }   # runs as you, not elevated (zero explorer.exe)
     }
     try {
         $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -168,8 +168,8 @@ try {
             $edge = $activeBar.Substring(7)
             $barLnk = Join-Path $startup 'yasb.lnk'
             Link 'yasb' $barExe "--edge $edge"
-            if (Test-Path $barLnk) { Start-Process explorer.exe -ArgumentList "`"$barLnk`"" }
-            else { Start-Process -FilePath $barExe -ArgumentList "--edge $edge" -ErrorAction SilentlyContinue }
+            if (Test-Path $barLnk) { & "$S\Launch-AsUser.ps1" -Target $barLnk }
+            else { & "$S\Launch-AsUser.ps1" -Target $barExe -Arguments "--edge $edge" }
         }
     } else {
         if ($barWasRunning -or (Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)) {
@@ -178,7 +178,7 @@ try {
         }
         $yasbc = (Get-Command yasbc.exe -ErrorAction SilentlyContinue).Source
         if ($yasbc -and (Get-Process yasb -ErrorAction SilentlyContinue)) { & $yasbc reload 2>$null | Out-Null }
-        else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" } }
+        else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l } }
     }
     for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
     if (-not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $problems.Add('komorebi did not start (see %TEMP%\komorebi_plaintext.log.*)') }

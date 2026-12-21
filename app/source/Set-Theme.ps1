@@ -403,7 +403,7 @@ if ($flowProc) {
     if ($fsj) { [IO.File]::WriteAllText($flowSettings, ($fsj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false))) }
     $fl = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart\flow.lnk'
     if (-not (Test-Path $fl)) { $fl = Join-Path ([Environment]::GetFolderPath('Startup')) 'flow.lnk' }
-    if (Test-Path $fl) { Start-Process explorer.exe -ArgumentList "`"$fl`"" }
+    if (Test-Path $fl) { & "$here\Launch-AsUser.ps1" -Target $fl }
 } elseif ($fsj) { [IO.File]::WriteAllText($flowSettings, ($fsj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false))) }
 
 # ---------------------------------------------------------------- Windows light/dark + accent

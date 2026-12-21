@@ -24,6 +24,7 @@ static class ShellApp
     public const string MutexName = "Local\\Win11MagicShell";
     public const string ReloadEventName = "Local\\Win11MagicShellReload";
     public const string QuitEventName = "Local\\Win11MagicShellQuit";
+    public const string LaunchEventName = "Local\\Win11MagicShellLaunch";
 
     [STAThread]
     static void Main(string[] args)
@@ -53,7 +54,8 @@ static class ShellApp
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             using (EventWaitHandle reloadEv = new EventWaitHandle(false, EventResetMode.AutoReset, ReloadEventName))
             using (EventWaitHandle quitEv = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName))
-            using (ShellController ctrl = new ShellController(dir, noLaunch, reloadEv, quitEv))
+            using (EventWaitHandle launchEv = new EventWaitHandle(false, EventResetMode.AutoReset, LaunchEventName))
+            using (ShellController ctrl = new ShellController(dir, noLaunch, reloadEv, quitEv, launchEv))
             {
                 ctrl.Start();
                 Application.Run(ctrl);
@@ -121,10 +123,12 @@ sealed class ShellController : ApplicationContext
     public readonly string StateDir;
     public readonly string HiddenFlag;
     public readonly string AutostartDir;
+    public readonly string LaunchQueueDir;
 
     readonly bool canvasOnly;
     readonly EventWaitHandle reloadEv;
     readonly EventWaitHandle quitEv;
+    readonly EventWaitHandle launchEv;
     readonly List<DesktopCanvasForm> canvases = new List<DesktopCanvasForm>();
 
     System.Windows.Forms.Timer tickTimer;
@@ -139,18 +143,21 @@ sealed class ShellController : ApplicationContext
     DateTime lastPaletteWrite = DateTime.MinValue;
     Form contextPopup;
 
-    public ShellController(string scriptsDir, bool noLaunch, EventWaitHandle reload, EventWaitHandle quit)
+    public ShellController(string scriptsDir, bool noLaunch, EventWaitHandle reload, EventWaitHandle quit, EventWaitHandle launch)
     {
         ScriptsDir = File.Exists(Path.Combine(scriptsDir, "Set-Bar.ps1")) ? scriptsDir : @"C:\Windows\Setup\Scripts";
         canvasOnly = noLaunch;
         reloadEv = reload;
         quitEv = quit;
+        launchEv = launch;
 
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         StateDir = Path.Combine(home, @".config\desktop-theme");
         HiddenFlag = Path.Combine(local, @"CustomDesktop\bar-hidden");
         AutostartDir = Path.Combine(local, @"CustomDesktop\Autostart");
+        LaunchQueueDir = Path.Combine(local, @"Win11MagicShell\launch");
+        try { Directory.CreateDirectory(LaunchQueueDir); } catch { }
 
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
@@ -162,10 +169,10 @@ sealed class ShellController : ApplicationContext
         RebuildCanvases();
 
         if (!canvasOnly)
-            ThreadPool.QueueUserWorkItem(delegate { LaunchDesktopStack(); });
+            ThreadPool.QueueUserWorkItem(delegate { LaunchDesktopStack(); RunPendingRunOnce(); });
 
         tickTimer = new System.Windows.Forms.Timer();
-        tickTimer.Interval = 300;
+        tickTimer.Interval = 100;
         tickTimer.Tick += OnTick;
         tickTimer.Start();
     }
@@ -179,6 +186,7 @@ sealed class ShellController : ApplicationContext
         try
         {
             if (quitEv.WaitOne(0)) { Shutdown(); return; }
+            if (launchEv.WaitOne(0)) { DrainLaunchQueue(); }
             if (reloadEv.WaitOne(0))
             {
                 LoadThemeAndWallpaper(true);
@@ -195,16 +203,65 @@ sealed class ShellController : ApplicationContext
         }
 
         tickCount++;
+        // Drain any un-signaled IPC launch requests every ~500ms
+        if ((tickCount % 5) == 0) DrainLaunchQueue();
         // Check wallpaper & palette every ~1.2s
-        if ((tickCount % 4) == 0)
+        if ((tickCount % 12) == 0)
         {
             if (LoadThemeAndWallpaper(false)) RedrawCanvases();
         }
         // Lightweight watchdog every ~6s
-        if (!canvasOnly && (tickCount % 20) == 0)
+        if (!canvasOnly && (tickCount % 60) == 0)
         {
             EnsureCoreHelpersRunning();
         }
+    }
+
+    void DrainLaunchQueue()
+    {
+        try
+        {
+            if (!Directory.Exists(LaunchQueueDir)) return;
+            string[] reqs = Directory.GetFiles(LaunchQueueDir, "*.req");
+            for (int i = 0; i < reqs.Length; i++)
+            {
+                string reqFile = reqs[i];
+                string[] lines = null;
+                try
+                {
+                    lines = File.ReadAllLines(reqFile, Encoding.UTF8);
+                    File.Delete(reqFile);
+                }
+                catch { continue; }
+                if (lines == null || lines.Length == 0) continue;
+                string target = (lines[0] ?? "").Trim();
+                string args = lines.Length > 1 ? (lines[1] ?? "").Trim() : "";
+                if (target.Length > 0) RunNormal(target, args);
+            }
+        }
+        catch { }
+    }
+
+    void RunPendingRunOnce()
+    {
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\RunOnce", true))
+            {
+                if (k == null) return;
+                string[] names = k.GetValueNames();
+                for (int i = 0; i < names.Length; i++)
+                {
+                    string cmd = k.GetValue(names[i]) as string;
+                    try { k.DeleteValue(names[i], false); } catch { }
+                    if (string.IsNullOrEmpty(cmd)) continue;
+                    string lower = cmd.ToLowerInvariant();
+                    if (lower.Contains("customsetup") || lower.Contains("firstlogon.ps1")) continue;
+                    RunHidden("cmd.exe", "/c " + cmd);
+                }
+            }
+        }
+        catch { }
     }
 
     static DateTime Stamp(string path)
@@ -624,7 +681,7 @@ sealed class DesktopContextMenu : Form
         {
             { "App Launcher", "TOOL", "Win11 Magic Install Launcher.exe", "" },
             { "Terminal", "OPEN", "wt.exe", "" },
-            { "Files", "OPEN", File.Exists(filesExe) ? filesExe : "explorer.exe", "" },
+            { "Files", "OPEN", File.Exists(filesExe) ? filesExe : "wt.exe", "" },
             { "Quick Settings", "TOOL", "Win11 Magic Install QuickSettings.exe", "" },
             { "Next Wallpaper", "PS", "Next-Wallpaper.ps1", "" },
             { "Change Theme", "TOOL", "Win11 Magic Install Themes.exe", "--center" },

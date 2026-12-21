@@ -28,7 +28,7 @@
 󰹑	Screenshot region	%ProgramFiles%\ShareX\ShareX.exe	-RectangleRegion
 󰍹	Screenshot full screen	%ProgramFiles%\ShareX\ShareX.exe	-PrintScreen
 󰖯	Screenshot active window	%ProgramFiles%\ShareX\ShareX.exe	-ActiveWindow
-󰉏	Open Screenshots folder	explorer.exe	%USERPROFILE%\Pictures\Screenshots
+󰉏	Open Screenshots folder	ps:Open-Path.ps1	%USERPROFILE%\Pictures\Screenshots
 󰅌	Clipboard history (Super+Ctrl+V)	$SCRIPTS\Win11 Magic Install Launcher.exe	--clipboard
 󰱼	Find a file (Everything)	%ProgramFiles%\Everything\Everything.exe	
 󰞅	Emoji picker	keys:	#.
@@ -66,10 +66,10 @@
 󰖕	Weather in the bar	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Page weather
 󰓅	Performance mode on/off (Super+Alt+P)	ps:Performance-Mode.ps1	toggle
 󰍹	Fix displays (layout & refresh rate)	ps:Set-Displays.ps1	
-󰕾	Audio & sound devices	explorer.exe	ms-settings:sound
-󰖔	Night light	explorer.exe	ms-settings:nightlight
-󰇄	Default apps	explorer.exe	ms-settings:defaultapps
-󰒓	Windows Settings	explorer.exe	ms-settings:
+󰕾	Audio & sound devices	ps:Open-Path.ps1	ms-settings:sound
+󰖔	Night light	ps:Open-Path.ps1	ms-settings:nightlight
+󰇄	Default apps	ps:Open-Path.ps1	ms-settings:defaultapps
+󰒓	Windows Settings	ps:Open-Path.ps1	ms-settings:
 🛠️	WinUtil (Chris Titus Tech)	%APPDATA%\Microsoft\Windows\Start Menu\Programs\WinUtil (Chris Titus Tech).lnk	
 
 [install:Install]

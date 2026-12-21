@@ -1442,7 +1442,7 @@ if ($tt) {
     New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
     $l = $wsh.CreateShortcut('C:\ProgramData\CustomDesktop\Brightness.lnk')
     $l.TargetPath = $tt; $l.Arguments = '--All --Offset=0 --Panel'; $l.WindowStyle = 7; $l.Save()
-    if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$tt`"" }   # runs in the tray from now on
+    if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $tt }   # runs in background from now on
 } elseif (-not $later.Apps.Contains('xanderfrangos.twinkletray')) { $failed.Add('Twinkle Tray (monitor brightness) not found') }
 # Theme picker for the bar's palette button and the Control Center "Theme" button: a dropdown right under the icon
 New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
@@ -2686,7 +2686,7 @@ if ($flowProc) {
     if ($fsj) { [IO.File]::WriteAllText($flowSettings, ($fsj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false))) }
     $fl = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart\flow.lnk'
     if (-not (Test-Path $fl)) { $fl = Join-Path ([Environment]::GetFolderPath('Startup')) 'flow.lnk' }
-    if (Test-Path $fl) { Start-Process explorer.exe -ArgumentList "`"$fl`"" }
+    if (Test-Path $fl) { &amp; "$here\Launch-AsUser.ps1" -Target $fl }
 } elseif ($fsj) { [IO.File]::WriteAllText($flowSettings, ($fsj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false))) }
 
 # ---------------------------------------------------------------- Windows light/dark + accent
@@ -3043,29 +3043,66 @@ public static class DesktopShell {
     static IntPtr lastTray = IntPtr.Zero;
     static volatile bool barOwns;     // Notify-Bar is running and showing notifications itself
 
+    static bool TryQueueViaCustomShell(string exe, string args) {
+        try {
+            if (Process.GetProcessesByName("Win11 Magic Install Shell").Length == 0) return false;
+            string qDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Win11MagicShell\launch");
+            System.IO.Directory.CreateDirectory(qDir);
+            string req = System.IO.Path.Combine(qDir, Guid.NewGuid().ToString("N") + ".req");
+            string text = string.IsNullOrEmpty(args) ? (exe + "\r\n") : (exe + "\r\n" + args + "\r\n");
+            System.IO.File.WriteAllText(req, text, new System.Text.UTF8Encoding(false));
+            try {
+                System.Threading.EventWaitHandle ev = System.Threading.EventWaitHandle.OpenExisting("Local\\Win11MagicShellLaunch");
+                ev.Set();
+                ev.Dispose();
+            } catch { }
+            return true;
+        } catch { return false; }
+    }
+
+    static uint FindUnelevatedShellPid() {
+        IntPtr shell = GetShellWindow();
+        if (shell != IntPtr.Zero) {
+            uint pid;
+            GetWindowThreadProcessId(shell, out pid);
+            if (pid != 0) return pid;
+        }
+        try {
+            Process[] ps = Process.GetProcessesByName("Win11 Magic Install Shell");
+            if (ps.Length &gt; 0) {
+                uint pid = (uint)ps[0].Id;
+                for (int i = 0; i &lt; ps.Length; i++) { try { ps[i].Dispose(); } catch { } }
+                return pid;
+            }
+        } catch { }
+        return 0;
+    }
+
     static void StartAsUser(string exe, string args) {
         if (string.IsNullOrEmpty(exe)) return;
+        // URIs (ms-screenclip:, ms-settings:, etc.) and .lnk shortcuts route cleanly through Shell.exe IPC (zero explorer.exe)
+        bool isUri = exe.IndexOf(':') &gt; 1 &amp;&amp; !exe.StartsWith("\\\\") &amp;&amp; !(exe.Length &gt; 2 &amp;&amp; exe[1] == ':' &amp;&amp; (exe[2] == '\\' || exe[2] == '/'));
+        if (isUri || exe.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) {
+            if (TryQueueViaCustomShell(exe, args)) return;
+            try { Process.Start(new ProcessStartInfo(exe, args ?? "") { UseShellExecute = true }); return; } catch { }
+        }
         IntPtr proc = IntPtr.Zero, tok = IntPtr.Zero, dup = IntPtr.Zero;
         try {
-            IntPtr shell = GetShellWindow();
-            if (shell != IntPtr.Zero) {
-                uint pid;
-                GetWindowThreadProcessId(shell, out pid);
-                if (pid != 0) {
-                    proc = OpenProcess(0x0400, false, pid);
-                    if (proc != IntPtr.Zero &amp;&amp; OpenProcessToken(proc, 0x000B, out tok)) {
-                        if (DuplicateTokenEx(tok, 0x02000000, IntPtr.Zero, 2, 1, out dup)) {
-                            STARTUPINFO si = new STARTUPINFO();
-                            si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
-                            si.lpDesktop = "winsta0\\default";
-                            string cmd = "\"" + exe + "\"" + (string.IsNullOrEmpty(args) ? "" : (" " + args));
-                            string cwd = System.IO.Path.GetDirectoryName(exe);
-                            PROCESS_INFORMATION pi;
-                            if (CreateProcessWithTokenW(dup, 1, null, cmd, 0, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi)) {
-                                if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-                                if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
-                                return;
-                            }
+            uint pid = FindUnelevatedShellPid();
+            if (pid != 0) {
+                proc = OpenProcess(0x0400, false, pid);
+                if (proc != IntPtr.Zero &amp;&amp; OpenProcessToken(proc, 0x000B, out tok)) {
+                    if (DuplicateTokenEx(tok, 0x02000000, IntPtr.Zero, 2, 1, out dup)) {
+                        STARTUPINFO si = new STARTUPINFO();
+                        si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+                        si.lpDesktop = "winsta0\\default";
+                        string cmd = "\"" + exe + "\"" + (string.IsNullOrEmpty(args) ? "" : (" " + args));
+                        string cwd = System.IO.Path.GetDirectoryName(exe);
+                        PROCESS_INFORMATION pi;
+                        if (CreateProcessWithTokenW(dup, 1, null, cmd, 0, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi)) {
+                            if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+                            if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+                            return;
                         }
                     }
                 }
@@ -3076,11 +3113,7 @@ public static class DesktopShell {
             if (tok != IntPtr.Zero) CloseHandle(tok);
             if (proc != IntPtr.Zero) CloseHandle(proc);
         }
-        try {
-            if (string.IsNullOrEmpty(args)) Process.Start("explorer.exe", "\"" + exe + "\"");
-            else Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true });
-            return;
-        } catch { }
+        if (TryQueueViaCustomShell(exe, args)) return;
         try { Process.Start(new ProcessStartInfo(exe, args ?? "") { UseShellExecute = true }); } catch { }
     }
 
@@ -3234,8 +3267,7 @@ public static class DesktopShell {
             StartAsUser(sx, arg);
             return;
         }
-        string explorer = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-        StartAsUser(System.IO.File.Exists(explorer) ? explorer : "explorer.exe", "ms-screenclip:");
+        StartAsUser("ms-screenclip:", "");
     }
 
     static IntPtr ResizeCmdForPoint(IntPtr hwnd, int mx, int my) {
@@ -4545,7 +4577,7 @@ try {
     Start-Sleep -Milliseconds 500
     foreach ($n in 'komorebi', 'whkd', 'notify') {
         $l = Join-Path $startup "$n.lnk"
-        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }   # via Explorer: runs as you, not elevated
+        if (Test-Path $l) { &amp; "$S\Launch-AsUser.ps1" -Target $l }   # runs as you, not elevated (zero explorer.exe)
     }
     try {
         $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -4569,8 +4601,8 @@ try {
             $edge = $activeBar.Substring(7)
             $barLnk = Join-Path $startup 'yasb.lnk'
             Link 'yasb' $barExe "--edge $edge"
-            if (Test-Path $barLnk) { Start-Process explorer.exe -ArgumentList "`"$barLnk`"" }
-            else { Start-Process -FilePath $barExe -ArgumentList "--edge $edge" -ErrorAction SilentlyContinue }
+            if (Test-Path $barLnk) { &amp; "$S\Launch-AsUser.ps1" -Target $barLnk }
+            else { &amp; "$S\Launch-AsUser.ps1" -Target $barExe -Arguments "--edge $edge" }
         }
     } else {
         if ($barWasRunning -or (Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)) {
@@ -4579,7 +4611,7 @@ try {
         }
         $yasbc = (Get-Command yasbc.exe -ErrorAction SilentlyContinue).Source
         if ($yasbc -and (Get-Process yasb -ErrorAction SilentlyContinue)) { &amp; $yasbc reload 2&gt;$null | Out-Null }
-        else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" } }
+        else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { &amp; "$S\Launch-AsUser.ps1" -Target $l } }
     }
     for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
     if (-not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $problems.Add('komorebi did not start (see %TEMP%\komorebi_plaintext.log.*)') }
@@ -5256,6 +5288,16 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
+[ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IApplicationActivationManager
+{
+    int ActivateApplication([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+        [In, MarshalAs(UnmanagedType.LPWStr)] string arguments, [In] uint options, [Out] out uint processId);
+}
+
+[ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+class ApplicationActivationManager { }
+
 static class LauncherApp
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -5785,7 +5827,7 @@ class LauncherForm : Form
                     if (p.Length &lt; 2) continue;
                     string name = p[0].Trim(), appId = p[1].Trim();
                     if (name.Length == 0 || appId.Length == 0 || IsNoiseShortcut(name) || !seen.Add(name)) continue;
-                    AddEntry(new LaunchEntry { Kind = "uwp", Glyph = "\U000F003B", Title = name, Sub = "App", Target = "explorer.exe", Args = "shell:AppsFolder\\" + appId });
+                    AddEntry(new LaunchEntry { Kind = "uwp", Glyph = "\U000F003B", Title = name, Sub = "App", Target = appId, Args = "" });
                 }
             }
         }
@@ -5794,14 +5836,14 @@ class LauncherForm : Form
 
         // Core system &amp; Windows tools always reachable even before Start indexing finishes
         AddBuiltin(seen, "\U000F018D", "Terminal", "wt.exe", "");
-        AddBuiltin(seen, "\U000F024B", "Files", ExpandOr("%LOCALAPPDATA%\\Files\\Files.App.Launcher.exe", "explorer.exe"), "");
+        AddBuiltin(seen, "\U000F024B", "Files", ExpandOr("%LOCALAPPDATA%\\Files\\Files.App.Launcher.exe", "wt.exe"), "");
         AddBuiltin(seen, "\U000F03D8", "Themes", Path.Combine(scriptsDir, "Win11 Magic Install Themes.exe"), "--center");
         AddBuiltin(seen, "\U000F035C", "System Menu", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "");
         AddBuiltin(seen, "\U000F0928", "Quick Settings (Wi-Fi / BT / Notifications)", Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe"), "");
         AddBuiltin(seen, "\U000F0E09", "Bar Layout &amp; Edge", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "bar");
         AddBuiltin(seen, "\U000F030C", "Keybindings", Path.Combine(scriptsDir, "Win11 Magic Install Keybinds.exe"), "");
         AddBuiltin(seen, "\U000F0E09", "Next Wallpaper", "conhost.exe", "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scriptsDir, "Next-Wallpaper.ps1") + "\"");
-        AddBuiltin(seen, "\U000F0493", "Windows Settings", "explorer.exe", "ms-settings:");
+        AddBuiltin(seen, "\U000F0493", "Windows Settings", "ms-settings:", "");
         AddBuiltin(seen, "\U000F04D9", "Activity / Task Manager", "taskmgr.exe", "");
         AddBuiltin(seen, "\U000F0425", "System Power Menu", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "system");
 
@@ -6243,10 +6285,39 @@ class LauncherForm : Form
                 else ShowWindow(it.Hwnd, 5);
                 LauncherApp.SetForegroundWindow(it.Hwnd);
             }
+            else if (it.Kind == "uwp")
+            {
+                BumpMru(it.Title);
+                try
+                {
+                    IApplicationActivationManager aam = (IApplicationActivationManager)new ApplicationActivationManager();
+                    uint pid;
+                    aam.ActivateApplication(it.Target, null, 0, out pid);
+                }
+                catch
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", "shell:AppsFolder\\" + it.Target) { UseShellExecute = true });
+                }
+            }
             else if (it.Kind == "file")
             {
-                if (openFolder) Process.Start("explorer.exe", "/select,\"" + it.Target + "\"");
-                else Process.Start(new ProcessStartInfo(it.Target) { UseShellExecute = true });
+                string filesExe = ExpandOr("%LOCALAPPDATA%\\Files\\Files.App.Launcher.exe", "");
+                if (openFolder)
+                {
+                    string dir = Directory.Exists(it.Target) ? it.Target : (Path.GetDirectoryName(it.Target) ?? it.Target);
+                    if (filesExe.Length &gt; 0 &amp;&amp; File.Exists(filesExe))
+                        Process.Start(new ProcessStartInfo(filesExe, "\"" + dir + "\"") { UseShellExecute = true });
+                    else
+                        Process.Start("explorer.exe", "/select,\"" + it.Target + "\"");
+                }
+                else if (Directory.Exists(it.Target) &amp;&amp; filesExe.Length &gt; 0 &amp;&amp; File.Exists(filesExe))
+                {
+                    Process.Start(new ProcessStartInfo(filesExe, "\"" + it.Target + "\"") { UseShellExecute = true });
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo(it.Target) { UseShellExecute = true });
+                }
             }
             else if (it.Kind == "cmd")
             {
@@ -7517,6 +7588,28 @@ sealed class BarController : ApplicationContext
         catch { }
     }
 
+    public void OpenFolder(string path)
+    {
+        try
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string filesExe = Path.Combine(local, @"Files\Files.App.Launcher.exe");
+            if (File.Exists(filesExe))
+            {
+                RunExe(filesExe, "\"" + path + "\"", false);
+                return;
+            }
+            string wt = Path.Combine(local, @"Microsoft\WindowsApps\wt.exe");
+            if (File.Exists(wt) &amp;&amp; Directory.Exists(path))
+            {
+                RunExe(wt, "-d \"" + path + "\"", false);
+                return;
+            }
+            OpenUrl(path);
+        }
+        catch { }
+    }
+
     static void RunExe(string exe, string args, bool hidden)
     {
         ThreadPool.QueueUserWorkItem(delegate
@@ -8607,7 +8700,7 @@ sealed class BarHomeForm : Form
             {
                 Close();
                 if (target == "MENU") ctrl.RunTool("Win11 Magic Install Menu.exe", "");
-                else ctrl.OpenUrl(target);
+                else ctrl.OpenFolder(target);
             };
             Controls.Add(b);
         }
@@ -9754,6 +9847,7 @@ static class ShellApp
     public const string MutexName = "Local\\Win11MagicShell";
     public const string ReloadEventName = "Local\\Win11MagicShellReload";
     public const string QuitEventName = "Local\\Win11MagicShellQuit";
+    public const string LaunchEventName = "Local\\Win11MagicShellLaunch";
 
     [STAThread]
     static void Main(string[] args)
@@ -9783,7 +9877,8 @@ static class ShellApp
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             using (EventWaitHandle reloadEv = new EventWaitHandle(false, EventResetMode.AutoReset, ReloadEventName))
             using (EventWaitHandle quitEv = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName))
-            using (ShellController ctrl = new ShellController(dir, noLaunch, reloadEv, quitEv))
+            using (EventWaitHandle launchEv = new EventWaitHandle(false, EventResetMode.AutoReset, LaunchEventName))
+            using (ShellController ctrl = new ShellController(dir, noLaunch, reloadEv, quitEv, launchEv))
             {
                 ctrl.Start();
                 Application.Run(ctrl);
@@ -9851,10 +9946,12 @@ sealed class ShellController : ApplicationContext
     public readonly string StateDir;
     public readonly string HiddenFlag;
     public readonly string AutostartDir;
+    public readonly string LaunchQueueDir;
 
     readonly bool canvasOnly;
     readonly EventWaitHandle reloadEv;
     readonly EventWaitHandle quitEv;
+    readonly EventWaitHandle launchEv;
     readonly List&lt;DesktopCanvasForm&gt; canvases = new List&lt;DesktopCanvasForm&gt;();
 
     System.Windows.Forms.Timer tickTimer;
@@ -9869,18 +9966,21 @@ sealed class ShellController : ApplicationContext
     DateTime lastPaletteWrite = DateTime.MinValue;
     Form contextPopup;
 
-    public ShellController(string scriptsDir, bool noLaunch, EventWaitHandle reload, EventWaitHandle quit)
+    public ShellController(string scriptsDir, bool noLaunch, EventWaitHandle reload, EventWaitHandle quit, EventWaitHandle launch)
     {
         ScriptsDir = File.Exists(Path.Combine(scriptsDir, "Set-Bar.ps1")) ? scriptsDir : @"C:\Windows\Setup\Scripts";
         canvasOnly = noLaunch;
         reloadEv = reload;
         quitEv = quit;
+        launchEv = launch;
 
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         StateDir = Path.Combine(home, @".config\desktop-theme");
         HiddenFlag = Path.Combine(local, @"CustomDesktop\bar-hidden");
         AutostartDir = Path.Combine(local, @"CustomDesktop\Autostart");
+        LaunchQueueDir = Path.Combine(local, @"Win11MagicShell\launch");
+        try { Directory.CreateDirectory(LaunchQueueDir); } catch { }
 
         SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         SystemEvents.SessionEnding += OnSessionEnding;
@@ -9892,10 +9992,10 @@ sealed class ShellController : ApplicationContext
         RebuildCanvases();
 
         if (!canvasOnly)
-            ThreadPool.QueueUserWorkItem(delegate { LaunchDesktopStack(); });
+            ThreadPool.QueueUserWorkItem(delegate { LaunchDesktopStack(); RunPendingRunOnce(); });
 
         tickTimer = new System.Windows.Forms.Timer();
-        tickTimer.Interval = 300;
+        tickTimer.Interval = 100;
         tickTimer.Tick += OnTick;
         tickTimer.Start();
     }
@@ -9909,6 +10009,7 @@ sealed class ShellController : ApplicationContext
         try
         {
             if (quitEv.WaitOne(0)) { Shutdown(); return; }
+            if (launchEv.WaitOne(0)) { DrainLaunchQueue(); }
             if (reloadEv.WaitOne(0))
             {
                 LoadThemeAndWallpaper(true);
@@ -9925,16 +10026,65 @@ sealed class ShellController : ApplicationContext
         }
 
         tickCount++;
+        // Drain any un-signaled IPC launch requests every ~500ms
+        if ((tickCount % 5) == 0) DrainLaunchQueue();
         // Check wallpaper &amp; palette every ~1.2s
-        if ((tickCount % 4) == 0)
+        if ((tickCount % 12) == 0)
         {
             if (LoadThemeAndWallpaper(false)) RedrawCanvases();
         }
         // Lightweight watchdog every ~6s
-        if (!canvasOnly &amp;&amp; (tickCount % 20) == 0)
+        if (!canvasOnly &amp;&amp; (tickCount % 60) == 0)
         {
             EnsureCoreHelpersRunning();
         }
+    }
+
+    void DrainLaunchQueue()
+    {
+        try
+        {
+            if (!Directory.Exists(LaunchQueueDir)) return;
+            string[] reqs = Directory.GetFiles(LaunchQueueDir, "*.req");
+            for (int i = 0; i &lt; reqs.Length; i++)
+            {
+                string reqFile = reqs[i];
+                string[] lines = null;
+                try
+                {
+                    lines = File.ReadAllLines(reqFile, Encoding.UTF8);
+                    File.Delete(reqFile);
+                }
+                catch { continue; }
+                if (lines == null || lines.Length == 0) continue;
+                string target = (lines[0] ?? "").Trim();
+                string args = lines.Length &gt; 1 ? (lines[1] ?? "").Trim() : "";
+                if (target.Length &gt; 0) RunNormal(target, args);
+            }
+        }
+        catch { }
+    }
+
+    void RunPendingRunOnce()
+    {
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\RunOnce", true))
+            {
+                if (k == null) return;
+                string[] names = k.GetValueNames();
+                for (int i = 0; i &lt; names.Length; i++)
+                {
+                    string cmd = k.GetValue(names[i]) as string;
+                    try { k.DeleteValue(names[i], false); } catch { }
+                    if (string.IsNullOrEmpty(cmd)) continue;
+                    string lower = cmd.ToLowerInvariant();
+                    if (lower.Contains("customsetup") || lower.Contains("firstlogon.ps1")) continue;
+                    RunHidden("cmd.exe", "/c " + cmd);
+                }
+            }
+        }
+        catch { }
     }
 
     static DateTime Stamp(string path)
@@ -10354,7 +10504,7 @@ sealed class DesktopContextMenu : Form
         {
             { "App Launcher", "TOOL", "Win11 Magic Install Launcher.exe", "" },
             { "Terminal", "OPEN", "wt.exe", "" },
-            { "Files", "OPEN", File.Exists(filesExe) ? filesExe : "explorer.exe", "" },
+            { "Files", "OPEN", File.Exists(filesExe) ? filesExe : "wt.exe", "" },
             { "Quick Settings", "TOOL", "Win11 Magic Install QuickSettings.exe", "" },
             { "Next Wallpaper", "PS", "Next-Wallpaper.ps1", "" },
             { "Change Theme", "TOOL", "Win11 Magic Install Themes.exe", "--center" },
@@ -10529,6 +10679,90 @@ if ($kc -and (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue)) { &am
 
 Write-Output 'Restored Classic Windows Explorer shell.'
 </File>
+    <File path="C:\Windows\Setup\Scripts\Launch-AsUser.ps1"># Launch-AsUser.ps1 - launches any exe, .lnk, or URI unelevated WITHOUT spawning explorer.exe.
+# Uses Win11 Magic Install Shell.exe's IPC queue when running in Lean Custom Shell mode,
+# or falls back to explorer.exe / direct Start-Process in Classic Explorer mode.
+param(
+    [Parameter(Mandatory)][string]$Target,
+    [string]$Arguments = ''
+)
+$ErrorActionPreference = 'Continue'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+$isAdmin = $false
+try {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $isAdmin = (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+} catch { }
+
+# Prefer Shell.exe IPC queue whenever Shell.exe is running (always unelevated, zero explorer.exe)
+if (Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue) {
+    try {
+        $qDir = Join-Path $env:LOCALAPPDATA 'Win11MagicShell\launch'
+        New-Item -ItemType Directory -Force -Path $qDir | Out-Null
+        $req = Join-Path $qDir ("{0}.req" -f [Guid]::NewGuid().ToString('N'))
+        $content = if ($Arguments) { "$Target`r`n$Arguments`r`n" } else { "$Target`r`n" }
+        [IO.File]::WriteAllText($req, $content, $utf8NoBom)
+        try {
+            $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicShellLaunch')
+            [void]$ev.Set()
+            $ev.Dispose()
+        } catch { }
+        exit 0
+    } catch { }
+}
+
+# Not elevated: start directly (never touches explorer.exe)
+if (-not $isAdmin) {
+    if ($Arguments) { Start-Process -FilePath $Target -ArgumentList $Arguments }
+    else { Start-Process -FilePath $Target }
+    exit 0
+}
+
+# Elevated &amp; Explorer is running (Classic Explorer mode)
+if (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue) {
+    if ($Arguments) { Start-Process -FilePath $Target -ArgumentList $Arguments }
+    else { Start-Process 'explorer.exe' -ArgumentList "`"$Target`"" }
+    exit 0
+}
+
+if ($Arguments) { Start-Process -FilePath $Target -ArgumentList $Arguments }
+else { Start-Process -FilePath $Target }
+</File>
+    <File path="C:\Windows\Setup\Scripts\Open-Path.ps1"># Open-Path.ps1 - opens folders in Files (or Terminal/Yazi fallback) and URIs directly without explorer.exe.
+param([Parameter(Mandatory)][string]$Path)
+$ErrorActionPreference = 'Continue'
+$S = 'C:\Windows\Setup\Scripts'
+$expanded = [Environment]::ExpandEnvironmentVariables($Path)
+
+# URI (ms-settings:, https:, ms-clock:, etc.) -&gt; launch directly via ShellExecute / Shell.exe
+if ($expanded -match '^[a-zA-Z][a-zA-Z0-9+.-]*:' -and $expanded -notmatch '^[a-zA-Z]:\\') {
+    if (Test-Path "$S\Launch-AsUser.ps1") { &amp; "$S\Launch-AsUser.ps1" -Target $expanded }
+    else { Start-Process $expanded }
+    exit 0
+}
+
+# Folder -&gt; prefer Files app (zero explorer.exe)
+$filesExe = Join-Path $env:LOCALAPPDATA 'Files\Files.App.Launcher.exe'
+if (Test-Path -LiteralPath $filesExe) {
+    if (Test-Path "$S\Launch-AsUser.ps1") { &amp; "$S\Launch-AsUser.ps1" -Target $filesExe -Arguments "`"$expanded`"" }
+    else { Start-Process -FilePath $filesExe -ArgumentList "`"$expanded`"" }
+    exit 0
+}
+
+# Fallback before Files finishes installing: Windows Terminal at that directory (with yazi if present)
+$wt = (Get-Command wt.exe -ErrorAction SilentlyContinue).Source
+if ($wt -and (Test-Path -LiteralPath $expanded -PathType Container)) {
+    $yazi = (Get-Command yazi.exe -ErrorAction SilentlyContinue).Source
+    $args = if ($yazi) { "-d `"$expanded`" yazi" } else { "-d `"$expanded`"" }
+    if (Test-Path "$S\Launch-AsUser.ps1") { &amp; "$S\Launch-AsUser.ps1" -Target $wt -Arguments $args }
+    else { Start-Process -FilePath $wt -ArgumentList $args }
+    exit 0
+}
+
+if (Test-Path "$S\Launch-AsUser.ps1") { &amp; "$S\Launch-AsUser.ps1" -Target $expanded }
+else { Start-Process $expanded }
+</File>
     <File path="C:\Windows\Setup\Scripts\Set-Bar.ps1"># Set-Bar.ps1 - switch between all 10 YASB and native Win32 AppBar layouts, toggle visibility, reload, or relaunch desktop.
 param(
     [string]$Layout,
@@ -10665,19 +10899,14 @@ function Is-Elevated {
 }
 
 function Start-Unelevated([string]$exe, [string]$arguments, [string]$lnkPath) {
-    if ((Is-Elevated) -and $lnkPath -and (Test-Path -LiteralPath $lnkPath)) {
-        Start-Process 'explorer.exe' -ArgumentList "`"$lnkPath`""
+    $launcher = Join-Path $here 'Launch-AsUser.ps1'
+    if (Test-Path -LiteralPath $launcher) {
+        if ($lnkPath -and (Test-Path -LiteralPath $lnkPath)) { &amp; $launcher -Target $lnkPath; return }
+        &amp; $launcher -Target $exe -Arguments $arguments
         return
     }
-    if (Is-Elevated) {
-        Start-Process 'explorer.exe' -ArgumentList "`"$exe`""
-        return
-    }
-    if ($arguments) {
-        Start-Process -FilePath $exe -ArgumentList $arguments
-    } else {
-        Start-Process -FilePath $exe
-    }
+    if ($arguments) { Start-Process -FilePath $exe -ArgumentList $arguments }
+    else { Start-Process -FilePath $exe }
 }
 
 function Invoke-Retile {
@@ -10720,11 +10949,7 @@ function Start-NativeBar([string]$edge) {
         return
     }
     Update-BarShortcut $exe "--edge $edge"
-    if ((Is-Elevated) -and (Test-Path -LiteralPath $yasbLnk)) {
-        Start-Process 'explorer.exe' -ArgumentList "`"$yasbLnk`""
-    } else {
-        Start-Process -FilePath $exe -ArgumentList "--edge $edge"
-    }
+    Start-Unelevated $exe "--edge $edge" $yasbLnk
 }
 
 function Apply-BarLayout([string]$name) {
@@ -12209,7 +12434,7 @@ function Restart-Desktop {
     }
     foreach ($n in 'komorebi', 'whkd', 'yasb') {
         $l = Join-Path $startup "$n.lnk"
-        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`""; Busy; Start-Sleep -Seconds 2 }   # via Explorer, so never elevated
+        if (Test-Path $l) { &amp; "$S\Launch-AsUser.ps1" -Target $l; Busy; Start-Sleep -Seconds 2 }   # unelevated, zero explorer.exe
     }
     Start-Sleep -Seconds 2
     $k = [bool](Get-Process komorebi -ErrorAction SilentlyContinue); $h = [bool](Get-Process whkd -ErrorAction SilentlyContinue)
@@ -12415,7 +12640,7 @@ while ($true) {
         'wu' { $note = Show-WindowsUpdate }
         'winutil' {
             $l = Join-Path ([Environment]::GetFolderPath('Programs')) 'WinUtil (Chris Titus Tech).lnk'
-            if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" } else { $note = 'WinUtil shortcut is missing. Run setup again.' }
+            if (Test-Path $l) { &amp; "$S\Launch-AsUser.ps1" -Target $l } else { $note = 'WinUtil shortcut is missing. Run setup again.' }
         }
         'log' { Start-Process notepad.exe "$S\firstlogon.log" }
     }
@@ -13956,7 +14181,7 @@ if ($Restart) {
         Start-Sleep -Milliseconds 500
         $l = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart\yasb.lnk'
         if (-not (Test-Path $l)) { $l = Join-Path ([Environment]::GetFolderPath('Startup')) 'yasb.lnk' }
-        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+        if (Test-Path $l) { &amp; "$PSScriptRoot\Launch-AsUser.ps1" -Target $l }
     }
 }
 if ($haveKey) { 'Weather is on.' } else { 'No weather key yet, so the weather is hidden.' }
@@ -14677,7 +14902,7 @@ class MenuForm : Form
 󰹑	Screenshot region	%ProgramFiles%\ShareX\ShareX.exe	-RectangleRegion
 󰍹	Screenshot full screen	%ProgramFiles%\ShareX\ShareX.exe	-PrintScreen
 󰖯	Screenshot active window	%ProgramFiles%\ShareX\ShareX.exe	-ActiveWindow
-󰉏	Open Screenshots folder	explorer.exe	%USERPROFILE%\Pictures\Screenshots
+󰉏	Open Screenshots folder	ps:Open-Path.ps1	%USERPROFILE%\Pictures\Screenshots
 󰅌	Clipboard history (Super+Ctrl+V)	$SCRIPTS\Win11 Magic Install Launcher.exe	--clipboard
 󰱼	Find a file (Everything)	%ProgramFiles%\Everything\Everything.exe	
 󰞅	Emoji picker	keys:	#.
@@ -14715,10 +14940,10 @@ class MenuForm : Form
 󰖕	Weather in the bar	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Page weather
 󰓅	Performance mode on/off (Super+Alt+P)	ps:Performance-Mode.ps1	toggle
 󰍹	Fix displays (layout &amp; refresh rate)	ps:Set-Displays.ps1	
-󰕾	Audio &amp; sound devices	explorer.exe	ms-settings:sound
-󰖔	Night light	explorer.exe	ms-settings:nightlight
-󰇄	Default apps	explorer.exe	ms-settings:defaultapps
-󰒓	Windows Settings	explorer.exe	ms-settings:
+󰕾	Audio &amp; sound devices	ps:Open-Path.ps1	ms-settings:sound
+󰖔	Night light	ps:Open-Path.ps1	ms-settings:nightlight
+󰇄	Default apps	ps:Open-Path.ps1	ms-settings:defaultapps
+󰒓	Windows Settings	ps:Open-Path.ps1	ms-settings:
 🛠️	WinUtil (Chris Titus Tech)	%APPDATA%\Microsoft\Windows\Start Menu\Programs\WinUtil (Chris Titus Tech).lnk	
 
 [install:Install]
@@ -14864,7 +15089,7 @@ try {
 foreach ($n in 'everything', 'sharex', 'flow') {
     $l = Join-Path $env:LOCALAPPDATA "CustomDesktop\Autostart\$n.lnk"
     if ($n -eq 'flow' -and -not $flowWasOn) { continue }
-    if ((Test-Path $l) -and -not (Get-Process ($(@{ everything = 'Everything'; sharex = 'ShareX'; flow = 'Flow.Launcher' })[$n]) -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+    if ((Test-Path $l) -and -not (Get-Process ($(@{ everything = 'Everything'; sharex = 'ShareX'; flow = 'Flow.Launcher' })[$n]) -ErrorAction SilentlyContinue)) { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $l }
 }
 $failed | ForEach-Object { "PROBLEM: $_" }
 </File>
@@ -15518,7 +15743,7 @@ try {
         New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
         $l = $wshPost.CreateShortcut('C:\ProgramData\CustomDesktop\Brightness.lnk')
         $l.TargetPath = $tt; $l.Arguments = '--All --Offset=0 --Panel'; $l.WindowStyle = 7; $l.Save()
-        if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$tt`"" }
+        if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { &amp; "$S\Launch-AsUser.ps1" -Target $tt }
     }
     $wtFile = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
     if (Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe") {
@@ -15626,7 +15851,7 @@ if ($later.Desktop) {
             Write-Host "desktop: $n switched on"
         }
         $proc = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = 'yasb'; flow = 'Flow.Launcher' }[$n]
-        if (-not (Get-Process $proc -ErrorAction SilentlyContinue)) { Start-Process explorer.exe -ArgumentList "`"$lnkPath`"" }
+        if (-not (Get-Process $proc -ErrorAction SilentlyContinue)) { &amp; "$S\Launch-AsUser.ps1" -Target $lnkPath }
     }
     if ($nativeBar) {
         Get-Process -Name 'yasb' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -15640,7 +15865,7 @@ if ($later.Desktop) {
                 $barLnk = Join-Path $startup 'yasb.lnk'
                 if (Test-Path $barExe) {
                     $l = $wsh.CreateShortcut($barLnk); $l.TargetPath = $barExe; $l.Arguments = "--edge $edge"; $l.WindowStyle = 7; $l.Save()
-                    Start-Process explorer.exe -ArgumentList "`"$barLnk`""
+                    &amp; "$S\Launch-AsUser.ps1" -Target $barLnk
                 } else {
                     $failed.Add('Desktop: Win11 Magic Install Bar.exe is missing (Win11 Magic Install app &gt; Run setup again)')
                 }
@@ -16327,8 +16552,8 @@ Read-Host 'Press Enter to close'
 # Apps
 win + return            : Start-Process wt # terminal
 win + b                 : Start-Process 'https://duckduckgo.com' # browser
-win + e                 : if (Test-Path "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe") { Start-Process "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe" } else { Start-Process explorer } # file manager (Files)
-win + shift + f         : if (Test-Path "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe") { Start-Process "$Env:LOCALAPPDATA\Files\Files.App.Launcher.exe" } else { Start-Process explorer } # file manager (Files)
+win + e                 : &amp; C:\Windows\Setup\Scripts\Open-Path.ps1 "$Env:USERPROFILE" # file manager (Files / Terminal)
+win + shift + f         : &amp; C:\Windows\Setup\Scripts\Open-Path.ps1 "$Env:USERPROFILE" # file manager (Files / Terminal)
 win + shift + e         : Start-Process wt -ArgumentList 'yazi' # terminal file manager (Yazi)
 win + shift + t         : if (Get-Command btop.exe -ErrorAction SilentlyContinue) { Start-Process wt -ArgumentList 'btop' } else { Start-Process taskmgr } # activity monitor (btop / Task Manager)
 win + k                 : &amp; 'C:\Windows\Setup\Scripts\Win11 Magic Install Keybinds.exe' # show all keybindings

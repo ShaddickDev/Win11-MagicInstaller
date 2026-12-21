@@ -21,6 +21,16 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
+[ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IApplicationActivationManager
+{
+    int ActivateApplication([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+        [In, MarshalAs(UnmanagedType.LPWStr)] string arguments, [In] uint options, [Out] out uint processId);
+}
+
+[ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
+class ApplicationActivationManager { }
+
 static class LauncherApp
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -550,7 +560,7 @@ class LauncherForm : Form
                     if (p.Length < 2) continue;
                     string name = p[0].Trim(), appId = p[1].Trim();
                     if (name.Length == 0 || appId.Length == 0 || IsNoiseShortcut(name) || !seen.Add(name)) continue;
-                    AddEntry(new LaunchEntry { Kind = "uwp", Glyph = "\U000F003B", Title = name, Sub = "App", Target = "explorer.exe", Args = "shell:AppsFolder\\" + appId });
+                    AddEntry(new LaunchEntry { Kind = "uwp", Glyph = "\U000F003B", Title = name, Sub = "App", Target = appId, Args = "" });
                 }
             }
         }
@@ -559,14 +569,14 @@ class LauncherForm : Form
 
         // Core system & Windows tools always reachable even before Start indexing finishes
         AddBuiltin(seen, "\U000F018D", "Terminal", "wt.exe", "");
-        AddBuiltin(seen, "\U000F024B", "Files", ExpandOr("%LOCALAPPDATA%\\Files\\Files.App.Launcher.exe", "explorer.exe"), "");
+        AddBuiltin(seen, "\U000F024B", "Files", ExpandOr("%LOCALAPPDATA%\\Files\\Files.App.Launcher.exe", "wt.exe"), "");
         AddBuiltin(seen, "\U000F03D8", "Themes", Path.Combine(scriptsDir, "Win11 Magic Install Themes.exe"), "--center");
         AddBuiltin(seen, "\U000F035C", "System Menu", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "");
         AddBuiltin(seen, "\U000F0928", "Quick Settings (Wi-Fi / BT / Notifications)", Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe"), "");
         AddBuiltin(seen, "\U000F0E09", "Bar Layout & Edge", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "bar");
         AddBuiltin(seen, "\U000F030C", "Keybindings", Path.Combine(scriptsDir, "Win11 Magic Install Keybinds.exe"), "");
         AddBuiltin(seen, "\U000F0E09", "Next Wallpaper", "conhost.exe", "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scriptsDir, "Next-Wallpaper.ps1") + "\"");
-        AddBuiltin(seen, "\U000F0493", "Windows Settings", "explorer.exe", "ms-settings:");
+        AddBuiltin(seen, "\U000F0493", "Windows Settings", "ms-settings:", "");
         AddBuiltin(seen, "\U000F04D9", "Activity / Task Manager", "taskmgr.exe", "");
         AddBuiltin(seen, "\U000F0425", "System Power Menu", Path.Combine(scriptsDir, "Win11 Magic Install Menu.exe"), "system");
 
@@ -1008,10 +1018,39 @@ class LauncherForm : Form
                 else ShowWindow(it.Hwnd, 5);
                 LauncherApp.SetForegroundWindow(it.Hwnd);
             }
+            else if (it.Kind == "uwp")
+            {
+                BumpMru(it.Title);
+                try
+                {
+                    IApplicationActivationManager aam = (IApplicationActivationManager)new ApplicationActivationManager();
+                    uint pid;
+                    aam.ActivateApplication(it.Target, null, 0, out pid);
+                }
+                catch
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", "shell:AppsFolder\\" + it.Target) { UseShellExecute = true });
+                }
+            }
             else if (it.Kind == "file")
             {
-                if (openFolder) Process.Start("explorer.exe", "/select,\"" + it.Target + "\"");
-                else Process.Start(new ProcessStartInfo(it.Target) { UseShellExecute = true });
+                string filesExe = ExpandOr("%LOCALAPPDATA%\\Files\\Files.App.Launcher.exe", "");
+                if (openFolder)
+                {
+                    string dir = Directory.Exists(it.Target) ? it.Target : (Path.GetDirectoryName(it.Target) ?? it.Target);
+                    if (filesExe.Length > 0 && File.Exists(filesExe))
+                        Process.Start(new ProcessStartInfo(filesExe, "\"" + dir + "\"") { UseShellExecute = true });
+                    else
+                        Process.Start("explorer.exe", "/select,\"" + it.Target + "\"");
+                }
+                else if (Directory.Exists(it.Target) && filesExe.Length > 0 && File.Exists(filesExe))
+                {
+                    Process.Start(new ProcessStartInfo(filesExe, "\"" + it.Target + "\"") { UseShellExecute = true });
+                }
+                else
+                {
+                    Process.Start(new ProcessStartInfo(it.Target) { UseShellExecute = true });
+                }
             }
             else if (it.Kind == "cmd")
             {
