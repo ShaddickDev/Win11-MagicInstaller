@@ -6391,6 +6391,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -6704,6 +6705,23 @@ sealed class BarController : ApplicationContext
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxLen);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    struct MEMORYSTATUSEX
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 
     public readonly string ScriptsDir;
     public readonly string StateDir;
@@ -6721,6 +6739,7 @@ sealed class BarController : ApplicationContext
     System.Windows.Forms.Timer uiTimer;
     System.Threading.Timer komoTimer;
     int pollingKomo;
+    int fetchingWeather;
     volatile bool exiting;
 
     public BarTheme Theme = new BarTheme();
@@ -6730,6 +6749,30 @@ sealed class BarController : ApplicationContext
     public string ActiveTitle = "";
     public string BellGlyph = "\U000F009A";
     public bool NetworkUp = true;
+
+    // YASB-parity live telemetry, weather, media, and inline popups
+    public int CpuPct;
+    public int RamPct;
+    public bool HasBattery;
+    public int BatteryPct;
+    public bool BatteryCharging;
+    public string MediaTitle = "";
+    public bool WeatherEnabled;
+    public string WeatherTemp = "";
+    public string WeatherIcon = "\U000F0590";
+    public string WeatherLocation = "";
+    public string WeatherCondition = "";
+    public string WeatherFeels = "";
+    public string WeatherHumidity = "";
+    public string WeatherWind = "";
+    public string WeatherRain = "";
+    public string WeatherHiLo = "";
+
+    long prevIdle, prevKernel, prevUser;
+    bool haveCpuSample;
+    DateTime lastWeatherFetch = DateTime.MinValue;
+    Form activePopup;
+    string activePopupKind = "";
 
     DateTime lastThemeStamp = DateTime.MinValue;
     DateTime lastCurrentStamp = DateTime.MinValue;
@@ -6766,6 +6809,9 @@ sealed class BarController : ApplicationContext
         ReadBell(true);
         UpdateNetwork();
         UpdateActiveWindow();
+        UpdateSysStats();
+        UpdateMedia();
+        TriggerWeatherFetch(true);
 
         if (!BarHidden) RebuildBars();
 
@@ -6903,12 +6949,25 @@ sealed class BarController : ApplicationContext
             if (ReadBell(false)) dirty = true;
         }
 
+        // System stats (CPU/RAM/Battery) &amp; Media every ~2s
+        if ((uiTickCount % 17) == 0)
+        {
+            if (UpdateSysStats()) dirty = true;
+            if (UpdateMedia()) dirty = true;
+        }
+
         // Network state every ~5s
         if ((uiTickCount % 42) == 0)
         {
             bool prevNet = NetworkUp;
             UpdateNetwork();
             if (NetworkUp != prevNet) dirty = true;
+        }
+
+        // Weather refresh every 15 minutes
+        if ((uiTickCount % 250) == 0)
+        {
+            TriggerWeatherFetch(false);
         }
 
         // Clock refresh every ~5s
@@ -6919,12 +6978,16 @@ sealed class BarController : ApplicationContext
 
     void ReloadAll()
     {
+        ClosePopup();
         Theme = BarTheme.Load(StateDir, ScriptsDir);
         CaptureThemeStamps();
         Edge = ResolveEdge();
         BarHidden = File.Exists(HiddenFlag);
         ReadBell(true);
         UpdateNetwork();
+        UpdateSysStats();
+        UpdateMedia();
+        TriggerWeatherFetch(true);
         if (BarHidden) DestroyBars();
         else RebuildBars();
     }
@@ -7018,6 +7081,258 @@ sealed class BarController : ApplicationContext
             NetworkUp = up;
         }
         catch { }
+    }
+
+    bool UpdateSysStats()
+    {
+        bool changed = false;
+        try
+        {
+            long idle, kernel, user;
+            if (GetSystemTimes(out idle, out kernel, out user))
+            {
+                if (haveCpuSample)
+                {
+                    long di = idle - prevIdle;
+                    long dk = kernel - prevKernel;
+                    long du = user - prevUser;
+                    long tot = dk + du;
+                    if (tot &gt; 0)
+                    {
+                        int pct = (int)Math.Round(100.0 * (tot - di) / tot);
+                        if (pct &lt; 0) pct = 0;
+                        if (pct &gt; 100) pct = 100;
+                        if (pct != CpuPct) { CpuPct = pct; changed = true; }
+                    }
+                }
+                prevIdle = idle; prevKernel = kernel; prevUser = user;
+                haveCpuSample = true;
+            }
+        }
+        catch { }
+        try
+        {
+            MEMORYSTATUSEX mem = new MEMORYSTATUSEX();
+            mem.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+            if (GlobalMemoryStatusEx(ref mem))
+            {
+                int r = (int)mem.dwMemoryLoad;
+                if (r != RamPct) { RamPct = r; changed = true; }
+            }
+        }
+        catch { }
+        try
+        {
+            PowerStatus ps = SystemInformation.PowerStatus;
+            bool hasBat = (ps.BatteryChargeStatus &amp; BatteryChargeStatus.NoSystemBattery) == 0
+                &amp;&amp; ps.BatteryLifePercent &gt;= 0f &amp;&amp; ps.BatteryLifePercent &lt;= 1f;
+            int bp = hasBat ? (int)Math.Round(ps.BatteryLifePercent * 100f) : 0;
+            bool chg = hasBat &amp;&amp; ps.PowerLineStatus == PowerLineStatus.Online;
+            if (hasBat != HasBattery || bp != BatteryPct || chg != BatteryCharging)
+            {
+                HasBattery = hasBat; BatteryPct = bp; BatteryCharging = chg;
+                changed = true;
+            }
+        }
+        catch { }
+        return changed;
+    }
+
+    bool UpdateMedia()
+    {
+        string found = "";
+        try
+        {
+            string[] players = new string[] { "Spotify", "AppleMusic", "TIDAL", "vlc", "foobar2000", "MusicBee", "Microsoft.Media.Player" };
+            for (int i = 0; i &lt; players.Length &amp;&amp; found.Length == 0; i++)
+            {
+                Process[] procs = Process.GetProcessesByName(players[i]);
+                for (int j = 0; j &lt; procs.Length; j++)
+                {
+                    try
+                    {
+                        string t = (procs[j].MainWindowTitle ?? "").Trim();
+                        if (t.Length &gt; 0 &amp;&amp; !string.Equals(t, "Spotify", StringComparison.OrdinalIgnoreCase)
+                            &amp;&amp; !string.Equals(t, "Spotify Free", StringComparison.OrdinalIgnoreCase)
+                            &amp;&amp; !string.Equals(t, "Spotify Premium", StringComparison.OrdinalIgnoreCase)
+                            &amp;&amp; !string.Equals(t, "VLC media player", StringComparison.OrdinalIgnoreCase))
+                        {
+                            found = t.Replace(" - VLC media player", "");
+                            break;
+                        }
+                    }
+                    catch { }
+                    finally { try { procs[j].Dispose(); } catch { } }
+                }
+            }
+            if (found.Length == 0)
+            {
+                string[] browsers = new string[] { "chrome", "msedge", "firefox", "brave", "zen", "vivaldi" };
+                for (int i = 0; i &lt; browsers.Length &amp;&amp; found.Length == 0; i++)
+                {
+                    Process[] procs = Process.GetProcessesByName(browsers[i]);
+                    for (int j = 0; j &lt; procs.Length; j++)
+                    {
+                        try
+                        {
+                            string t = (procs[j].MainWindowTitle ?? "").Trim();
+                            if (t.IndexOf("YouTube Music", StringComparison.OrdinalIgnoreCase) &gt;= 0
+                                || t.IndexOf(" - YouTube", StringComparison.OrdinalIgnoreCase) &gt;= 0
+                                || t.IndexOf("SoundCloud", StringComparison.OrdinalIgnoreCase) &gt;= 0)
+                            {
+                                found = Regex.Replace(t, @"\s*-\s*(YouTube Music|YouTube|Google Chrome|Mozilla Firefox|Brave|Microsoft Edge).*$", "", RegexOptions.IgnoreCase).Trim();
+                                if (found.Length &gt; 0) break;
+                            }
+                        }
+                        catch { }
+                        finally { try { procs[j].Dispose(); } catch { } }
+                    }
+                }
+            }
+        }
+        catch { }
+        if (found.Length &gt; 34) found = found.Substring(0, 33) + "\u2026";
+        if (found != MediaTitle) { MediaTitle = found; return true; }
+        return false;
+    }
+
+    static string GetUserOrProcessEnv(string name)
+    {
+        string v = Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User);
+        if (string.IsNullOrEmpty(v)) v = Environment.GetEnvironmentVariable(name);
+        return (v ?? "").Trim();
+    }
+
+    public void TriggerWeatherFetch(bool force)
+    {
+        string key = GetUserOrProcessEnv("YASB_WEATHER_API_KEY");
+        if (string.IsNullOrEmpty(key))
+        {
+            if (WeatherEnabled) { WeatherEnabled = false; WeatherTemp = ""; RedrawAll(); }
+            return;
+        }
+        WeatherEnabled = true;
+        if (!force &amp;&amp; (DateTime.UtcNow - lastWeatherFetch).TotalMinutes &lt; 14) return;
+        if (Interlocked.Exchange(ref fetchingWeather, 1) != 0) return;
+
+        string loc = GetUserOrProcessEnv("YASB_WEATHER_LOCATION");
+        if (string.IsNullOrEmpty(loc)) loc = "auto:ip";
+
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+                string url = "https://api.weatherapi.com/v1/forecast.json?key=" + Uri.EscapeDataString(key)
+                    + "&amp;q=" + Uri.EscapeDataString(loc) + "&amp;days=1&amp;aqi=no&amp;alerts=no";
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Timeout = 10000;
+                req.ReadWriteTimeout = 10000;
+                req.UserAgent = "Win11MagicBar/2.0";
+                string body = "";
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    body = sr.ReadToEnd();
+
+                Dictionary&lt;string, object&gt; root = MiniJson.Parse(body) as Dictionary&lt;string, object&gt;;
+                if (root != null)
+                {
+                    Dictionary&lt;string, object&gt; cur = root.ContainsKey("current") ? root["current"] as Dictionary&lt;string, object&gt; : null;
+                    Dictionary&lt;string, object&gt; locObj = root.ContainsKey("location") ? root["location"] as Dictionary&lt;string, object&gt; : null;
+                    if (cur != null)
+                    {
+                        int tempC = GetInt(cur, "temp_c", 0);
+                        int feelsC = GetInt(cur, "feelslike_c", tempC);
+                        int hum = GetInt(cur, "humidity", 0);
+                        int wind = GetInt(cur, "wind_kph", 0);
+                        int isDay = GetInt(cur, "is_day", 1);
+                        string condText = "";
+                        Dictionary&lt;string, object&gt; condObj = cur.ContainsKey("condition") ? cur["condition"] as Dictionary&lt;string, object&gt; : null;
+                        if (condObj != null &amp;&amp; condObj.ContainsKey("text") &amp;&amp; condObj["text"] != null)
+                            condText = condObj["text"].ToString();
+                        string city = (locObj != null &amp;&amp; locObj.ContainsKey("name") &amp;&amp; locObj["name"] != null) ? locObj["name"].ToString() : loc;
+
+                        string rain = "";
+                        string hilo = "";
+                        Dictionary&lt;string, object&gt; fc = root.ContainsKey("forecast") ? root["forecast"] as Dictionary&lt;string, object&gt; : null;
+                        List&lt;object&gt; fdays = GetList(fc, "forecastday");
+                        if (fdays != null &amp;&amp; fdays.Count &gt; 0)
+                        {
+                            Dictionary&lt;string, object&gt; d0 = fdays[0] as Dictionary&lt;string, object&gt;;
+                            Dictionary&lt;string, object&gt; dayObj = (d0 != null &amp;&amp; d0.ContainsKey("day")) ? d0["day"] as Dictionary&lt;string, object&gt; : null;
+                            if (dayObj != null)
+                            {
+                                rain = GetInt(dayObj, "daily_chance_of_rain", 0) + "%";
+                                hilo = GetInt(dayObj, "maxtemp_c", tempC) + "\u00B0 / " + GetInt(dayObj, "mintemp_c", tempC) + "\u00B0";
+                            }
+                        }
+
+                        WeatherTemp = tempC + "\u00B0";
+                        WeatherIcon = PickWeatherGlyph(condText, isDay != 0);
+                        WeatherLocation = city;
+                        WeatherCondition = condText;
+                        WeatherFeels = feelsC + "\u00B0C";
+                        WeatherHumidity = hum + "%";
+                        WeatherWind = wind + " km/h";
+                        WeatherRain = rain;
+                        WeatherHiLo = hilo;
+                        lastWeatherFetch = DateTime.UtcNow;
+
+                        BarForm first = null;
+                        lock (barsLock) { if (bars.Count &gt; 0) first = bars[0]; }
+                        if (!exiting &amp;&amp; first != null &amp;&amp; !first.IsDisposed &amp;&amp; first.IsHandleCreated)
+                        {
+                            try { first.BeginInvoke(new MethodInvoker(delegate { RedrawAll(); })); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref fetchingWeather, 0); }
+        });
+    }
+
+    static string PickWeatherGlyph(string cond, bool isDay)
+    {
+        string c = (cond ?? "").ToLowerInvariant();
+        if (c.Contains("thunder") || c.Contains("storm")) return "\U000F0593";
+        if (c.Contains("snow") || c.Contains("blizzard") || c.Contains("sleet")) return "\U000F0598";
+        if (c.Contains("rain") || c.Contains("drizzle") || c.Contains("shower")) return "\U000F0597";
+        if (c.Contains("fog") || c.Contains("mist")) return "\U000F0591";
+        if (c.Contains("cloud") || c.Contains("overcast")) return isDay ? "\U000F0595" : "\U000F0F31";
+        return isDay ? "\U000F0599" : "\U000F0594";
+    }
+
+    public void ClosePopup()
+    {
+        if (activePopup != null)
+        {
+            try { if (!activePopup.IsDisposed) activePopup.Close(); } catch { }
+            activePopup = null;
+            activePopupKind = "";
+        }
+    }
+
+    public void TogglePopup(string kind, BarForm ownerBar, Rectangle zoneRect)
+    {
+        if (activePopup != null &amp;&amp; !activePopup.IsDisposed &amp;&amp; activePopupKind == kind)
+        {
+            ClosePopup();
+            return;
+        }
+        ClosePopup();
+        Point anchor = ownerBar.PointToScreen(new Point(zoneRect.Left + zoneRect.Width / 2, zoneRect.Top + zoneRect.Height / 2));
+        Screen scr = Screen.FromPoint(anchor);
+        Form f = null;
+        if (kind == "calendar") f = new BarCalendarForm(this, anchor, scr);
+        else if (kind == "weather") f = new BarWeatherForm(this, anchor, scr);
+        else if (kind == "home") f = new BarHomeForm(this, anchor, scr);
+        if (f == null) return;
+        activePopup = f;
+        activePopupKind = kind;
+        f.FormClosed += delegate { if (activePopup == f) { activePopup = null; activePopupKind = ""; } };
+        f.Show();
+        f.Activate();
     }
 
     void PollKomorebiCallback(object state)
@@ -7277,6 +7592,7 @@ sealed class BarController : ApplicationContext
     {
         if (exiting) return;
         exiting = true;
+        ClosePopup();
         try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
         if (uiTimer != null) { uiTimer.Stop(); uiTimer.Dispose(); uiTimer = null; }
         if (komoTimer != null) { komoTimer.Dispose(); komoTimer = null; }
@@ -7312,6 +7628,9 @@ sealed class BarForm : Form
     const byte VK_VOLUME_MUTE = 0xAD;
     const byte VK_VOLUME_DOWN = 0xAE;
     const byte VK_VOLUME_UP = 0xAF;
+    const byte VK_MEDIA_NEXT = 0xB0;
+    const byte VK_MEDIA_PREV = 0xB1;
+    const byte VK_MEDIA_PLAY_PAUSE = 0xB3;
 
     [StructLayout(LayoutKind.Sequential)]
     struct RECT { public int left, top, right, bottom; }
@@ -7591,6 +7910,10 @@ sealed class BarForm : Form
             if (e.Button == MouseButtons.Right) ctrl.RunTool("Win11 Magic Install Menu.exe", "bar");
             else if (e.Button == MouseButtons.Left) ctrl.RunTool("Win11 Magic Install Menu.exe", "");
         }
+        else if (z.Id == "home")
+        {
+            if (e.Button == MouseButtons.Left) ctrl.TogglePopup("home", this, z.Rect);
+        }
         else if (z.Id.StartsWith("ws:"))
         {
             if (e.Button == MouseButtons.Left) ctrl.RunKomorebic("focus-workspace " + z.WorkspaceIdx);
@@ -7599,6 +7922,29 @@ sealed class BarForm : Form
         {
             if (e.Button == MouseButtons.Right) ctrl.RunKomorebic("cycle-layout previous");
             else ctrl.RunKomorebic("cycle-layout next");
+        }
+        else if (z.Id == "media_prev")
+        {
+            if (e.Button == MouseButtons.Left) ctrl.VolumeKey(VK_MEDIA_PREV);
+        }
+        else if (z.Id == "media_play" || z.Id == "media_title")
+        {
+            if (e.Button == MouseButtons.Right) ctrl.VolumeKey(VK_MEDIA_NEXT);
+            else if (e.Button == MouseButtons.Left) ctrl.VolumeKey(VK_MEDIA_PLAY_PAUSE);
+        }
+        else if (z.Id == "media_next")
+        {
+            if (e.Button == MouseButtons.Left) ctrl.VolumeKey(VK_MEDIA_NEXT);
+        }
+        else if (z.Id == "sysstats")
+        {
+            if (e.Button == MouseButtons.Right) ctrl.RunScript("Performance-Mode.ps1", "");
+            else if (e.Button == MouseButtons.Left) ctrl.OpenUrl("taskmgr.exe");
+        }
+        else if (z.Id == "weather")
+        {
+            if (e.Button == MouseButtons.Right) ctrl.TriggerWeatherFetch(true);
+            else if (e.Button == MouseButtons.Left) ctrl.TogglePopup("weather", this, z.Rect);
         }
         else if (z.Id == "volume")
         {
@@ -7639,7 +7985,8 @@ sealed class BarForm : Form
         }
         else if (z.Id == "clock")
         {
-            if (e.Button == MouseButtons.Left) ctrl.OpenUrl("ms-clock:");
+            if (e.Button == MouseButtons.Right) ctrl.OpenUrl("ms-clock:");
+            else if (e.Button == MouseButtons.Left) ctrl.TogglePopup("calendar", this, z.Rect);
         }
     }
 
@@ -7694,7 +8041,12 @@ sealed class BarForm : Form
         // Omarchy menu button
         int menuW = S(30);
         DrawZone(g, t, new Rectangle(lx, 0, menuW, H), "menu", "\U000F035C", fIcon, t.Accent, false, true, -1);
-        lx += menuW + S(4);
+        lx += menuW + S(2);
+
+        // Quick folders / Home menu (matches YASB home widget)
+        int homeW = S(26);
+        DrawZone(g, t, new Rectangle(lx, 0, homeW, H), "home", "\U000F02DC", fIcon, t.Sub, false, false, -1);
+        lx += homeW + S(2);
 
         // Active layout badge
         int layW = S(42);
@@ -7759,12 +8111,52 @@ sealed class BarForm : Form
         using (Pen sep = new Pen(t.Border, 1)) g.DrawLine(sep, rx, S(7), rx, H - S(7));
         rx -= S(6);
 
-        // Clock
+        // Clock (left-click: inline Calendar popup, right-click: Windows Clock)
         string clk = DateTime.Now.ToString("ddd d MMM HH:mm");
         int clkW = TextRenderer.MeasureText(g, clk, fBold).Width + S(14);
         rx -= clkW;
         DrawZone(g, t, new Rectangle(rx, 0, clkW, H), "clock", clk, fBold, t.Fg, false, false, -1);
-        rx -= S(8);
+        rx -= S(4);
+
+        // Weather readout (shares YASB_WEATHER_API_KEY / Set-Weather.ps1; hidden if no key set)
+        if (ctrl.WeatherEnabled &amp;&amp; !string.IsNullOrEmpty(ctrl.WeatherTemp))
+        {
+            string wt = ctrl.WeatherIcon + " " + ctrl.WeatherTemp;
+            int wtW = TextRenderer.MeasureText(g, wt, fText).Width + S(14);
+            rx -= wtW;
+            DrawZone(g, t, new Rectangle(rx, 0, wtW, H), "weather", wt, fText, t.Accent, false, false, -1);
+            rx -= S(4);
+        }
+
+        // Live CPU / RAM / Battery stats pill
+        string statTxt = "CPU " + ctrl.CpuPct + "%  RAM " + ctrl.RamPct + "%"
+            + (ctrl.HasBattery ? ("  " + (ctrl.BatteryCharging ? "\u26A1" : "") + ctrl.BatteryPct + "%") : "");
+        int statW = TextRenderer.MeasureText(g, statTxt, fSmall).Width + S(12);
+        if (rx - statW &gt; lx + S(80))
+        {
+            rx -= statW;
+            DrawZone(g, t, new Rectangle(rx, 0, statW, H), "sysstats", statTxt, fSmall, t.Sub, false, false, -1);
+            rx -= S(6);
+        }
+
+        // Now Playing / Media pill when media player is active
+        if (!string.IsNullOrEmpty(ctrl.MediaTitle) &amp;&amp; rx &gt; lx + S(180))
+        {
+            int nextW = S(20); rx -= nextW;
+            DrawZone(g, t, new Rectangle(rx, 0, nextW, H), "media_next", "\U000F04AD", fIcon, t.Sub, false, false, -1);
+            int playW = S(20); rx -= playW;
+            DrawZone(g, t, new Rectangle(rx, 0, playW, H), "media_play", "\U000F040E", fIcon, t.Accent, false, false, -1);
+            int prevW = S(20); rx -= prevW;
+            DrawZone(g, t, new Rectangle(rx, 0, prevW, H), "media_prev", "\U000F04AE", fIcon, t.Sub, false, false, -1);
+            string mt = "\u266A " + ctrl.MediaTitle;
+            int mtW = Math.Min(S(210), TextRenderer.MeasureText(g, mt, fSmall).Width + S(10));
+            if (rx - mtW &gt; lx + S(40))
+            {
+                rx -= mtW;
+                DrawZone(g, t, new Rectangle(rx, 0, mtW, H), "media_title", mt, fSmall, t.Fg, false, false, -1);
+            }
+            rx -= S(6);
+        }
 
         // Active window title in remaining middle space (horizontal only)
         if (rx &gt; lx + S(60) &amp;&amp; !string.IsNullOrEmpty(ctrl.ActiveTitle))
@@ -7785,6 +8177,11 @@ sealed class BarForm : Form
         int itemH = S(32);
         DrawZone(g, t, new Rectangle(0, ty, W, itemH), "menu", "\U000F035C", fIcon, t.Accent, false, true, -1);
         ty += itemH + S(2);
+
+        // Quick folders / Home button
+        int homeH = S(24);
+        DrawZone(g, t, new Rectangle(0, ty, W, homeH), "home", "\U000F02DC", fIcon, t.Sub, false, false, -1);
+        ty += homeH + S(2);
 
         // Active layout badge
         int layH = S(24);
@@ -7847,6 +8244,35 @@ sealed class BarForm : Form
         using (Pen sep = new Pen(t.Border, 1)) g.DrawLine(sep, S(8), by, W - S(8), by);
         by -= S(6);
 
+        // Weather readout (vertical compact)
+        if (ctrl.WeatherEnabled &amp;&amp; !string.IsNullOrEmpty(ctrl.WeatherTemp))
+        {
+            int wtH = S(22);
+            by -= wtH;
+            if (by &gt; ty + S(40))
+                DrawZone(g, t, new Rectangle(0, by, W, wtH), "weather", ctrl.WeatherTemp, fSmall, t.Accent, false, false, -1);
+            by -= S(2);
+        }
+
+        // Compact CPU/RAM readout (vertical)
+        int stH = S(28);
+        by -= stH;
+        if (by &gt; ty + S(44))
+        {
+            Rectangle sr = new Rectangle(0, by, W, stH);
+            zones.Add(new HitZone { Rect = sr, Id = "sysstats", WorkspaceIdx = -1 });
+            if (hoveredId == "sysstats")
+            {
+                using (SolidBrush br = new SolidBrush(t.Hover))
+                    g.FillRectangle(br, sr.X + 2, sr.Y + 1, sr.Width - 4, sr.Height - 2);
+            }
+            TextRenderer.DrawText(g, "C" + ctrl.CpuPct, fSmall, new Rectangle(0, by + S(1), W, S(13)), t.Sub,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, "R" + ctrl.RamPct, fSmall, new Rectangle(0, by + S(14), W, S(13)), t.Sub,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+        by -= S(2);
+
         // Stacked HH / mm clock
         DateTime now = DateTime.Now;
         int clkH = S(36);
@@ -7876,6 +8302,307 @@ sealed class BarForm : Form
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
         }
         base.Dispose(disposing);
+    }
+}
+
+// ---- Shared helper for themed frameless bar popups anchored to any edge (Top/Bottom/Left/Right)
+static class PopupPlacement
+{
+    public static Point Compute(BarEdge edge, Point anchor, Size popupSize, Screen scr)
+    {
+        Rectangle wa = scr.WorkingArea;
+        int gap = 6;
+        int x, y;
+        if (edge == BarEdge.Top)
+        {
+            x = anchor.X - popupSize.Width / 2;
+            y = wa.Top + gap;
+        }
+        else if (edge == BarEdge.Bottom)
+        {
+            x = anchor.X - popupSize.Width / 2;
+            y = wa.Bottom - popupSize.Height - gap;
+        }
+        else if (edge == BarEdge.Left)
+        {
+            x = wa.Left + gap;
+            y = anchor.Y - popupSize.Height / 2;
+        }
+        else
+        {
+            x = wa.Right - popupSize.Width - gap;
+            y = anchor.Y - popupSize.Height / 2;
+        }
+        if (x &lt; wa.Left + gap) x = wa.Left + gap;
+        if (x + popupSize.Width &gt; wa.Right - gap) x = wa.Right - popupSize.Width - gap;
+        if (y &lt; wa.Top + gap) y = wa.Top + gap;
+        if (y + popupSize.Height &gt; wa.Bottom - gap) y = wa.Bottom - popupSize.Height - gap;
+        return new Point(x, y);
+    }
+}
+
+sealed class BarCalendarForm : Form
+{
+    readonly BarController ctrl;
+    DateTime viewMonth;
+    Label monthLbl;
+    Panel gridPanel;
+    readonly Font fTitle, fBody, fSmall;
+
+    public BarCalendarForm(BarController controller, Point anchor, Screen scr)
+    {
+        ctrl = controller;
+        viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+        BarTheme t = ctrl.Theme;
+
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = t.Bg;
+        ForeColor = t.Fg;
+        Size = new Size(276, 254);
+        Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
+        KeyPreview = true;
+        DoubleBuffered = true;
+
+        fTitle = new Font("Segoe UI", 10f, FontStyle.Bold);
+        fBody = new Font("Segoe UI", 8.8f, FontStyle.Regular);
+        fSmall = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+
+        Paint += delegate(object s, PaintEventArgs pe)
+        {
+            using (Pen p = new Pen(t.Border, 1))
+                pe.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+        };
+        KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
+        Deactivate += delegate { Close(); };
+
+        Button prevBtn = MakeNavBtn("\u25C0", new Point(10, 10), t);
+        prevBtn.Click += delegate { viewMonth = viewMonth.AddMonths(-1); RebuildGrid(); };
+        Controls.Add(prevBtn);
+
+        monthLbl = new Label();
+        monthLbl.Font = fTitle;
+        monthLbl.ForeColor = t.Fg;
+        monthLbl.BackColor = Color.Transparent;
+        monthLbl.TextAlign = ContentAlignment.MiddleCenter;
+        monthLbl.SetBounds(40, 10, 140, 26);
+        Controls.Add(monthLbl);
+
+        Button nextBtn = MakeNavBtn("\u25B6", new Point(182, 10), t);
+        nextBtn.Click += delegate { viewMonth = viewMonth.AddMonths(1); RebuildGrid(); };
+        Controls.Add(nextBtn);
+
+        Button todayBtn = MakeNavBtn("Today", new Point(214, 10), t);
+        todayBtn.Width = 52;
+        todayBtn.Click += delegate { viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1); RebuildGrid(); };
+        Controls.Add(todayBtn);
+
+        gridPanel = new Panel();
+        gridPanel.BackColor = t.Bg;
+        gridPanel.SetBounds(10, 44, 256, 200);
+        Controls.Add(gridPanel);
+
+        RebuildGrid();
+    }
+
+    Button MakeNavBtn(string text, Point loc, BarTheme t)
+    {
+        Button b = new Button();
+        b.Text = text;
+        b.Font = fSmall;
+        b.FlatStyle = FlatStyle.Flat;
+        b.FlatAppearance.BorderColor = t.Border;
+        b.FlatAppearance.MouseOverBackColor = t.Hover;
+        b.BackColor = t.Bg2;
+        b.ForeColor = t.Fg;
+        b.SetBounds(loc.X, loc.Y, 26, 26);
+        b.TabStop = false;
+        return b;
+    }
+
+    void RebuildGrid()
+    {
+        BarTheme t = ctrl.Theme;
+        monthLbl.Text = viewMonth.ToString("MMMM yyyy");
+        gridPanel.Controls.Clear();
+
+        string[] hdr = new string[] { "Wk", "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
+        int cellW = 32;
+        int cellH = 26;
+        for (int c = 0; c &lt; 8; c++)
+        {
+            Label l = new Label();
+            l.Text = hdr[c];
+            l.Font = fSmall;
+            l.ForeColor = (c == 0) ? t.Sub : t.Accent;
+            l.TextAlign = ContentAlignment.MiddleCenter;
+            l.SetBounds(c * cellW, 0, cellW, 22);
+            gridPanel.Controls.Add(l);
+        }
+
+        int offset = ((int)viewMonth.DayOfWeek + 6) % 7; // Monday = 0
+        DateTime cur = viewMonth.AddDays(-offset);
+        DateTime today = DateTime.Today;
+        System.Globalization.Calendar cal = System.Globalization.CultureInfo.InvariantCulture.Calendar;
+
+        for (int row = 0; row &lt; 6; row++)
+        {
+            int y = 24 + row * cellH;
+            int wk = cal.GetWeekOfYear(cur.AddDays(3), System.Globalization.CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday);
+            Label wl = new Label();
+            wl.Text = wk.ToString();
+            wl.Font = fSmall;
+            wl.ForeColor = t.Sub;
+            wl.TextAlign = ContentAlignment.MiddleCenter;
+            wl.SetBounds(0, y, cellW, cellH);
+            gridPanel.Controls.Add(wl);
+
+            for (int col = 0; col &lt; 7; col++)
+            {
+                bool inMonth = cur.Month == viewMonth.Month;
+                bool isToday = cur.Date == today;
+                Label dl = new Label();
+                dl.Text = cur.Day.ToString();
+                dl.Font = isToday ? fSmall : fBody;
+                dl.TextAlign = ContentAlignment.MiddleCenter;
+                dl.BackColor = isToday ? t.Accent : t.Bg;
+                dl.ForeColor = isToday ? t.Bg : (inMonth ? t.Fg : t.Sub);
+                dl.SetBounds((col + 1) * cellW + 2, y + 1, cellW - 4, cellH - 2);
+                gridPanel.Controls.Add(dl);
+                cur = cur.AddDays(1);
+            }
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { fTitle.Dispose(); fBody.Dispose(); fSmall.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
+
+sealed class BarWeatherForm : Form
+{
+    public BarWeatherForm(BarController ctrl, Point anchor, Screen scr)
+    {
+        BarTheme t = ctrl.Theme;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = t.Bg;
+        ForeColor = t.Fg;
+        Size = new Size(256, 178);
+        Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
+        KeyPreview = true;
+
+        Paint += delegate(object s, PaintEventArgs pe)
+        {
+            using (Pen p = new Pen(t.Border, 1))
+                pe.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+        };
+        KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
+        Deactivate += delegate { Close(); };
+
+        Label loc = new Label();
+        loc.Text = string.IsNullOrEmpty(ctrl.WeatherLocation) ? "Weather" : ctrl.WeatherLocation;
+        loc.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        loc.ForeColor = t.Accent;
+        loc.SetBounds(14, 12, 165, 22);
+        Controls.Add(loc);
+
+        Button refBtn = new Button();
+        refBtn.Text = "Refresh";
+        refBtn.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
+        refBtn.FlatStyle = FlatStyle.Flat;
+        refBtn.FlatAppearance.BorderColor = t.Border;
+        refBtn.BackColor = t.Bg2;
+        refBtn.ForeColor = t.Fg;
+        refBtn.SetBounds(184, 10, 60, 24);
+        refBtn.TabStop = false;
+        refBtn.Click += delegate { ctrl.TriggerWeatherFetch(true); Close(); };
+        Controls.Add(refBtn);
+
+        Label big = new Label();
+        big.Text = ctrl.WeatherTemp + "  " + ctrl.WeatherCondition;
+        big.Font = new Font("Segoe UI", 12.5f, FontStyle.Bold);
+        big.ForeColor = t.Fg;
+        big.SetBounds(14, 42, 228, 28);
+        Controls.Add(big);
+
+        string details = "Feels like: " + ctrl.WeatherFeels
+            + "\nHigh / Low: " + ctrl.WeatherHiLo
+            + "\nRain chance: " + ctrl.WeatherRain
+            + "\nHumidity: " + ctrl.WeatherHumidity + "   Wind: " + ctrl.WeatherWind;
+        Label det = new Label();
+        det.Text = details;
+        det.Font = new Font("Segoe UI", 8.8f, FontStyle.Regular);
+        det.ForeColor = t.Sub;
+        det.SetBounds(14, 78, 228, 86);
+        Controls.Add(det);
+    }
+}
+
+sealed class BarHomeForm : Form
+{
+    public BarHomeForm(BarController ctrl, Point anchor, Screen scr)
+    {
+        BarTheme t = ctrl.Theme;
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string[,] items = new string[,]
+        {
+            { "User Home", home },
+            { "Downloads", Path.Combine(home, "Downloads") },
+            { "Documents", Path.Combine(home, "Documents") },
+            { "Pictures", Path.Combine(home, "Pictures") },
+            { "Wallpapers", Path.Combine(home, "Pictures\\Wallpapers") },
+            { "Win11 Magic Install", "MENU" }
+        };
+
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = t.Bg;
+        ForeColor = t.Fg;
+        int rowH = 32;
+        Size = new Size(196, items.GetLength(0) * rowH + 14);
+        Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
+        KeyPreview = true;
+
+        Paint += delegate(object s, PaintEventArgs pe)
+        {
+            using (Pen p = new Pen(t.Border, 1))
+                pe.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+        };
+        KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
+        Deactivate += delegate { Close(); };
+
+        for (int i = 0; i &lt; items.GetLength(0); i++)
+        {
+            string label = items[i, 0];
+            string target = items[i, 1];
+            Button b = new Button();
+            b.Text = "  " + label;
+            b.TextAlign = ContentAlignment.MiddleLeft;
+            b.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 0;
+            b.FlatAppearance.MouseOverBackColor = t.Hover;
+            b.BackColor = t.Bg;
+            b.ForeColor = (target == "MENU") ? t.Accent : t.Fg;
+            b.SetBounds(6, 7 + i * rowH, Width - 12, rowH);
+            b.TabStop = false;
+            b.Click += delegate
+            {
+                Close();
+                if (target == "MENU") ctrl.RunTool("Win11 Magic Install Menu.exe", "");
+                else ctrl.OpenUrl(target);
+            };
+            Controls.Add(b);
+        }
     }
 }
 </File>
@@ -9193,7 +9920,21 @@ function Start-NativeBar([string]$edge) {
 
 function Apply-BarLayout([string]$name) {
     $name = $name.Trim().ToLowerInvariant()
-    if ($name -in 'top', 'bottom', 'left', 'right') { $name = "native-$name" }
+    # Backwards-compatible aliases for older configs and shorthand names
+    $aliases = @{
+        'top'     = 'native-top'
+        'bottom'  = 'native-bottom'
+        'left'    = 'native-left'
+        'right'   = 'native-right'
+        'native'  = 'native-top'
+        'default' = 'shibumi-top'
+        'yasb'    = 'shibumi-top'
+        'shibumi' = 'shibumi-top'
+        'omarchy' = 'omarchy-top'
+        'islands' = 'islands-top'
+        'dock'    = 'dock-bottom'
+    }
+    if ($aliases.ContainsKey($name)) { $name = $aliases[$name] }
     if ($validNames -notcontains $name) {
         Write-Host "Unknown bar layout '$name'. Use -List to see available layouts." -ForegroundColor Red
         exit 1
@@ -9252,13 +9993,13 @@ function Apply-BarLayout([string]$name) {
             Start-Unelevated $yasbExe '' $yasbLnk
         }
     } else {
-        Write-Host 'yasb.exe not found; falling back to native-top.' -ForegroundColor Yellow
-        Save-CurrentLayout 'native-top'
+        $fallbackEdge = if ($name.EndsWith('-bottom')) { 'bottom' } else { 'top' }
+        Write-Host "yasb.exe not found yet; falling back to native-$fallbackEdge (preserving $name for when YASB finishes installing)." -ForegroundColor Yellow
         Stop-NativeBar
         Start-Sleep -Milliseconds 200
-        Start-NativeBar 'top'
+        Start-NativeBar $fallbackEdge
         Invoke-Retile
-        Write-Host 'Bar switched to native-top'
+        Write-Host "Bar temporarily running on native-$fallbackEdge"
         return
     }
     Invoke-Retile
@@ -12394,7 +13135,13 @@ if ($Restart) {
     $barLayout = (Get-Content (Join-Path $env:USERPROFILE '.config\desktop-theme\bar-layout') -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($barLayout) { $barLayout = $barLayout.Trim().ToLowerInvariant() }
     if (-not $barLayout) { $barLayout = 'shibumi-top' }
-    if ($barLayout -notlike 'native-*') {
+    if ($barLayout -like 'native-*') {
+        try {
+            $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicBarReload')
+            [void]$ev.Set()
+            $ev.Dispose()
+        } catch { }
+    } else {
         # YASB reads the key when it starts, so start it again (through its own shortcut: never elevated)
         Get-Process yasb -ErrorAction SilentlyContinue | Stop-Process -Force
         Start-Sleep -Milliseconds 500

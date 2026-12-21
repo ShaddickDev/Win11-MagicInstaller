@@ -198,7 +198,21 @@ function Start-NativeBar([string]$edge) {
 
 function Apply-BarLayout([string]$name) {
     $name = $name.Trim().ToLowerInvariant()
-    if ($name -in 'top', 'bottom', 'left', 'right') { $name = "native-$name" }
+    # Backwards-compatible aliases for older configs and shorthand names
+    $aliases = @{
+        'top'     = 'native-top'
+        'bottom'  = 'native-bottom'
+        'left'    = 'native-left'
+        'right'   = 'native-right'
+        'native'  = 'native-top'
+        'default' = 'shibumi-top'
+        'yasb'    = 'shibumi-top'
+        'shibumi' = 'shibumi-top'
+        'omarchy' = 'omarchy-top'
+        'islands' = 'islands-top'
+        'dock'    = 'dock-bottom'
+    }
+    if ($aliases.ContainsKey($name)) { $name = $aliases[$name] }
     if ($validNames -notcontains $name) {
         Write-Host "Unknown bar layout '$name'. Use -List to see available layouts." -ForegroundColor Red
         exit 1
@@ -257,13 +271,13 @@ function Apply-BarLayout([string]$name) {
             Start-Unelevated $yasbExe '' $yasbLnk
         }
     } else {
-        Write-Host 'yasb.exe not found; falling back to native-top.' -ForegroundColor Yellow
-        Save-CurrentLayout 'native-top'
+        $fallbackEdge = if ($name.EndsWith('-bottom')) { 'bottom' } else { 'top' }
+        Write-Host "yasb.exe not found yet; falling back to native-$fallbackEdge (preserving $name for when YASB finishes installing)." -ForegroundColor Yellow
         Stop-NativeBar
         Start-Sleep -Milliseconds 200
-        Start-NativeBar 'top'
+        Start-NativeBar $fallbackEdge
         Invoke-Retile
-        Write-Host 'Bar switched to native-top'
+        Write-Host "Bar temporarily running on native-$fallbackEdge"
         return
     }
     Invoke-Retile

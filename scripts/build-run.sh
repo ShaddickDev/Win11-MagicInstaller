@@ -100,6 +100,19 @@ if [[ ! -f "\$INSTALL_DIR/.payload-hash" ]] || [[ "\$(cat "\$INSTALL_DIR/.payloa
     printf '%s\n' "\$PAYLOAD_HASH" > "\$INSTALL_DIR/.payload-hash"
     mkdir -p "\$HOME/.local/bin"
     ln -sf "\$INSTALL_DIR/win11-magic-install" "\$HOME/.local/bin/win11-magic-install"
+    ln -sf "\$INSTALL_DIR/win11-magic-install" "\$HOME/.local/bin/win11-custom"
+fi
+
+# Backwards compatibility: migrate legacy ~/.local/share/win11-custom user settings if present
+LEGACY_DIR="\${XDG_DATA_HOME:-\$HOME/.local/share}/win11-custom"
+if [[ -d "\$LEGACY_DIR" ]]; then
+    for fn in profile.json pc-check.json; do
+        [[ -f "\$LEGACY_DIR/\$fn" && ! -f "\$INSTALL_DIR/\$fn" ]] && cp -a "\$LEGACY_DIR/\$fn" "\$INSTALL_DIR/\$fn" 2>/dev/null || true
+    done
+    if [[ -d "\$LEGACY_DIR/Apps" ]]; then
+        mkdir -p "\$INSTALL_DIR/Apps"
+        cp -an "\$LEGACY_DIR/Apps/." "\$INSTALL_DIR/Apps/" 2>/dev/null || true
+    fi
 fi
 
 # If a Windows ISO/ESD sits right next to this .run file, symlink it into INSTALL_DIR so the app finds it immediately

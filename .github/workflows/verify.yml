@@ -19,9 +19,42 @@ jobs:
       - name: Syntax-check Python and Bash scripts
         run: |
           python3 -m py_compile app/source/build.py app/linux/w11c.py app/linux/gui.py app/linux/fetch-drivers.py
-          bash -n win11-magic-install win11-custom app/linux/make-usb.sh app/linux/w11c-root.sh app/linux/iso-watch.sh
-      - name: Test answer-file rendering
+          bash -n win11-magic-install win11-custom app/linux/make-usb.sh app/linux/w11c-root.sh app/linux/iso-watch.sh scripts/build-run.sh
+      - name: Test answer-file rendering and AUTO_NVME target
         run: |
-          printf '{"user":"TestUser","pc":"TESTPC","locale":"en-GB","tz":"GMT Standard Time","barLayout":"islands-top","signalRgbSync":true,"dictation":true,"extras":["discord","steam"]}\n' > /tmp/test-profile.json
+          printf '{"user":"TestUser","pc":"TESTPC","locale":"en-GB","tz":"GMT Standard Time","barLayout":"native-top","signalRgbSync":true,"dictation":true,"extras":["discord","steam"],"disk":{"auto":"nvme"}}\n' > /tmp/test-profile.json
           W11C_UILANG=en-GB python3 -I app/linux/w11c.py answer /tmp/test-profile.json app/autounattend.xml /tmp/test-out.xml
-          rm -f /tmp/test-profile.json /tmp/test-out.xml
+          mkdir -p /tmp/test-stick
+          python3 -I app/linux/w11c.py target /tmp/test-profile.json /tmp/test-stick
+          grep -q 'MODE=AUTO_NVME' /tmp/test-stick/target.txt
+          rm -rf /tmp/test-profile.json /tmp/test-out.xml /tmp/test-stick
+
+  verify-windows-csharp:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile all 8 C# 5 desktop tools with .NET Framework 4.x csc.exe
+        shell: pwsh
+        run: |
+          $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $out = Join-Path $env:TEMP "w11m-csc-check"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $targets = @(
+            @{ Src = 'SetupUI.cs';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.DirectoryServices.AccountManagement.dll') },
+            @{ Src = 'Menu.cs';          Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'ThemeMenu.cs';     Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'FullscreenKey.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'Launcher.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'Keybinds.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'Bar.cs';           Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'QuickSettings.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
+          )
+          foreach ($t in $targets) {
+            $src = Join-Path "app\source" $t.Src
+            $exe = Join-Path $out ($t.Src -replace '\.cs$', '.exe')
+            $refs = @($t.Refs | ForEach-Object { "/r:$_" })
+            Write-Host "Compiling $($t.Src)..."
+            & $csc /nologo /codepage:65001 /target:winexe /optimize+ "/out:$exe" @refs $src
+            if ($LASTEXITCODE -ne 0) { throw "Failed to compile $($t.Src)" }
+          }
+          Write-Host "All 8 C# 5 tools compiled cleanly!"

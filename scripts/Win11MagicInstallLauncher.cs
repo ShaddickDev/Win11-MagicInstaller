@@ -51,6 +51,7 @@ class Win11MagicInstallLauncher
                 File.WriteAllText(hashFile, hash, Encoding.ASCII);
             }
 
+            MigrateLegacyWin11Custom(installDir);
             RegisterNearbyIsos(exeDir, installDir);
 
             if (args.Length >= 1 && args[0] == "--check-pc")
@@ -164,6 +165,35 @@ class Win11MagicInstallLauncher
                 }
             }
         }
+    }
+
+    static void MigrateLegacyWin11Custom(string installDir)
+    {
+        try
+        {
+            string legacy = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Win11 Custom");
+            if (!Directory.Exists(legacy)) return;
+            foreach (string fn in new string[] { "profile.json", "pc-check.json" })
+            {
+                string src = Path.Combine(legacy, fn);
+                string dst = Path.Combine(installDir, fn);
+                if (File.Exists(src) && !File.Exists(dst)) File.Copy(src, dst, false);
+            }
+            string legApps = Path.Combine(legacy, "Apps");
+            string dstApps = Path.Combine(installDir, "Apps");
+            if (Directory.Exists(legApps))
+            {
+                Directory.CreateDirectory(dstApps);
+                foreach (string f in Directory.GetFiles(legApps))
+                {
+                    string dst = Path.Combine(dstApps, Path.GetFileName(f));
+                    if (!File.Exists(dst)) File.Copy(f, dst, false);
+                }
+            }
+        }
+        catch { }
     }
 
     static void RegisterNearbyIsos(string exeDir, string installDir)

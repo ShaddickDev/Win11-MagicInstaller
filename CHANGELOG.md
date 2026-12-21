@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.1 — Native Bar Full Feature Parity & Backwards Compatibility
+
+- **Native Bar (`Bar.cs`) now has full YASB feature parity across all 4 screen edges (`top`, `bottom`, `left`, `right`):**
+  - **Inline Calendar popup** on clock left-click (themed month grid with week numbers, Prev/Next/Today buttons, Esc/click-outside dismiss; right-click still opens Windows Clock).
+  - **Live Weather readout & Forecast Card** sharing the exact same `YASB_WEATHER_API_KEY` / `YASB_WEATHER_LOCATION` env vars from `Set-Weather.ps1` (`Set-Weather.ps1 -Restart` now live-reloads Native Bar too).
+  - **Live CPU / RAM / Battery stats** (`GetSystemTimes` + `GlobalMemoryStatusEx` + `PowerStatus`, left-click opens Task Manager, right-click toggles Performance Mode).
+  - **Now Playing / Media controls** (`⏮ ⏯ ⏭` + active track title for Spotify, YouTube / YouTube Music, Apple Music, Tidal, VLC, foobar2000, MusicBee).
+  - **Quick Folders / Home popup menu** matching YASB's `home` widget (User Home, Downloads, Documents, Pictures, Wallpapers, System Menu).
+- **Full backwards compatibility:**
+  - `Set-Bar.ps1` accepts legacy/shorthand layout names (`default`, `yasb`, `native`, `shibumi`, `omarchy`, `islands`, `dock`, `top`, `bottom`, `left`, `right`) and gracefully falls back to the matching Native Bar edge (`top`/`bottom`) if `yasb.exe` isn't installed yet without overwriting the saved YASB choice.
+  - Both single-file launchers (`Win11-Magic-Install.exe` and `Win11-Magic-Install.run`) automatically migrate legacy `Win11 Custom` user files (`profile.json`, `pc-check.json`, `Apps/`) on first run, and `Win11-Magic-Install.run` installs both `win11-magic-install` and `win11-custom` symlinks.
+  - Added real `.NET Framework 4.x csc.exe` Windows compilation verification for all 8 C# 5 desktop tools (`Bar.cs`, `QuickSettings.cs`, etc.) in GitHub Actions CI.
+
 ## 2.0.0 — Win11 Magic Install
 
 - **Unattended WinPE install & driver setup fixes (`autowipe.cmd`, `make-usb.sh`, `make-usb.ps1`, `fetch-drivers.py`):**
