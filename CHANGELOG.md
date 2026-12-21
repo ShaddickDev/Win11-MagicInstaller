@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.1 — Grey Out Built-In USB Kit & Auto-Configured Apps in Winget Store
+
+- **Greyed-out built-in badges across both Linux (`gui.py`) and Windows (`AppStore.cs`):** Apps already baked into the USB kit (`Google Chrome`, `Git`, `Everything`, `Files`, `PowerShell 7`, `Starship`, `UniGetUI`, `PeaZip`, `Yazi`, etc.) and any app toggled ON in **Auto-configured apps** (`OBS Studio`, `Steam`, `Discord`, `Spotify`, `Prism Launcher`, `YubiKey`, `Proton VPN`) appear dimmed and non-clickable with a `Built-in` / `In Auto apps` badge in the curated card grid and live winget search, and are automatically skipped by 1-click preset packs and JSON imports.
+
 ## 2.9.0 — Preconfigured OBS Studio Streamer Pack & Separate Auto-Apps vs Winget Store Pages
 
 - **Preconfigured OBS Studio Streamer Setup (`app/source/Setup-OBS.ps1`):**

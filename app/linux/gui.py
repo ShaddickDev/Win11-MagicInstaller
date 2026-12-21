@@ -132,6 +132,12 @@ switch:checked { background: #88c0d0; }
 .wcard-id { color: #81a1c1; font-family: monospace; font-size: 8.5pt; }
 .wcard-cat { background: #2e3440; color: #88c0d0; border-radius: 5px; padding: 1px 6px; font-size: 8pt; font-weight: 700; }
 .wcard-check { background: #88c0d0; color: #2e3440; border-radius: 9px; padding: 1px 7px; font-size: 8pt; font-weight: 800; }
+.wcard-builtin { background: #292e39; border: 1px solid #3b4252; opacity: 0.58; }
+.wcard-builtin:hover { background: #292e39; border-color: #3b4252; }
+.wcard-builtin .wcard-name { color: #8c96a8; }
+.wcard-builtin .wcard-desc { color: #616e88; }
+.wcard-builtin .wcard-id { color: #546075; }
+.wcard-lock { background: #3b4252; color: #a3be8c; border-radius: 9px; padding: 1px 7px; font-size: 8pt; font-weight: 700; }
 .cart-bar { background: #353c4a; border: 1px solid #4c566a; border-radius: 10px; padding: 10px 14px; }
 .codebox { background: #242933; color: #eceff4; font-family: monospace; font-size: 9.5pt; padding: 10px; border-radius: 8px; }
 """
@@ -368,6 +374,52 @@ def save_winget_ids(ids, names):
 
 WINSTALL_CATALOG = os.path.join(APPDIR, "source", "winstall-catalog.json")
 _WINSTALL_CACHE = None
+
+# Core packages baked into firstlogon.ps1 (always installed by the USB kit)
+KIT_BUILTIN_IDS = {
+    "Google.Chrome",
+    "Git.Git",
+    "voidtools.Everything",
+    "FilesCommunity.Files",
+    "Microsoft.PowerShell",
+    "Starship.Starship",
+    "Devolutions.UniGetUI",
+    "topgrade-rs.topgrade",
+    "Giorgiotani.Peazip",
+    "xanderfrangos.twinkletray",
+    "sxyazi.yazi",
+    "jqlang.jq",
+    "sharkdp.fd",
+    "BurntSushi.ripgrep.MSVC",
+    "junegunn.fzf",
+    "ajeetdsouza.zoxide",
+    "oschwartz10612.Poppler",
+    "Gyan.FFmpeg",
+}
+
+# Mapping from Auto-configured apps toggles (profile.json extras) -> winget IDs
+EXTRA_TO_WINGET = {
+    "obs": ("OBSProject.OBSStudio",),
+    "discord": ("Discord.Discord",),
+    "spotify": ("Spotify.Spotify",),
+    "steam": ("Valve.Steam",),
+    "hytale": ("HypixelStudios.Hytale",),
+    "minecraft": ("PrismLauncher.PrismLauncher", "EclipseAdoptium.Temurin.25.JRE", "EclipseAdoptium.Temurin.21.JRE"),
+    "yubikey": ("Yubico.Authenticator",),
+    "protonvpn": ("Proton.ProtonVPN",),
+}
+
+
+def builtin_winget_map():
+    """Return {lowercase_winget_id: badge_label} for apps already baked into the USB kit or Auto-configured apps."""
+    m = {pid.lower(): "Built-in" for pid in KIT_BUILTIN_IDS}
+    for a in load_winstall_catalog().get("apps", []):
+        if a.get("builtin"):
+            m[a["id"].lower()] = "Built-in"
+    for ex in (load_profile().get("extras") or []):
+        for pid in EXTRA_TO_WINGET.get(ex, ()):
+            m.setdefault(pid.lower(), "In Auto apps")
+    return m
 
 
 def load_winstall_catalog():
@@ -2472,12 +2524,13 @@ class Win(Gtk.ApplicationWindow):
             return
         clear(self.a_presets_box)
         ids = set(winget_ids())
+        bmap = builtin_winget_map()
         for pr in self.a_catalog.get("presets", []):
-            papps = pr.get("apps", [])
+            papps = [pid for pid in pr.get("apps", []) if pid.lower() not in bmap]
             all_on = bool(papps) and all(pid in ids for pid in papps)
             prefix = "✓ " if all_on else "+ "
             pb = btn(f"{prefix}{pr['name']} ({len(papps)})", "preset preset-on" if all_on else "preset",
-                     lambda papps=papps: self.toggle_preset(papps))
+                     lambda papps=papps: self.toggle_preset(papps), sens=bool(papps))
             pb.set_tooltip_text(pr.get("desc", ""))
             self.a_presets_box.append(pb)
 
@@ -2504,6 +2557,7 @@ class Win(Gtk.ApplicationWindow):
         clear(self.a_grid)
         ids = winget_ids()
         id_set = set(ids)
+        bmap = builtin_winget_map()
         q = (getattr(self, "a_query", "") or "").lower()
         apps = list(self.a_catalog.get("apps", []))
         if self.a_cat == "Selected":
@@ -2523,20 +2577,28 @@ class Win(Gtk.ApplicationWindow):
 
         for a in items:
             pid, name = a["id"], a["name"]
-            on = pid in id_set
+            bi = bmap.get(pid.lower())
+            on = (not bi) and (pid in id_set)
             head = hbox(6, lbl(name, "wcard-name", ellipsize=True))
             head.get_first_child().set_hexpand(True)
             head.append(lbl(a.get("cat", ""), "wcard-cat"))
-            if on:
+            if bi:
+                head.append(lbl(bi, "wcard-lock"))
+            elif on:
                 head.append(lbl("✓ Added", "wcard-check"))
             card_body = vbox(3, head, lbl(a.get("desc", ""), "wcard-desc", ellipsize=True), lbl(pid, "wcard-id", ellipsize=True))
             card = Gtk.Button()
             card.set_child(card_body)
             card.add_css_class("wcard")
-            if on:
-                card.add_css_class("wcard-on")
-            card.set_tooltip_text(f"{name} ({pid})\n{a.get('desc', '')}\nClick to {'remove' if on else 'select'}")
-            card.connect("clicked", lambda *_, pid=pid, name=name: self.toggle_winget(pid, name))
+            if bi:
+                card.add_css_class("wcard-builtin")
+                card.set_sensitive(False)
+                card.set_tooltip_text(f"{name} ({pid}) — Already included ({bi}).")
+            else:
+                if on:
+                    card.add_css_class("wcard-on")
+                card.set_tooltip_text(f"{name} ({pid})\n{a.get('desc', '')}\nClick to {'remove' if on else 'select'}")
+                card.connect("clicked", lambda *_, pid=pid, name=name: self.toggle_winget(pid, name))
             self.a_grid.append(card)
 
         if not items:
@@ -2551,6 +2613,10 @@ class Win(Gtk.ApplicationWindow):
             self.add_winget(pid, name)
 
     def toggle_preset(self, papps):
+        bmap = builtin_winget_map()
+        papps = [pid for pid in papps if pid.lower() not in bmap]
+        if not papps:
+            return
         ids = winget_ids()
         all_on = bool(papps) and all(pid in ids for pid in papps)
         if all_on:
@@ -2628,8 +2694,12 @@ class Win(Gtk.ApplicationWindow):
                 self.a_cart_lbl.set_text("No valid winget IDs found in that JSON file.")
                 return
             ids = winget_ids()
-            added = 0
+            bmap = builtin_winget_map()
+            added, skipped = 0, 0
             for pid, name in pairs:
+                if pid.lower() in bmap:
+                    skipped += 1
+                    continue
                 if pid not in ids:
                     ids.append(pid)
                     added += 1
@@ -2639,7 +2709,8 @@ class Win(Gtk.ApplicationWindow):
             self.refresh_winstall_ui()
             if getattr(self, "a_on_change", None):
                 self.a_on_change()
-            self.a_cart_lbl.set_text(f"{len(ids)} apps queued  (imported +{added} from JSON)")
+            note = f", skipped {skipped} built-in" if skipped else ""
+            self.a_cart_lbl.set_text(f"{len(ids)} apps queued  (imported +{added} from JSON{note})")
 
         d.open(self, None, done)
 
@@ -2715,10 +2786,15 @@ class Win(Gtk.ApplicationWindow):
             self.a_hint.set_text(f"Showing {len(res)} packages from the full winget catalog:")
         if not res and re.fullmatch(r"[A-Za-z0-9][\w.+-]*\.[\w.+-]+", q):
             res = [(q, "use this exact winget ID", "")]
+        bmap = builtin_winget_map()
         for pid, name, ver in res:
-            have = pid in ids
-            add = btn("✓ Added" if have else "+ Add", "btn-remove" if have else "btn-add",
-                      lambda pid=pid, name=name: self.toggle_winget(pid, name))
+            bi = bmap.get(pid.lower())
+            if bi:
+                add = btn(bi, "btn-add", lambda: None, sens=False)
+            else:
+                have = pid in ids
+                add = btn("✓ Added" if have else "+ Add", "btn-remove" if have else "btn-add",
+                          lambda pid=pid, name=name: self.toggle_winget(pid, name))
             self.a_results.append(self.item(name, f"{pid}" + (f"  ·  {ver}" if ver else ""), add))
         return False
 

@@ -307,6 +307,7 @@ sealed class AppGridCanvas : Panel
     readonly StoreTheme _t;
     readonly Func<string, bool> _isSelected;
     readonly Func<string, bool> _isInstalled;
+    readonly Func<string, string> _builtinLabel;
     readonly Action<CatalogApp> _onToggle;
 
     List<CatalogApp> _items = new List<CatalogApp>();
@@ -322,11 +323,12 @@ sealed class AppGridCanvas : Panel
     readonly Font _fId;
     readonly Font _fBadge;
 
-    public AppGridCanvas(StoreTheme theme, Func<string, bool> isSelected, Func<string, bool> isInstalled, Action<CatalogApp> onToggle)
+    public AppGridCanvas(StoreTheme theme, Func<string, bool> isSelected, Func<string, bool> isInstalled, Func<string, string> builtinLabel, Action<CatalogApp> onToggle)
     {
         _t = theme;
         _isSelected = isSelected;
         _isInstalled = isInstalled;
+        _builtinLabel = builtinLabel;
         _onToggle = onToggle;
         DoubleBuffered = true;
         AutoScroll = true;
@@ -402,6 +404,8 @@ sealed class AppGridCanvas : Panel
     {
         base.OnMouseMove(e);
         int idx = HitTest(e.Location);
+        bool locked = idx >= 0 && _builtinLabel != null && !string.IsNullOrEmpty(_builtinLabel(_items[idx].Id));
+        if (locked) idx = -1;
         if (idx != _hoverIndex)
         {
             _hoverIndex = idx;
@@ -428,6 +432,7 @@ sealed class AppGridCanvas : Panel
         int idx = HitTest(e.Location);
         if (idx >= 0 && idx < _items.Count && _onToggle != null)
         {
+            if (_builtinLabel != null && !string.IsNullOrEmpty(_builtinLabel(_items[idx].Id))) return;
             _onToggle(_items[idx]);
             Invalidate();
         }
@@ -467,12 +472,14 @@ sealed class AppGridCanvas : Panel
             if (!r.IntersectsWith(clip)) continue;
 
             CatalogApp app = _items[i];
-            bool sel = _isSelected(app.Id);
-            bool inst = _isInstalled(app.Id);
-            bool hov = (i == _hoverIndex);
+            string bi = _builtinLabel != null ? _builtinLabel(app.Id) : null;
+            bool isBi = !string.IsNullOrEmpty(bi);
+            bool sel = !isBi && _isSelected(app.Id);
+            bool inst = !isBi && _isInstalled(app.Id);
+            bool hov = !isBi && (i == _hoverIndex);
 
-            Color fill = sel ? _t.CardSelected : (hov ? _t.CardHover : _t.Card);
-            Color border = inst ? _t.Ok : (sel ? _t.Accent : (hov ? _t.Dim : _t.Border));
+            Color fill = isBi ? _t.Bg : (sel ? _t.CardSelected : (hov ? _t.CardHover : _t.Card));
+            Color border = isBi ? _t.Card : (inst ? _t.Ok : (sel ? _t.Accent : (hov ? _t.Dim : _t.Border)));
             float bw = (sel || inst) ? 2.0f : 1.0f;
 
             using (GraphicsPath gp = RoundedRect(r, 9))
@@ -485,7 +492,21 @@ sealed class AppGridCanvas : Panel
 
             // Right-side status badge
             int rightEdge = r.Right - 10;
-            if (inst || sel)
+            if (isBi)
+            {
+                Size bs = TextRenderer.MeasureText(bi, _fBadge);
+                int bwPx = bs.Width + 10;
+                Rectangle brRect = new Rectangle(rightEdge - bwPx, r.Y + 9, bwPx, 19);
+                using (GraphicsPath bp = RoundedRect(brRect, 8))
+                using (SolidBrush bbr = new SolidBrush(_t.Card))
+                {
+                    g.FillPath(bbr, bp);
+                }
+                TextRenderer.DrawText(g, bi, _fBadge, brRect, _t.Ok,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                rightEdge = brRect.Left - 6;
+            }
+            else if (inst || sel)
             {
                 string badge = inst ? "\u2713 Installed" : "\u2713 Selected";
                 Size bs = TextRenderer.MeasureText(badge, _fBadge);
@@ -508,27 +529,27 @@ sealed class AppGridCanvas : Panel
             int cwPx = cs.Width + 8;
             Rectangle crRect = new Rectangle(rightEdge - cwPx, r.Y + 9, cwPx, 19);
             using (GraphicsPath cp = RoundedRect(crRect, 5))
-            using (SolidBrush cbr = new SolidBrush(_t.Bg))
+            using (SolidBrush cbr = new SolidBrush(isBi ? _t.Panel : _t.Bg))
             {
                 g.FillPath(cbr, cp);
             }
-            TextRenderer.DrawText(g, cat, _fBadge, crRect, _t.Accent,
+            TextRenderer.DrawText(g, cat, _fBadge, crRect, isBi ? _t.Border : _t.Accent,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             rightEdge = crRect.Left - 6;
 
             // App Name
             Rectangle nameRect = new Rectangle(r.X + 12, r.Y + 8, Math.Max(40, rightEdge - (r.X + 12)), 22);
-            TextRenderer.DrawText(g, app.Name, _fName, nameRect, _t.Fg,
+            TextRenderer.DrawText(g, app.Name, _fName, nameRect, isBi ? _t.Sub : _t.Fg,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
             // Description
             Rectangle descRect = new Rectangle(r.X + 12, r.Y + 34, r.Width - 24, 22);
-            TextRenderer.DrawText(g, app.Desc ?? "", _fDesc, descRect, _t.Sub,
+            TextRenderer.DrawText(g, app.Desc ?? "", _fDesc, descRect, isBi ? _t.Border : _t.Sub,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
             // Monospace Winget ID
             Rectangle idRect = new Rectangle(r.X + 12, r.Y + 60, r.Width - 24, 18);
-            TextRenderer.DrawText(g, app.Id, _fId, idRect, _t.Dim,
+            TextRenderer.DrawText(g, app.Id, _fId, idRect, isBi ? _t.Border : _t.Dim,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
         }
     }
@@ -547,6 +568,7 @@ sealed class AppStoreForm : Form
     readonly List<CatalogApp> _liveResults = new List<CatalogApp>();
     readonly List<string> _selected = new List<string>();
     readonly HashSet<string> _installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, string> _builtin = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     string _activeCat = "All";
     volatile bool _installing = false;
@@ -696,12 +718,59 @@ sealed class AppStoreForm : Form
                     if (string.IsNullOrEmpty(app.Name)) app.Name = pid;
                     app.Category = Str(ad, "cat");
                     app.Desc = Str(ad, "desc");
+                    object biObj;
+                    if (ad.TryGetValue("builtin", out biObj) && biObj is bool && (bool)biObj)
+                        _builtin[pid] = "Built-in";
                     _catalogApps.Add(app);
                     _appById[pid] = app;
                 }
             }
         }
         catch { }
+
+        // Always mark core USB kit apps as Built-in
+        string[] coreIds = new string[] {
+            "Google.Chrome", "Git.Git", "voidtools.Everything", "FilesCommunity.Files",
+            "Microsoft.PowerShell", "Starship.Starship", "Devolutions.UniGetUI",
+            "topgrade-rs.topgrade", "Giorgiotani.Peazip", "xanderfrangos.twinkletray",
+            "sxyazi.yazi", "jqlang.jq", "sharkdp.fd", "BurntSushi.ripgrep.MSVC",
+            "junegunn.fzf", "ajeetdsouza.zoxide", "oschwartz10612.Poppler", "Gyan.FFmpeg"
+        };
+        for (int i = 0; i < coreIds.Length; i++) _builtin[coreIds[i]] = "Built-in";
+
+        // Mark any extras baked in from profile.json as "In Auto apps"
+        try
+        {
+            string pf = Path.Combine(_scriptsDir, "profile.json");
+            if (!File.Exists(pf)) pf = @"C:\Windows\Setup\Scripts\profile.json";
+            if (File.Exists(pf))
+            {
+                Dictionary<string, object> pdict = MiniJson.Parse(File.ReadAllText(pf, Encoding.UTF8)) as Dictionary<string, object>;
+                object exObj;
+                if (pdict != null && pdict.TryGetValue("extras", out exObj) && exObj is List<object>)
+                {
+                    foreach (object o in (List<object>)exObj)
+                    {
+                        string ex = (o as string ?? "").ToLowerInvariant();
+                        if (ex == "obs") _builtin["OBSProject.OBSStudio"] = "In Auto apps";
+                        else if (ex == "discord") _builtin["Discord.Discord"] = "In Auto apps";
+                        else if (ex == "spotify") _builtin["Spotify.Spotify"] = "In Auto apps";
+                        else if (ex == "steam") _builtin["Valve.Steam"] = "In Auto apps";
+                        else if (ex == "hytale") _builtin["HypixelStudios.Hytale"] = "In Auto apps";
+                        else if (ex == "minecraft") _builtin["PrismLauncher.PrismLauncher"] = "In Auto apps";
+                        else if (ex == "yubikey") _builtin["Yubico.Authenticator"] = "In Auto apps";
+                        else if (ex == "protonvpn") _builtin["Proton.ProtonVPN"] = "In Auto apps";
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    string BuiltinLabel(string id)
+    {
+        string v;
+        return (!string.IsNullOrEmpty(id) && _builtin.TryGetValue(id, out v)) ? v : null;
     }
 
     static string Str(Dictionary<string, object> d, string key)
@@ -883,6 +952,7 @@ sealed class AppStoreForm : Form
             _t,
             delegate(string id) { return IsSelected(id); },
             delegate(string id) { return _installed.Contains(id); },
+            delegate(string id) { return BuiltinLabel(id); },
             delegate(CatalogApp app) { ToggleApp(app); });
         _grid.Dock = DockStyle.Fill;
 
@@ -919,13 +989,18 @@ sealed class AppStoreForm : Form
         foreach (CatalogPreset pr in _presets)
         {
             CatalogPreset capture = pr;
-            bool allOn = pr.Apps.Count > 0;
+            int pickable = 0;
+            bool allOn = true;
             for (int i = 0; i < pr.Apps.Count; i++)
             {
-                if (!IsSelected(pr.Apps[i])) { allOn = false; break; }
+                if (BuiltinLabel(pr.Apps[i]) != null) continue;
+                pickable++;
+                if (!IsSelected(pr.Apps[i])) { allOn = false; }
             }
-            string txt = string.Format("{0}{1} ({2})", allOn ? "\u2713 " : "+ ", pr.Name, pr.Apps.Count);
+            if (pickable == 0) allOn = false;
+            string txt = string.Format("{0}{1} ({2})", allOn ? "\u2713 " : "+ ", pr.Name, pickable);
             Button b = MakeBtn(txt, false, delegate { TogglePreset(capture); });
+            b.Enabled = pickable > 0;
             b.Height = 28;
             b.Margin = new Padding(0, 2, 6, 2);
             if (allOn)
@@ -976,7 +1051,7 @@ sealed class AppStoreForm : Form
 
     void ToggleApp(CatalogApp app)
     {
-        if (_installing || app == null) return;
+        if (_installing || app == null || BuiltinLabel(app.Id) != null) return;
         for (int i = 0; i < _selected.Count; i++)
         {
             if (string.Equals(_selected[i], app.Id, StringComparison.OrdinalIgnoreCase))
@@ -999,23 +1074,28 @@ sealed class AppStoreForm : Form
     void TogglePreset(CatalogPreset pr)
     {
         if (_installing) return;
-        bool allOn = pr.Apps.Count > 0;
+        List<string> pickable = new List<string>();
         for (int i = 0; i < pr.Apps.Count; i++)
-            if (!IsSelected(pr.Apps[i])) { allOn = false; break; }
+            if (BuiltinLabel(pr.Apps[i]) == null) pickable.Add(pr.Apps[i]);
+        if (pickable.Count == 0) return;
+
+        bool allOn = true;
+        for (int i = 0; i < pickable.Count; i++)
+            if (!IsSelected(pickable[i])) { allOn = false; break; }
 
         if (allOn)
         {
-            for (int i = 0; i < pr.Apps.Count; i++)
+            for (int i = 0; i < pickable.Count; i++)
             {
-                string pid = pr.Apps[i];
+                string pid = pickable[i];
                 for (int j = _selected.Count - 1; j >= 0; j--)
                     if (string.Equals(_selected[j], pid, StringComparison.OrdinalIgnoreCase)) _selected.RemoveAt(j);
             }
         }
         else
         {
-            for (int i = 0; i < pr.Apps.Count; i++)
-                if (!IsSelected(pr.Apps[i])) _selected.Add(pr.Apps[i]);
+            for (int i = 0; i < pickable.Count; i++)
+                if (!IsSelected(pickable[i])) _selected.Add(pickable[i]);
         }
         RebuildPresetsBar();
         RebuildCatsBar();
@@ -1324,6 +1404,7 @@ sealed class AppStoreForm : Form
                         name = Str(item, "name");
                     }
                     if (!Regex.IsMatch(pid, @"^[A-Za-z0-9][\w.+-]*\.[\w.+-]+$")) continue;
+                    if (BuiltinLabel(pid) != null) continue;
                     if (!_appById.ContainsKey(pid))
                     {
                         CatalogApp a = new CatalogApp();
