@@ -628,6 +628,11 @@ function Build-Usb($isoItem, $disk) {
     Write-Answerfile
     if (Test-Path "$App\autowipe.cmd") { Copy-Item "$App\autowipe.cmd" "$Stage\autowipe.cmd" -Force }
     if (Test-Path "$App\autoinstall.exe") { Copy-Item "$App\autoinstall.exe" "$Stage\autoinstall.exe" -Force }   # the installer window
+    if (Test-Path "$App\bin\win11-magic-wm.exe") {
+        New-Item -ItemType Directory -Force -Path "$Stage\Setup", "$Stage\sources\`$OEM`$\`$`$\Setup\Scripts" | Out-Null
+        Copy-Item "$App\bin\win11-magic-wm.exe" "$Stage\Setup\Win11 Magic Install WM.exe" -Force
+        Copy-Item "$App\bin\win11-magic-wm.exe" "$Stage\sources\`$OEM`$\`$`$\Setup\Scripts\Win11 Magic Install WM.exe" -Force
+    }
     Remove-Item "$Stage\autowipe.done" -ErrorAction SilentlyContinue
     Write-Target
     if (Test-Path "$Stage\Apps") { Remove-Item "$Stage\Apps" -Recurse -Force }

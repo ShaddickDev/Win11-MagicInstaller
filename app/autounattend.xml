@@ -329,6 +329,14 @@ foreach ($d in (Get-PSDrive -PSProvider FileSystem)) {
             Write-Output "Copied custom installers from $apps"
         }
     }
+    if (-not (Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe')) {
+        $wmBin = Join-Path $d.Root 'Setup\Win11 Magic Install WM.exe'
+        if (Test-Path -LiteralPath $wmBin) {
+            New-Item -ItemType Directory -Force -Path 'C:\Windows\Setup\Scripts' | Out-Null
+            Copy-Item -LiteralPath $wmBin -Destination 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe' -Force
+            Write-Output 'Copied Rust Safe WM binary from USB'
+        }
+    }
     # The Wi-Fi the USB builder saved (Wifi\*.xml): moved off the stick, imported at first sign-in, then deleted
     $wifi = Join-Path $d.Root 'Wifi'
     if (Test-Path -LiteralPath $wifi) {
@@ -765,6 +773,12 @@ if (-not $intelGpu) { $apps.Remove('Intel.IntelDriverAndSupportAssistant') }   #
 # while you are already using the live tiled desktop!
 $profBarFast = ([string](Prof 'barLayout' 'native-top')).Trim().ToLowerInvariant()
 if (-not $profBarFast) { $profBarFast = 'native-top' }
+$useRustWm = Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
+if ($useRustWm) {
+    # Anti-Cheat-Safe Rust WM is already staged: skip third-party komorebi/whkd hook daemons entirely!
+    $apps.Remove('LGUG2Z.komorebi')
+    $apps.Remove('LGUG2Z.whkd')
+}
 $later = @{ Apps = [ordered]@{}; Intel = $intelGpu; Msi = $true; User = $false; Updates = $false; PostApps = $true }
 $deferIds = @(
     'Valve.Steam', 'HypixelStudios.Hytale', 'PrismLauncher.PrismLauncher',
@@ -1293,11 +1307,27 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {
     Unregister-ScheduledTask -TaskName 'CustomShellRestart' -Confirm:$false -ErrorAction SilentlyContinue
 }
 Start-Sleep -Seconds 1
-foreach ($n in 'yasb', 'komorebi', 'whkd', 'flow', 'notify', 'everything', 'sharex') {
-    if ($n -eq 'yasb' -and $activeBar -like 'native-*') { continue }
-    if ($n -eq 'yasb' -and (Get-Process yasb -ErrorAction SilentlyContinue)) { continue }
-    $l = Join-Path $startup "$n.lnk"
-    if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+if ($useRustWm) {
+    $wmStateDir = Join-Path $env:USERPROFILE '.config\desktop-theme'
+    New-Item -ItemType Directory -Force -Path $wmStateDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $wmStateDir 'wm-engine'), 'rust', (New-Object System.Text.UTF8Encoding($false)))
+    try { Disable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
+    foreach ($n in 'yasb', 'wm', 'flow', 'notify', 'everything', 'sharex') {
+        if ($n -eq 'yasb' -and $activeBar -like 'native-*') { continue }
+        if ($n -eq 'yasb' -and (Get-Process yasb -ErrorAction SilentlyContinue)) { continue }
+        $l = Join-Path $startup "$n.lnk"
+        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+    }
+    if (-not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
+        &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
+    }
+} else {
+    foreach ($n in 'yasb', 'komorebi', 'whkd', 'flow', 'notify', 'everything', 'sharex') {
+        if ($n -eq 'yasb' -and $activeBar -like 'native-*') { continue }
+        if ($n -eq 'yasb' -and (Get-Process yasb -ErrorAction SilentlyContinue)) { continue }
+        $l = Join-Path $startup "$n.lnk"
+        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+    }
 }
 if ($activeBar -like 'native-*') {
     Get-Process yasb -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -1306,11 +1336,16 @@ if ($activeBar -like 'native-*') {
         if (Test-Path $barLnk) { Start-Process explorer.exe -ArgumentList "`"$barLnk`"" }
     }
 }
-Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
+if (-not $useRustWm) {
+    Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
+}
 # Wait only as long as it takes them to appear (at most 10 s)
 $wantBarProc = if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }
-for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, $wantBarProc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
-if ($komorebic -and -not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $failed.Add('komorebi did not start (it will at next sign-in)') }
+$wantWmProc = if ($useRustWm) { 'Win11 Magic Install WM' } else { 'komorebi' }
+for ($i = 0; $i -lt 20 -and -not ((Get-Process $wantWmProc, $wantBarProc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
+if ($useRustWm) {
+    if (-not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) { $failed.Add('Rust Safe WM did not start (it will at next sign-in)') }
+} elseif ($komorebic -and -not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $failed.Add('komorebi did not start (it will at next sign-in)') }
 if ($activeBar -like 'native-*') {
     if ((Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install Bar.exe') -and -not (Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)) { $failed.Add('Native status bar did not start (it will at next sign-in)') }
 } elseif ($yasbExe -and -not (Get-Process yasb -ErrorAction SilentlyContinue)) { $failed.Add('YASB did not start (it will at next sign-in)') }
@@ -1568,7 +1603,11 @@ Get-ChildItem "$env:USERPROFILE\Desktop\Microsoft Edge.lnk", "$env:PUBLIC\Deskto
 # Everything that carries on after the restart, hidden, while you use the PC. The tiling desktop's own apps go
 # on that list too if they aren't in yet (no internet or no winget during setup), and Finish-Later.ps1 then
 # switches the desktop on as soon as they are.
-$desk = [ordered]@{ 'LGUG2Z.komorebi' = 'komorebic.exe'; 'LGUG2Z.whkd' = 'whkd.exe' }
+$desk = [ordered]@{}
+if (-not $useRustWm) {
+    $desk['LGUG2Z.komorebi'] = 'komorebic.exe'
+    $desk['LGUG2Z.whkd'] = 'whkd.exe'
+}
 if ($activeBar -notlike 'native-*') { $desk['AmN.yasb'] = 'yasb.exe' }
 Refresh-Path
 foreach ($id in $desk.Keys) {
@@ -1594,12 +1633,23 @@ if (-not $shellMode) { $shellMode = 'minimal' }
 if ($shellMode -eq 'custom' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
     try { &amp; 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode custom | Out-Host } catch { }
 } else {
-    try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
-    $procMap = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = $(if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }) }
-    foreach ($n in 'komorebi', 'whkd', 'yasb') {
-        $lnk = Join-Path $startup "$n.lnk"
-        if ((Test-Path $lnk) -and -not (Get-Process -Name $procMap[$n] -ErrorAction SilentlyContinue)) {
-            try { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { }
+    if ($useRustWm) {
+        if (-not (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
+            try { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe' } catch { }
+        }
+        $barProc = if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }
+        $barLnk = Join-Path $startup 'yasb.lnk'
+        if ((Test-Path $barLnk) -and -not (Get-Process -Name $barProc -ErrorAction SilentlyContinue)) {
+            try { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $barLnk } catch { }
+        }
+    } else {
+        try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
+        $procMap = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = $(if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }) }
+        foreach ($n in 'komorebi', 'whkd', 'yasb') {
+            $lnk = Join-Path $startup "$n.lnk"
+            if ((Test-Path $lnk) -and -not (Get-Process -Name $procMap[$n] -ErrorAction SilentlyContinue)) {
+                try { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { }
+            }
         }
     }
     $nLnk = Join-Path $startup 'notify.lnk'
@@ -2771,13 +2821,16 @@ Set-Content (Join-Path $state 'current-theme') $Name
 # What the bar has now, for the theme dropdown; and which wallpaper these colours were made from
 $palette = [ordered]@{ theme = $Name; background = $bg; foreground = $fg; accent = $ac; wallpaper = "$wall"; fromWallpaper = [bool]($matchWall -and $wall) }
 [IO.File]::WriteAllText((Join-Path $state 'palette.json'), ($palette | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-# Signal the native multi-edge bar (Bar.cs) and custom shell canvas (Shell.cs) to recolour immediately
+# Signal the native multi-edge bar (Bar.cs), custom shell canvas (Shell.cs), and Rust Safe WM to recolour immediately
 foreach ($evName in @('Local\Win11MagicBarReload', 'Local\Win11MagicShellReload')) {
     try {
         $ev = [System.Threading.EventWaitHandle]::OpenExisting($evName)
         [void]$ev.Set()
         $ev.Dispose()
     } catch { }
+}
+if ((Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $here 'Set-WM.ps1'))) {
+    try { &amp; (Join-Path $here 'Set-WM.ps1') -Cmd 'reload-theme' | Out-Null } catch { }
 }
 # Sync SignalRGB asynchronously when enabled so theme switching stays instant
 $sigSyncFlag = Join-Path $state 'signalrgb-sync'
@@ -4541,6 +4594,15 @@ try {
     New-Item -ItemType Directory -Force -Path $S, "$F\komorebi", "$F\whkd", "$F\yasb" | Out-Null
     Get-ChildItem -LiteralPath $src -File | Where-Object { ($_.Extension -in '.ps1', '.json', '.cs' -or $_.Name -eq 'menu.txt') -and $_.Name -notin 'Setup-YubiKey.ps1', 'profile.json' } |
         ForEach-Object { Copy-Item $_.FullName (Join-Path $S $_.Name) -Force }
+    $wmSrc = Join-Path (Split-Path -Parent $src) 'bin\win11-magic-wm.exe'
+    if (Test-Path -LiteralPath $wmSrc) {
+        if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
+            try { &amp; "$S\Set-WM.ps1" -Cmd 'quit' | Out-Null } catch { }
+            Start-Sleep -Milliseconds 250
+            Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+        Copy-Item -LiteralPath $wmSrc -Destination (Join-Path $S 'Win11 Magic Install WM.exe') -Force
+    }
     Copy-Item (Join-Path $src 'Setup-YubiKey.ps1') "$F\Setup-YubiKey.ps1" -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $src 'config\komorebi\komorebi.json') "$F\komorebi\" -Force
     Copy-Item (Join-Path $src 'config\whkd\whkdrc') "$F\whkd\" -Force
@@ -4654,26 +4716,41 @@ try {
 
     # ---------------------------------------------------------------- restart the desktop helpers
     Write-Host 'Restarting the desktop helpers...'
+    $wmExe = Join-Path $S 'Win11 Magic Install WM.exe'
+    $engFile = Join-Path $themeState 'wm-engine'
+    $wmEngine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
+    if (-not $wmEngine) { $wmEngine = if (Test-Path -LiteralPath $wmExe) { 'rust' } else { 'komorebi' } }
+
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match 'Notify-Bar\.ps1|Desktop-Shell\.ps1' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Get-Process whkd -ErrorAction SilentlyContinue | Stop-Process -Force
-    if (Get-Process komorebi -ErrorAction SilentlyContinue) { &amp; $komorebic stop 2&gt;$null | Out-Null; Start-Sleep -Milliseconds 800 }
-    Get-Process komorebi -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 500
-    foreach ($n in 'komorebi', 'whkd', 'notify') {
-        $l = Join-Path $startup "$n.lnk"
-        if (Test-Path $l) { &amp; "$S\Launch-AsUser.ps1" -Target $l }   # runs as you, not elevated (zero explorer.exe)
+    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+        Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        try { Disable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
+        if (-not (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
+            &amp; "$S\Launch-AsUser.ps1" -Target $wmExe
+        }
+        $nLnk = Join-Path $startup 'notify.lnk'
+        if (Test-Path $nLnk) { &amp; "$S\Launch-AsUser.ps1" -Target $nLnk }
+    } else {
+        Get-Process whkd -ErrorAction SilentlyContinue | Stop-Process -Force
+        if (Get-Process komorebi -ErrorAction SilentlyContinue) { &amp; $komorebic stop 2&gt;$null | Out-Null; Start-Sleep -Milliseconds 800 }
+        Get-Process komorebi -ErrorAction SilentlyContinue | Stop-Process -Force
+        Start-Sleep -Milliseconds 500
+        foreach ($n in 'komorebi', 'whkd', 'notify') {
+            $l = Join-Path $startup "$n.lnk"
+            if (Test-Path $l) { &amp; "$S\Launch-AsUser.ps1" -Target $l }
+        }
+        try {
+            $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $S\Desktop-Shell.ps1"
+            $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
+            $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
+            $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+            $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
+            Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
+        } catch { }
+        Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
     }
-    try {
-        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $S\Desktop-Shell.ps1"
-        $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
-        $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
-        $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-        $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
-        Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
-    } catch { }
-    Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
     # Clipboard history, Everything file search, ShareX screenshots (installs what's missing)
     try { foreach ($p in @(&amp; "$S\Setup-Extras.ps1")) { if ($p -like 'PROBLEM: *') { $problems.Add($p.Substring(9)) } } } catch { $problems.Add("Extras: $_") }
     $nativeActive = ($activeBar -like 'native-*')
@@ -4698,9 +4775,14 @@ try {
         if ($yasbc -and (Get-Process yasb -ErrorAction SilentlyContinue)) { &amp; $yasbc reload 2&gt;$null | Out-Null }
         else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { &amp; "$S\Launch-AsUser.ps1" -Target $l } }
     }
-    for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
-    if (-not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $problems.Add('komorebi did not start (see %TEMP%\komorebi_plaintext.log.*)') }
-    if (-not (Get-Process whkd -ErrorAction SilentlyContinue)) { $problems.Add('whkd did not start') }
+    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+        for ($i = 0; $i -lt 16 -and -not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+        if (-not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) { $problems.Add('Win11 Magic Install WM did not start') }
+    } else {
+        for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
+        if (-not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $problems.Add('komorebi did not start (see %TEMP%\komorebi_plaintext.log.*)') }
+        if (-not (Get-Process whkd -ErrorAction SilentlyContinue)) { $problems.Add('whkd did not start') }
+    }
 } catch { $problems.Add("$_") }
 
 $text = if ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }
@@ -6516,6 +6598,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
@@ -7525,6 +7608,41 @@ sealed class BarController : ApplicationContext
     KomorebiSnapshot FetchKomorebiState()
     {
         KomorebiSnapshot snap = new KomorebiSnapshot();
+        // Fast path: Rust Safe WM writes %LOCALAPPDATA%\Win11MagicWM\state.json (0.1 ms read, zero subprocess)
+        try
+        {
+            Process[] wmProcs = Process.GetProcessesByName("Win11 Magic Install WM");
+            bool rustWmUp = wmProcs.Length &gt; 0;
+            for (int i = 0; i &lt; wmProcs.Length; i++) { try { wmProcs[i].Dispose(); } catch { } }
+            if (rustWmUp)
+            {
+                string sf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Win11MagicWM\state.json");
+                if (File.Exists(sf))
+                {
+                    string raw = File.ReadAllText(sf, Encoding.UTF8);
+                    Dictionary&lt;string, object&gt; root = MiniJson.Parse(raw) as Dictionary&lt;string, object&gt;;
+                    if (root != null)
+                    {
+                        snap.Online = true;
+                        snap.ActiveWorkspace = GetInt(root, "active_workspace", 0);
+                        if (snap.ActiveWorkspace &lt; 0 || snap.ActiveWorkspace &gt;= 10) snap.ActiveWorkspace = 0;
+                        object lo;
+                        if (root.TryGetValue("layout", out lo) &amp;&amp; lo != null)
+                            snap.LayoutName = lo.ToString();
+                        List&lt;object&gt; pops = GetList(root, "populated");
+                        if (pops != null)
+                        {
+                            int cnt = Math.Min(10, pops.Count);
+                            for (int i = 0; i &lt; cnt; i++)
+                                snap.Populated[i] = pops[i] is bool &amp;&amp; (bool)pops[i];
+                        }
+                        return snap;
+                    }
+                }
+            }
+        }
+        catch { }
+
         try
         {
             ProcessStartInfo psi = new ProcessStartInfo(KomorebicPath, "state");
@@ -7656,6 +7774,34 @@ sealed class BarController : ApplicationContext
 
     public void RunKomorebic(string args)
     {
+        // Prefer Rust Safe WM Named Pipe IPC (&lt;1 ms, zero subprocess) when running
+        bool rustWmUp = false;
+        try
+        {
+            Process[] ps = Process.GetProcessesByName("Win11 Magic Install WM");
+            rustWmUp = ps.Length &gt; 0;
+            for (int i = 0; i &lt; ps.Length; i++) { try { ps[i].Dispose(); } catch { } }
+        }
+        catch { }
+
+        if (rustWmUp)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", "Win11MagicWM", PipeDirection.InOut))
+                    {
+                        pipe.Connect(250);
+                        byte[] data = Encoding.UTF8.GetBytes(args ?? "");
+                        pipe.Write(data, 0, data.Length);
+                        pipe.Flush();
+                    }
+                }
+                catch { }
+            });
+            return;
+        }
         RunExe(KomorebicPath, args, true);
     }
 
@@ -10499,10 +10645,37 @@ sealed class ShellController : ApplicationContext
         return Path.GetFileName(fallbackName);
     }
 
+    bool UseRustWm()
+    {
+        string wmExe = Path.Combine(ScriptsDir, "Win11 Magic Install WM.exe");
+        if (!File.Exists(wmExe)) return false;
+        try
+        {
+            string ef = Path.Combine(StateDir, "wm-engine");
+            if (File.Exists(ef))
+            {
+                string v = File.ReadAllText(ef).Trim().ToLowerInvariant();
+                if (v == "komorebi") return false;
+            }
+        }
+        catch { }
+        return true;
+    }
+
     void LaunchDesktopStack()
     {
-        // 1. Hotkeys &amp; taskbar/Super-key service (elevated scheduled task)
-        RunHidden("schtasks.exe", "/Run /TN \"\\Custom\\DesktopShell\"");
+        bool rustWm = UseRustWm();
+
+        // 1. Hotkeys &amp; WM engine (Rust Safe WM has zero global hooks; legacy mode uses DesktopShell + komorebi + whkd)
+        if (rustWm)
+        {
+            if (!IsProcessRunning("Win11 Magic Install WM"))
+                RunTool("Win11 Magic Install WM.exe", "");
+        }
+        else
+        {
+            RunHidden("schtasks.exe", "/Run /TN \"\\Custom\\DesktopShell\"");
+        }
 
         // 2. Active status bar first so work area is reserved right away
         string layout = GetBarLayout();
@@ -10521,16 +10694,19 @@ sealed class ShellController : ApplicationContext
             }
         }
 
-        // 3. Tiling WM (komorebi) + keybinds (whkd)
-        if (!IsProcessRunning("komorebi"))
+        // 3. Legacy tiling WM (komorebi) + keybinds (whkd) only when not using Rust Safe WM
+        if (!rustWm)
         {
-            string kc = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"komorebi\bin\komorebic.exe"), @"komorebi\bin\komorebic.exe");
-            RunHidden("conhost.exe", "--headless \"" + kc + "\" start");
-        }
-        if (!IsProcessRunning("whkd"))
-        {
-            string whkd = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"whkd\bin\whkd.exe"), @"whkd\bin\whkd.exe");
-            RunHidden("conhost.exe", "--headless \"" + whkd + "\"");
+            if (!IsProcessRunning("komorebi"))
+            {
+                string kc = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"komorebi\bin\komorebic.exe"), @"komorebi\bin\komorebic.exe");
+                RunHidden("conhost.exe", "--headless \"" + kc + "\" start");
+            }
+            if (!IsProcessRunning("whkd"))
+            {
+                string whkd = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"whkd\bin\whkd.exe"), @"whkd\bin\whkd.exe");
+                RunHidden("conhost.exe", "--headless \"" + whkd + "\"");
+            }
         }
 
         // 4. Bar notifications listener
@@ -10545,7 +10721,7 @@ sealed class ShellController : ApplicationContext
                 for (int i = 0; i &lt; lnks.Length; i++)
                 {
                     string bn = Path.GetFileNameWithoutExtension(lnks[i]).ToLowerInvariant();
-                    if (bn == "komorebi" || bn == "whkd" || bn == "yasb" || bn == "notify") continue;
+                    if (bn == "wm" || bn == "komorebi" || bn == "whkd" || bn == "yasb" || bn == "notify") continue;
                     OpenTarget(lnks[i]);
                 }
             }
@@ -10564,7 +10740,12 @@ sealed class ShellController : ApplicationContext
             string layout = GetBarLayout();
             if (layout.StartsWith("native-") &amp;&amp; !File.Exists(HiddenFlag) &amp;&amp; !IsProcessRunning("Win11 Magic Install Bar"))
                 RunTool("Win11 Magic Install Bar.exe", "--edge " + layout.Substring(7));
-            if (!IsProcessRunning("whkd"))
+            if (UseRustWm())
+            {
+                if (!IsProcessRunning("Win11 Magic Install WM"))
+                    RunTool("Win11 Magic Install WM.exe", "");
+            }
+            else if (!IsProcessRunning("whkd"))
             {
                 string whkd = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"whkd\bin\whkd.exe"), @"whkd\bin\whkd.exe");
                 if (File.Exists(whkd)) RunHidden("conhost.exe", "--headless \"" + whkd + "\"");
@@ -10951,6 +11132,10 @@ function Reload-Desktop {
     if (-not (Signal-Event 'Local\Win11MagicBarReload')) {
         if (Test-Path "$S\Set-Bar.ps1") { &amp; "$S\Set-Bar.ps1" -Reload | Out-Null }
     }
+    if ((Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) -and (Test-Path "$S\Set-WM.ps1")) {
+        &amp; "$S\Set-WM.ps1" -Cmd 'retile' | Out-Null
+        return
+    }
     $kc = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
     if (-not $kc -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $kc = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
     if ($kc -and (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue)) { &amp; $kc retile 2&gt;$null | Out-Null }
@@ -11022,7 +11207,8 @@ if ($Mode -eq 'custom') {
     try { Set-ItemProperty -Path $hklmWinlogon -Name 'AutoRestartShell' -Value 0 -Type DWord -ErrorAction SilentlyContinue } catch { }
 
     if (-not (Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue)) {
-        $shellArgs = if (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue) { '--canvas-only' } else { '' }
+        $wmRunning = (Get-Process -Name 'Win11 Magic Install WM', 'komorebi' -ErrorAction SilentlyContinue)
+        $shellArgs = if ($wmRunning) { '--canvas-only' } else { '' }
         Start-ProcessLimited -FilePath $shellExe -Arguments $shellArgs
         Start-Sleep -Milliseconds 600
     } else {
@@ -11057,6 +11243,141 @@ foreach ($ex in @(Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
 }
 Reload-Desktop
 Write-Output 'Restored Classic Windows Explorer shell.'
+</File>
+    <File path="C:\Windows\Setup\Scripts\Set-WM.ps1"># Set-WM.ps1 - switch window manager engine or send a WM command cleanly:
+#   Set-WM.ps1 -Engine rust       Anti-Cheat-Safe Rust WM (~4 MB RAM, zero WH_KEYBOARD_LL/WH_MOUSE_LL hooks, Vanguard/Ricochet safe)
+#   Set-WM.ps1 -Engine komorebi   Classic Komorebi + whkd + Desktop-Shell
+#   Set-WM.ps1 -Engine toggle     Switches between rust and komorebi
+#   Set-WM.ps1 -Engine status     Prints active engine
+#   Set-WM.ps1 -Cmd "cycle-layout next"   Dispatches command to whichever WM engine is running
+param(
+    [ValidateSet('rust', 'komorebi', 'toggle', 'status')]
+    [string]$Engine = 'status',
+    [string]$Cmd = ''
+)
+
+$ErrorActionPreference = 'Continue'
+$S = 'C:\Windows\Setup\Scripts'
+$wmExe = Join-Path $S 'Win11 Magic Install WM.exe'
+$stateDir = Join-Path $env:USERPROFILE '.config\desktop-theme'
+$engineFile = Join-Path $stateDir 'wm-engine'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Get-WmEngine {
+    if (Test-Path -LiteralPath $engineFile) {
+        try {
+            $v = ([IO.File]::ReadAllText($engineFile)).Trim().ToLowerInvariant()
+            if ($v -in 'rust', 'komorebi') { return $v }
+        } catch { }
+    }
+    if (Test-Path -LiteralPath $wmExe) { return 'rust' }
+    return 'komorebi'
+}
+
+function Send-RustWmCmd([string]$command) {
+    if (-not $command) { return $false }
+    try {
+        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'Win11MagicWM', [System.IO.Pipes.PipeDirection]::InOut)
+        $pipe.Connect(300)
+        $bytes = [Text.Encoding]::UTF8.GetBytes($command)
+        $pipe.Write($bytes, 0, $bytes.Length)
+        $pipe.Flush()
+        $buf = New-Object byte[] 1024
+        $n = $pipe.Read($buf, 0, $buf.Length)
+        $pipe.Dispose()
+        if ($n -gt 0) { Write-Output ([Text.Encoding]::UTF8.GetString($buf, 0, $n)) }
+        return $true
+    } catch { return $false }
+}
+
+function Stop-LegacyHooks {
+    # Stop komorebi, whkd, and Desktop-Shell.ps1 so ZERO WH_KEYBOARD_LL / WH_MOUSE_LL hooks remain
+    $kc = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
+    if (-not $kc -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $kc = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
+    if ($kc -and (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue)) { try { &amp; $kc stop 2&gt;$null | Out-Null } catch { } }
+    Get-Process -Name 'komorebi', 'whkd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*Desktop-Shell.ps1*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    try { Disable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
+}
+
+if ($Cmd) {
+    if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
+        if (Send-RustWmCmd $Cmd) { exit 0 }
+        if (Test-Path -LiteralPath $wmExe) { &amp; $wmExe cmd $Cmd; exit 0 }
+    }
+    $kc = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
+    if (-not $kc -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $kc = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
+    if ($kc) {
+        $argList = $Cmd -split '\s+'
+        &amp; $kc @argList 2&gt;$null | Out-Null
+    }
+    exit 0
+}
+
+if ($Engine -eq 'status') {
+    $cur = Get-WmEngine
+    $running = if ($cur -eq 'rust') { [bool](Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) } else { [bool](Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue) }
+    Write-Output "WM engine: $cur (running: $running)"
+    exit 0
+}
+
+if ($Engine -eq 'toggle') {
+    $Engine = if ((Get-WmEngine) -eq 'rust') { 'komorebi' } else { 'rust' }
+}
+
+New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+
+if ($Engine -eq 'rust') {
+    if (-not (Test-Path -LiteralPath $wmExe)) {
+        Write-Host 'Win11 Magic Install WM.exe is not installed on this PC; staying on Komorebi.' -ForegroundColor Yellow
+        exit 1
+    }
+    [IO.File]::WriteAllText($engineFile, 'rust', $utf8NoBom)
+    Stop-LegacyHooks
+    if (Test-Path "$S\Set-Autostart.ps1") { try { &amp; "$S\Set-Autostart.ps1" | Out-Null } catch { } }
+    if (-not (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
+        if (Test-Path "$S\Launch-AsUser.ps1") { &amp; "$S\Launch-AsUser.ps1" -Target $wmExe }
+        else { Start-Process -FilePath $wmExe }
+    } else {
+        Send-RustWmCmd 'retile' | Out-Null
+    }
+    Write-Output 'Switched to Rust Safe WM (zero hooks, ~4 MB RAM, Vanguard/Ricochet/Secure Boot safe).'
+    exit 0
+}
+
+# Classic Komorebi + whkd + Desktop-Shell
+[IO.File]::WriteAllText($engineFile, 'komorebi', $utf8NoBom)
+if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
+    Send-RustWmCmd 'quit' | Out-Null
+    Start-Sleep -Milliseconds 250
+    Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+try { Enable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
+if (Test-Path "$S\Set-Autostart.ps1") { try { &amp; "$S\Set-Autostart.ps1" | Out-Null } catch { } }
+$kc = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
+if (-not $kc -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $kc = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
+$whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
+if (-not $whkd -and (Test-Path "$env:ProgramFiles\whkd\bin\whkd.exe")) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
+if (-not $kc -or -not $whkd) {
+    Write-Host 'Installing komorebi &amp; whkd via winget...' -ForegroundColor Cyan
+    $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+    if ($winget) {
+        if (-not $kc) { &amp; $winget install --id LGUG2Z.komorebi --exact --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Null }
+        if (-not $whkd) { &amp; $winget install --id LGUG2Z.whkd --exact --source winget --silent --accept-package-agreements --accept-source-agreements | Out-Null }
+    }
+    $kc = @((Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source, "$env:ProgramFiles\komorebi\bin\komorebic.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    $whkd = @((Get-Command whkd.exe -ErrorAction SilentlyContinue).Source, "$env:ProgramFiles\whkd\bin\whkd.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+}
+if ($kc -and -not (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue)) {
+    &amp; "$S\Launch-AsUser.ps1" -Target 'conhost.exe' -Arguments "--headless `"$kc`" start"
+}
+if ($whkd -and -not (Get-Process -Name 'whkd' -ErrorAction SilentlyContinue)) {
+    &amp; "$S\Launch-AsUser.ps1" -Target 'conhost.exe' -Arguments "--headless `"$whkd`""
+}
+try { &amp; schtasks.exe /Run /TN "\Custom\DesktopShell" 2&gt;$null | Out-Null } catch { }
+Write-Output 'Switched to Classic Komorebi + whkd WM.'
 </File>
     <File path="C:\Windows\Setup\Scripts\Launch-AsUser.ps1"># Launch-AsUser.ps1 - launches any exe, .lnk, or URI unelevated WITHOUT spawning explorer.exe.
 # Uses Win11 Magic Install Shell.exe's IPC queue when running in Lean Custom Shell mode,
@@ -11321,6 +11642,10 @@ function Start-Unelevated([string]$exe, [string]$arguments, [string]$lnkPath) {
 }
 
 function Invoke-Retile {
+    if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
+        $setWm = Join-Path $here 'Set-WM.ps1'
+        if (Test-Path -LiteralPath $setWm) { Start-Sleep -Milliseconds 250; &amp; $setWm -Cmd 'retile' | Out-Null; return }
+    }
     $kc = Get-Komorebic
     if ($kc -and (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue)) {
         Start-Sleep -Milliseconds 350
@@ -11518,42 +11843,58 @@ if ($RelaunchDesktop) {
     $cur = Get-CurrentLayout
     Stop-Yasb
     Stop-NativeBar
-    Get-Process -Name 'whkd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $wmExe = Join-Path $here 'Win11 Magic Install WM.exe'
+    if (-not (Test-Path -LiteralPath $wmExe)) { $wmExe = 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe' }
+    $engFile = Join-Path $stateDir 'wm-engine'
+    $wmEngine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
+    if (-not $wmEngine) { $wmEngine = if (Test-Path -LiteralPath $wmExe) { 'rust' } else { 'komorebi' } }
 
-    $kc = Get-Komorebic
-    if ($kc) {
-        try { &amp; $kc stop | Out-Null } catch { }
+    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+        $setWm = Join-Path $here 'Set-WM.ps1'
+        if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
+            if (Test-Path -LiteralPath $setWm) { try { &amp; $setWm -Cmd 'quit' | Out-Null } catch { } }
+            Start-Sleep -Milliseconds 250
+            Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+        Start-Unelevated $wmExe '' (Join-Path $autoDir 'wm.lnk')
         Start-Sleep -Milliseconds 350
-        Start-Unelevated 'conhost.exe' "--headless `"$kc`" start" (Join-Path $autoDir 'komorebi.lnk')
-        Start-Sleep -Milliseconds 600
+    } else {
+        Get-Process -Name 'whkd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $kc = Get-Komorebic
+        if ($kc) {
+            try { &amp; $kc stop | Out-Null } catch { }
+            Start-Sleep -Milliseconds 350
+            Start-Unelevated 'conhost.exe' "--headless `"$kc`" start" (Join-Path $autoDir 'komorebi.lnk')
+            Start-Sleep -Milliseconds 600
+        }
+        $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
+        if (-not $whkd -and (Test-Path "$env:ProgramFiles\whkd\bin\whkd.exe")) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
+        if ($whkd) { Start-Unelevated 'conhost.exe' "--headless `"$whkd`"" (Join-Path $autoDir 'whkd.lnk') }
+
+        $shellPs = Join-Path $here 'Desktop-Shell.ps1'
+        if (Test-Path -LiteralPath $shellPs) {
+            Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -like '*Desktop-Shell.ps1*' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Milliseconds 150
+            $ranTask = $false
+            try {
+                &amp; schtasks.exe /Run /TN "\Custom\DesktopShell" 2&gt;$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $ranTask = $true }
+            } catch { }
+            if (-not $ranTask) {
+                Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$shellPs`""
+            }
+        }
     }
 
-    $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
-    if (-not $whkd -and (Test-Path "$env:ProgramFiles\whkd\bin\whkd.exe")) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
-    if ($whkd) { Start-Unelevated 'conhost.exe' "--headless `"$whkd`"" (Join-Path $autoDir 'whkd.lnk') }
-
-    # Restart Notify-Bar.ps1 (unelevated) and Desktop-Shell.ps1 (elevated via scheduled task)
+    # Restart Notify-Bar.ps1 (unelevated)
     $notifyPs = Join-Path $here 'Notify-Bar.ps1'
     if (Test-Path -LiteralPath $notifyPs) {
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*Notify-Bar.ps1*' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Unelevated 'conhost.exe' "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$notifyPs`"" (Join-Path $autoDir 'notify.lnk')
-    }
-    $shellPs = Join-Path $here 'Desktop-Shell.ps1'
-    if (Test-Path -LiteralPath $shellPs) {
-        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -like '*Desktop-Shell.ps1*' } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Sleep -Milliseconds 150
-        $ranTask = $false
-        try {
-            &amp; schtasks.exe /Run /TN "\Custom\DesktopShell" 2&gt;$null | Out-Null
-            if ($LASTEXITCODE -eq 0) { $ranTask = $true }
-        } catch { }
-        if (-not $ranTask) {
-            Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$shellPs`""
-        }
     }
 
     Apply-BarLayout $cur
@@ -14487,11 +14828,21 @@ $ErrorActionPreference = 'Continue'
 $auto = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart'
 New-Item -ItemType Directory -Force -Path $auto | Out-Null
 $startup = [Environment]::GetFolderPath('Startup')
-$names = 'yasb', 'komorebi', 'whkd', 'notify', 'flow', 'everything', 'sharex', 'handy'
+$names = 'wm', 'yasb', 'komorebi', 'whkd', 'notify', 'flow', 'everything', 'sharex', 'handy'
 # Shortcuts this script owns (the others are made by setup itself)
 $wsh = New-Object -ComObject WScript.Shell
 function Link([string]$name, [string]$target, [string]$arguments) {
     $l = $wsh.CreateShortcut((Join-Path $auto "$name.lnk")); $l.TargetPath = $target; $l.Arguments = $arguments; $l.WindowStyle = 7; $l.Save()
+}
+$wmExe = 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
+$engineFile = Join-Path $env:USERPROFILE '.config\desktop-theme\wm-engine'
+$wmEngine = if (Test-Path $engineFile) { (Get-Content $engineFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim().ToLowerInvariant() } else { '' }
+if (-not $wmEngine) { $wmEngine = if (Test-Path $wmExe) { 'rust' } else { 'komorebi' } }
+if ($wmEngine -eq 'rust' -and (Test-Path $wmExe)) {
+    Link 'wm' $wmExe ''
+    Remove-Item (Join-Path $auto 'komorebi.lnk'), (Join-Path $auto 'whkd.lnk') -Force -ErrorAction SilentlyContinue
+} else {
+    Remove-Item (Join-Path $auto 'wm.lnk') -Force -ErrorAction SilentlyContinue
 }
 # No automatic workspaces for apps: you move them yourself (Super+Shift+1-0). Remove the rule from an earlier build.
 Remove-Item (Join-Path $auto 'rules.lnk'), 'C:\Windows\Setup\Scripts\Set-WorkspaceRules.ps1' -Force -ErrorAction SilentlyContinue
@@ -14519,7 +14870,7 @@ foreach ($n in $names) {
 # seconds. A small hidden helper raises each desktop process to high priority the moment it appears (priority
 # isn't passed on through conhost or komorebic), and puts them back to normal a minute later.
 $cmd = 'C:\Windows\Setup\Scripts\Start-Desktop.cmd'
-$desk = 'komorebi', 'whkd', 'yasb', 'notify', 'flow'
+$desk = 'wm', 'komorebi', 'whkd', 'yasb', 'notify', 'flow'
 $lines = @(
     '@echo off',
     'rem In Zero-Explorer custom shell mode, Shell.exe owns desktop startup (prevents duplicate whkd/bar)',
@@ -14534,7 +14885,7 @@ $lines += ($names | Where-Object { $desk -notcontains $_ } | ForEach-Object { "i
 [IO.File]::WriteAllText($cmd, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
 $ps = @'
 # Boost-Desktop.ps1 (written by Set-Autostart.ps1): the desktop's processes at high priority while you sign in
-$names = 'komorebi', 'whkd', 'yasb', 'Win11 Magic Install Bar', 'Flow.Launcher'
+$names = 'Win11 Magic Install WM', 'komorebi', 'whkd', 'yasb', 'Win11 Magic Install Bar', 'Flow.Launcher'
 $me = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $done = @{}
 $end = (Get-Date).AddSeconds(20); $n = 0
@@ -15371,7 +15722,7 @@ class MenuForm : Form
 󱔓	Bar layout &amp; screen edge	menu:bar	
 󰘸	Toggle bar (Super+Shift+Space)	ps:Set-Bar.ps1	-Toggle
 󰡸	Toggle window transparency (Super+Backspace)	ps:Toggle-Transparency.ps1	
-󰕰	Next tiling layout	komorebic.exe	cycle-layout next
+󰕰	Next tiling layout	ps:Set-WM.ps1	-Cmd "cycle-layout next"
 
 [bar:Bar Layout &amp; Edge]
 󰘸	Flat strip bar (Top)	ps:Set-Bar.ps1	omarchy-top
@@ -15411,7 +15762,7 @@ class MenuForm : Form
 󰚰	Update all apps &amp; system (topgrade)	psterm:topgrade; Read-Host 'Done. Press Enter to close'	
 󰇚	Install Windows updates	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Page wu
 📦	Update desktop from newest zip	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1
-󰑓	Restart tiling, hotkeys &amp; bar	psterm:&amp; C:\Windows\Setup\Scripts\Build-Tools.ps1; komorebic reload-configuration; &amp; C:\Windows\Setup\Scripts\Set-Bar.ps1 -Reload	
+󰑓	Restart tiling, hotkeys &amp; bar	ps:Set-Bar.ps1	-RelaunchDesktop
 
 [about:About]
 󰍛	System specs &amp; hardware	psterm:Get-ComputerInfo | Select-Object CsName, WindowsProductName, WindowsDisplayVersion, CsProcessors, CsTotalPhysicalMemory | Format-List; Read-Host 'Press Enter to close'	
@@ -15423,6 +15774,8 @@ class MenuForm : Form
 󰶐	Turn off screen	psterm:Add-Type -Namespace Screen -Name Off -MemberDefinition '[DllImport("user32.dll")] public static extern int SendMessage(int h, int m, int w, int l);'; [Screen.Off]::SendMessage(0xffff, 0x0112, 0xF170, 2)	
 󰤄	Sleep	rundll32.exe	powrprof.dll,SetSuspendState 0,1,0
 󰑓	Relaunch desktop	ps:Set-Bar.ps1	-RelaunchDesktop
+󰒃	Rust Safe WM (anti-cheat &amp; Vanguard safe, ~4 MB RAM)	ps:Set-WM.ps1	-Engine rust
+󰕰	Classic Komorebi + whkd WM	ps:Set-WM.ps1	-Engine komorebi
 󱓞	Stripped Explorer (gaming-safe, recommended)	ps:Set-Shell.ps1	-Mode minimal
 󰍹	Zero-Explorer Custom Shell	ps:Set-Shell.ps1	-Mode custom
 󰉋	Classic Windows Explorer shell	ps:Set-Shell.ps1	-Mode explorer

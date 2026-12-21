@@ -43,7 +43,7 @@
 󱔓	Bar layout & screen edge	menu:bar	
 󰘸	Toggle bar (Super+Shift+Space)	ps:Set-Bar.ps1	-Toggle
 󰡸	Toggle window transparency (Super+Backspace)	ps:Toggle-Transparency.ps1	
-󰕰	Next tiling layout	komorebic.exe	cycle-layout next
+󰕰	Next tiling layout	ps:Set-WM.ps1	-Cmd "cycle-layout next"
 
 [bar:Bar Layout & Edge]
 󰘸	Flat strip bar (Top)	ps:Set-Bar.ps1	omarchy-top
@@ -83,7 +83,7 @@
 󰚰	Update all apps & system (topgrade)	psterm:topgrade; Read-Host 'Done. Press Enter to close'	
 󰇚	Install Windows updates	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Page wu
 📦	Update desktop from newest zip	conhost.exe	powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1
-󰑓	Restart tiling, hotkeys & bar	psterm:& C:\Windows\Setup\Scripts\Build-Tools.ps1; komorebic reload-configuration; & C:\Windows\Setup\Scripts\Set-Bar.ps1 -Reload	
+󰑓	Restart tiling, hotkeys & bar	ps:Set-Bar.ps1	-RelaunchDesktop
 
 [about:About]
 󰍛	System specs & hardware	psterm:Get-ComputerInfo | Select-Object CsName, WindowsProductName, WindowsDisplayVersion, CsProcessors, CsTotalPhysicalMemory | Format-List; Read-Host 'Press Enter to close'	
@@ -95,6 +95,8 @@
 󰶐	Turn off screen	psterm:Add-Type -Namespace Screen -Name Off -MemberDefinition '[DllImport("user32.dll")] public static extern int SendMessage(int h, int m, int w, int l);'; [Screen.Off]::SendMessage(0xffff, 0x0112, 0xF170, 2)	
 󰤄	Sleep	rundll32.exe	powrprof.dll,SetSuspendState 0,1,0
 󰑓	Relaunch desktop	ps:Set-Bar.ps1	-RelaunchDesktop
+󰒃	Rust Safe WM (anti-cheat & Vanguard safe, ~4 MB RAM)	ps:Set-WM.ps1	-Engine rust
+󰕰	Classic Komorebi + whkd WM	ps:Set-WM.ps1	-Engine komorebi
 󱓞	Stripped Explorer (gaming-safe, recommended)	ps:Set-Shell.ps1	-Mode minimal
 󰍹	Zero-Explorer Custom Shell	ps:Set-Shell.ps1	-Mode custom
 󰉋	Classic Windows Explorer shell	ps:Set-Shell.ps1	-Mode explorer

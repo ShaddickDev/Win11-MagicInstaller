@@ -407,6 +407,12 @@ if (-not $intelGpu) { $apps.Remove('Intel.IntelDriverAndSupportAssistant') }   #
 # while you are already using the live tiled desktop!
 $profBarFast = ([string](Prof 'barLayout' 'native-top')).Trim().ToLowerInvariant()
 if (-not $profBarFast) { $profBarFast = 'native-top' }
+$useRustWm = Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
+if ($useRustWm) {
+    # Anti-Cheat-Safe Rust WM is already staged: skip third-party komorebi/whkd hook daemons entirely!
+    $apps.Remove('LGUG2Z.komorebi')
+    $apps.Remove('LGUG2Z.whkd')
+}
 $later = @{ Apps = [ordered]@{}; Intel = $intelGpu; Msi = $true; User = $false; Updates = $false; PostApps = $true }
 $deferIds = @(
     'Valve.Steam', 'HypixelStudios.Hytale', 'PrismLauncher.PrismLauncher',
@@ -935,11 +941,27 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {
     Unregister-ScheduledTask -TaskName 'CustomShellRestart' -Confirm:$false -ErrorAction SilentlyContinue
 }
 Start-Sleep -Seconds 1
-foreach ($n in 'yasb', 'komorebi', 'whkd', 'flow', 'notify', 'everything', 'sharex') {
-    if ($n -eq 'yasb' -and $activeBar -like 'native-*') { continue }
-    if ($n -eq 'yasb' -and (Get-Process yasb -ErrorAction SilentlyContinue)) { continue }
-    $l = Join-Path $startup "$n.lnk"
-    if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+if ($useRustWm) {
+    $wmStateDir = Join-Path $env:USERPROFILE '.config\desktop-theme'
+    New-Item -ItemType Directory -Force -Path $wmStateDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $wmStateDir 'wm-engine'), 'rust', (New-Object System.Text.UTF8Encoding($false)))
+    try { Disable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
+    foreach ($n in 'yasb', 'wm', 'flow', 'notify', 'everything', 'sharex') {
+        if ($n -eq 'yasb' -and $activeBar -like 'native-*') { continue }
+        if ($n -eq 'yasb' -and (Get-Process yasb -ErrorAction SilentlyContinue)) { continue }
+        $l = Join-Path $startup "$n.lnk"
+        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+    }
+    if (-not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
+        & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
+    }
+} else {
+    foreach ($n in 'yasb', 'komorebi', 'whkd', 'flow', 'notify', 'everything', 'sharex') {
+        if ($n -eq 'yasb' -and $activeBar -like 'native-*') { continue }
+        if ($n -eq 'yasb' -and (Get-Process yasb -ErrorAction SilentlyContinue)) { continue }
+        $l = Join-Path $startup "$n.lnk"
+        if (Test-Path $l) { Start-Process explorer.exe -ArgumentList "`"$l`"" }
+    }
 }
 if ($activeBar -like 'native-*') {
     Get-Process yasb -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -948,11 +970,16 @@ if ($activeBar -like 'native-*') {
         if (Test-Path $barLnk) { Start-Process explorer.exe -ArgumentList "`"$barLnk`"" }
     }
 }
-Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
+if (-not $useRustWm) {
+    Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
+}
 # Wait only as long as it takes them to appear (at most 10 s)
 $wantBarProc = if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }
-for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, $wantBarProc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
-if ($komorebic -and -not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $failed.Add('komorebi did not start (it will at next sign-in)') }
+$wantWmProc = if ($useRustWm) { 'Win11 Magic Install WM' } else { 'komorebi' }
+for ($i = 0; $i -lt 20 -and -not ((Get-Process $wantWmProc, $wantBarProc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
+if ($useRustWm) {
+    if (-not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) { $failed.Add('Rust Safe WM did not start (it will at next sign-in)') }
+} elseif ($komorebic -and -not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $failed.Add('komorebi did not start (it will at next sign-in)') }
 if ($activeBar -like 'native-*') {
     if ((Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install Bar.exe') -and -not (Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)) { $failed.Add('Native status bar did not start (it will at next sign-in)') }
 } elseif ($yasbExe -and -not (Get-Process yasb -ErrorAction SilentlyContinue)) { $failed.Add('YASB did not start (it will at next sign-in)') }
@@ -1210,7 +1237,11 @@ Get-ChildItem "$env:USERPROFILE\Desktop\Microsoft Edge.lnk", "$env:PUBLIC\Deskto
 # Everything that carries on after the restart, hidden, while you use the PC. The tiling desktop's own apps go
 # on that list too if they aren't in yet (no internet or no winget during setup), and Finish-Later.ps1 then
 # switches the desktop on as soon as they are.
-$desk = [ordered]@{ 'LGUG2Z.komorebi' = 'komorebic.exe'; 'LGUG2Z.whkd' = 'whkd.exe' }
+$desk = [ordered]@{}
+if (-not $useRustWm) {
+    $desk['LGUG2Z.komorebi'] = 'komorebic.exe'
+    $desk['LGUG2Z.whkd'] = 'whkd.exe'
+}
 if ($activeBar -notlike 'native-*') { $desk['AmN.yasb'] = 'yasb.exe' }
 Refresh-Path
 foreach ($id in $desk.Keys) {
@@ -1236,12 +1267,23 @@ if (-not $shellMode) { $shellMode = 'minimal' }
 if ($shellMode -eq 'custom' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
     try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode custom | Out-Host } catch { }
 } else {
-    try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
-    $procMap = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = $(if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }) }
-    foreach ($n in 'komorebi', 'whkd', 'yasb') {
-        $lnk = Join-Path $startup "$n.lnk"
-        if ((Test-Path $lnk) -and -not (Get-Process -Name $procMap[$n] -ErrorAction SilentlyContinue)) {
-            try { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { }
+    if ($useRustWm) {
+        if (-not (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
+            try { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe' } catch { }
+        }
+        $barProc = if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }
+        $barLnk = Join-Path $startup 'yasb.lnk'
+        if ((Test-Path $barLnk) -and -not (Get-Process -Name $barProc -ErrorAction SilentlyContinue)) {
+            try { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $barLnk } catch { }
+        }
+    } else {
+        try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
+        $procMap = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = $(if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }) }
+        foreach ($n in 'komorebi', 'whkd', 'yasb') {
+            $lnk = Join-Path $startup "$n.lnk"
+            if ((Test-Path $lnk) -and -not (Get-Process -Name $procMap[$n] -ErrorAction SilentlyContinue)) {
+                try { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { }
+            }
         }
     }
     $nLnk = Join-Path $startup 'notify.lnk'

@@ -88,6 +88,10 @@ function Reload-Desktop {
     if (-not (Signal-Event 'Local\Win11MagicBarReload')) {
         if (Test-Path "$S\Set-Bar.ps1") { & "$S\Set-Bar.ps1" -Reload | Out-Null }
     }
+    if ((Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) -and (Test-Path "$S\Set-WM.ps1")) {
+        & "$S\Set-WM.ps1" -Cmd 'retile' | Out-Null
+        return
+    }
     $kc = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
     if (-not $kc -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $kc = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
     if ($kc -and (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue)) { & $kc retile 2>$null | Out-Null }
@@ -159,7 +163,8 @@ if ($Mode -eq 'custom') {
     try { Set-ItemProperty -Path $hklmWinlogon -Name 'AutoRestartShell' -Value 0 -Type DWord -ErrorAction SilentlyContinue } catch { }
 
     if (-not (Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue)) {
-        $shellArgs = if (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue) { '--canvas-only' } else { '' }
+        $wmRunning = (Get-Process -Name 'Win11 Magic Install WM', 'komorebi' -ErrorAction SilentlyContinue)
+        $shellArgs = if ($wmRunning) { '--canvas-only' } else { '' }
         Start-ProcessLimited -FilePath $shellExe -Arguments $shellArgs
         Start-Sleep -Milliseconds 600
     } else {

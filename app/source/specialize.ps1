@@ -199,6 +199,14 @@ foreach ($d in (Get-PSDrive -PSProvider FileSystem)) {
             Write-Output "Copied custom installers from $apps"
         }
     }
+    if (-not (Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe')) {
+        $wmBin = Join-Path $d.Root 'Setup\Win11 Magic Install WM.exe'
+        if (Test-Path -LiteralPath $wmBin) {
+            New-Item -ItemType Directory -Force -Path 'C:\Windows\Setup\Scripts' | Out-Null
+            Copy-Item -LiteralPath $wmBin -Destination 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe' -Force
+            Write-Output 'Copied Rust Safe WM binary from USB'
+        }
+    }
     # The Wi-Fi the USB builder saved (Wifi\*.xml): moved off the stick, imported at first sign-in, then deleted
     $wifi = Join-Path $d.Root 'Wifi'
     if (Test-Path -LiteralPath $wifi) {

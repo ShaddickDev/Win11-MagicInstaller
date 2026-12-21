@@ -311,6 +311,11 @@ mark 0.45 0.55 "Splitting it into pieces under 4 GB"
 wimlib-imagex split "$WORK/install.wim" "$STAGE/sources/install.swm" 3800
 rm -f "$WORK/install.wim"
 [[ -f $APPDIR/autowipe.cmd ]] && cp "$APPDIR/autowipe.cmd" "$STAGE/autowipe.cmd"; [[ -f $APPDIR/autoinstall.exe ]] && cp "$APPDIR/autoinstall.exe" "$STAGE/autoinstall.exe"; rm -f "$STAGE/autowipe.done"; rm -rf "$STAGE/Apps"; [[ -d $HERE/Apps ]] && cp -r "$HERE/Apps" "$STAGE/Apps"
+if [[ -f $APPDIR/bin/win11-magic-wm.exe ]]; then
+    mkdir -p "$STAGE/Setup" "$STAGE/sources/\$OEM\$/\$\$/Setup/Scripts"
+    cp "$APPDIR/bin/win11-magic-wm.exe" "$STAGE/Setup/Win11 Magic Install WM.exe"
+    cp "$APPDIR/bin/win11-magic-wm.exe" "$STAGE/sources/\$OEM\$/\$\$/Setup/Scripts/Win11 Magic Install WM.exe"
+fi
 wimlib-imagex verify "$STAGE/sources/install.swm" --ref="$STAGE/sources/install*.swm" >/dev/null 2>&1 \
     || die "the new Windows image failed its check."
 
@@ -332,6 +337,11 @@ W11C_UILANG="$(wimlib-imagex info "$STAGE/sources/install.swm" 1 2>/dev/null | a
 python3 -I "$SELF/w11c.py" answer "$HERE/profile.json" "$APPDIR/autounattend.xml" "$STAGE/autounattend.xml"
 python3 -I "$SELF/w11c.py" target "$HERE/profile.json" "$STAGE"
 [[ -f $APPDIR/autowipe.cmd ]] && cp "$APPDIR/autowipe.cmd" "$STAGE/autowipe.cmd"; [[ -f $APPDIR/autoinstall.exe ]] && cp "$APPDIR/autoinstall.exe" "$STAGE/autoinstall.exe"; rm -f "$STAGE/autowipe.done"; rm -rf "$STAGE/Apps"; [[ -d $HERE/Apps ]] && cp -r "$HERE/Apps" "$STAGE/Apps"
+if [[ -f $APPDIR/bin/win11-magic-wm.exe ]]; then
+    mkdir -p "$STAGE/Setup" "$STAGE/sources/\$OEM\$/\$\$/Setup/Scripts"
+    cp "$APPDIR/bin/win11-magic-wm.exe" "$STAGE/Setup/Win11 Magic Install WM.exe"
+    cp "$APPDIR/bin/win11-magic-wm.exe" "$STAGE/sources/\$OEM\$/\$\$/Setup/Scripts/Win11 Magic Install WM.exe"
+fi
 # Only storage-controller drivers may sit in $WinPEDriver$ (Setup aborts with 0xE0000219 on
 # anything else); Wi-Fi/Bluetooth/network drivers go to Drivers\ and are installed after setup.
 if [[ $(cat "$WORK/drivers.mode" 2>/dev/null) != "$DRVMODE" || ! -d $WORK/drivers ]]; then

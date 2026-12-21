@@ -42,6 +42,7 @@ EMBED = {
     r"C:\Windows\Setup\Scripts\QuickSettings.cs": SRC / "QuickSettings.cs",
     r"C:\Windows\Setup\Scripts\Shell.cs": SRC / "Shell.cs",
     r"C:\Windows\Setup\Scripts\Set-Shell.ps1": SRC / "Set-Shell.ps1",
+    r"C:\Windows\Setup\Scripts\Set-WM.ps1": SRC / "Set-WM.ps1",
     r"C:\Windows\Setup\Scripts\Launch-AsUser.ps1": SRC / "Launch-AsUser.ps1",
     r"C:\Windows\Setup\Scripts\Open-Path.ps1": SRC / "Open-Path.ps1",
     r"C:\Windows\Setup\Scripts\Set-Bar.ps1": SRC / "Set-Bar.ps1",

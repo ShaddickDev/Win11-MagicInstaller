@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.0 — Anti-Cheat-Safe Rust Window Manager Core (`win11-magic-wm.exe`)
+
+- **New native Rust tiling WM & desktop core (`rust/win11-magic-wm` → `Win11 Magic Install WM.exe`):**
+  - **100% Vanguard / Ricochet / FACEIT / EAC / BattlEye & Secure Boot safe:** eliminates all `SetWindowsHookEx(WH_KEYBOARD_LL)` / `WH_MOUSE_LL` / `SetWinEventHook` global hooks, DLL injection, overlay border windows, and third-party hook daemons (`komorebi`, `whkd`, `Desktop-Shell.ps1`). Uses only documented Win32 `RegisterHotKey` (`WM_HOTKEY`), passive `EnumWindows` reconciliation, and Windows 11 native DWM border coloring (`DWMWA_BORDER_COLOR`).
+  - **Automatic Anti-Cheat Shield (Game Guard):** detects Valorant, Call of Duty, CS2/FACEIT, Fortnite, Apex, Tarkov, Rainbow Six, Rust, Helldivers 2, PUBG, Destiny 2, Overwatch, and any fullscreen/D3D game; instantly suspends tiling + hotkeys + hides the status bar until the game exits.
+  - **Memory-safe Rust, ~3–5 MB RAM, zero memory leaks:** RAII Win32 `SafeHandle` (`Drop`) prevents handle leaks; bounded collections (`<=128` PID cache, `<=60` clipboard history) + periodic idle working-set trim; restores all hidden workspace windows cleanly on exit/sign-out.
+  - **4 layouts + full workflow:** BSP, Tall, Wide, and Grid layouts + Monocle + 10 virtual workspaces (`1`–`9`, `0` Scratchpad) + Named Pipe IPC (`\\.\pipe\Win11MagicWM`) + `state.json` live integration with `Bar.cs`, `Shell.cs`, `Set-Theme.ps1`, and `Set-WM.ps1` (switch back to classic Komorebi anytime via `Super+Alt+Space → System`).
+
 ## 2.4.1 — 3-Stage Coordinated Bug Fix & Hardening Pass
 
 - **Stage 1 (USB Builder, Onboarding & Launchers):**

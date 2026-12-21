@@ -15,7 +15,29 @@ permissions:
   contents: write
 
 jobs:
+  build-rust-wm:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile anti-cheat-safe Rust WM (win11-magic-wm.exe)
+        shell: pwsh
+        run: |
+          Set-Location rust\win11-magic-wm
+          cargo test
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+          $exe = "target\release\win11-magic-wm.exe"
+          Get-Item $exe | Format-List Name, Length
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "win11-magic-wm.exe --version failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-wm
+          path: rust/win11-magic-wm/target/release/win11-magic-wm.exe
+
   build-linux:
+    needs: build-rust-wm
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
@@ -24,6 +46,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: rust-wm
+          path: app/bin
       - name: Determine release tag
         id: meta
         run: |
@@ -44,6 +70,7 @@ jobs:
           ./dist/Win11-Magic-Install.run --extract /tmp/test-run-extract
           test -f /tmp/test-run-extract/app/autounattend.xml
           test -f /tmp/test-run-extract/app/autowipe.cmd
+          test -f /tmp/test-run-extract/app/bin/win11-magic-wm.exe
           test -x /tmp/test-run-extract/win11-magic-install
           rm -rf /tmp/test-run-extract
       - uses: actions/upload-artifact@v4
@@ -86,7 +113,7 @@ jobs:
           Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
           .\dist\Win11-Magic-Install.exe --extract $tmp
           if ($LASTEXITCODE -ne 0) { throw "--extract failed" }
-          foreach ($f in @("app\autounattend.xml", "app\autowipe.cmd", "app\make-usb.ps1", "Check This PC.cmd")) {
+          foreach ($f in @("app\autounattend.xml", "app\autowipe.cmd", "app\make-usb.ps1", "app\bin\win11-magic-wm.exe", "Check This PC.cmd")) {
             if (-not (Test-Path (Join-Path $tmp $f))) { throw "Missing extracted file: $f" }
           }
           Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue

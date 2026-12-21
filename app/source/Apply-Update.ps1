@@ -30,6 +30,15 @@ try {
     New-Item -ItemType Directory -Force -Path $S, "$F\komorebi", "$F\whkd", "$F\yasb" | Out-Null
     Get-ChildItem -LiteralPath $src -File | Where-Object { ($_.Extension -in '.ps1', '.json', '.cs' -or $_.Name -eq 'menu.txt') -and $_.Name -notin 'Setup-YubiKey.ps1', 'profile.json' } |
         ForEach-Object { Copy-Item $_.FullName (Join-Path $S $_.Name) -Force }
+    $wmSrc = Join-Path (Split-Path -Parent $src) 'bin\win11-magic-wm.exe'
+    if (Test-Path -LiteralPath $wmSrc) {
+        if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
+            try { & "$S\Set-WM.ps1" -Cmd 'quit' | Out-Null } catch { }
+            Start-Sleep -Milliseconds 250
+            Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+        Copy-Item -LiteralPath $wmSrc -Destination (Join-Path $S 'Win11 Magic Install WM.exe') -Force
+    }
     Copy-Item (Join-Path $src 'Setup-YubiKey.ps1') "$F\Setup-YubiKey.ps1" -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $src 'config\komorebi\komorebi.json') "$F\komorebi\" -Force
     Copy-Item (Join-Path $src 'config\whkd\whkdrc') "$F\whkd\" -Force
@@ -143,26 +152,41 @@ try {
 
     # ---------------------------------------------------------------- restart the desktop helpers
     Write-Host 'Restarting the desktop helpers...'
+    $wmExe = Join-Path $S 'Win11 Magic Install WM.exe'
+    $engFile = Join-Path $themeState 'wm-engine'
+    $wmEngine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
+    if (-not $wmEngine) { $wmEngine = if (Test-Path -LiteralPath $wmExe) { 'rust' } else { 'komorebi' } }
+
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match 'Notify-Bar\.ps1|Desktop-Shell\.ps1' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Get-Process whkd -ErrorAction SilentlyContinue | Stop-Process -Force
-    if (Get-Process komorebi -ErrorAction SilentlyContinue) { & $komorebic stop 2>$null | Out-Null; Start-Sleep -Milliseconds 800 }
-    Get-Process komorebi -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 500
-    foreach ($n in 'komorebi', 'whkd', 'notify') {
-        $l = Join-Path $startup "$n.lnk"
-        if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l }   # runs as you, not elevated (zero explorer.exe)
+    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+        Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        try { Disable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
+        if (-not (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
+            & "$S\Launch-AsUser.ps1" -Target $wmExe
+        }
+        $nLnk = Join-Path $startup 'notify.lnk'
+        if (Test-Path $nLnk) { & "$S\Launch-AsUser.ps1" -Target $nLnk }
+    } else {
+        Get-Process whkd -ErrorAction SilentlyContinue | Stop-Process -Force
+        if (Get-Process komorebi -ErrorAction SilentlyContinue) { & $komorebic stop 2>$null | Out-Null; Start-Sleep -Milliseconds 800 }
+        Get-Process komorebi -ErrorAction SilentlyContinue | Stop-Process -Force
+        Start-Sleep -Milliseconds 500
+        foreach ($n in 'komorebi', 'whkd', 'notify') {
+            $l = Join-Path $startup "$n.lnk"
+            if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l }
+        }
+        try {
+            $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $S\Desktop-Shell.ps1"
+            $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
+            $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
+            $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+            $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
+            Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
+        } catch { }
+        Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
     }
-    try {
-        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $S\Desktop-Shell.ps1"
-        $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
-        $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
-        $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-        $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
-        Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
-    } catch { }
-    Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
     # Clipboard history, Everything file search, ShareX screenshots (installs what's missing)
     try { foreach ($p in @(& "$S\Setup-Extras.ps1")) { if ($p -like 'PROBLEM: *') { $problems.Add($p.Substring(9)) } } } catch { $problems.Add("Extras: $_") }
     $nativeActive = ($activeBar -like 'native-*')
@@ -187,9 +211,14 @@ try {
         if ($yasbc -and (Get-Process yasb -ErrorAction SilentlyContinue)) { & $yasbc reload 2>$null | Out-Null }
         else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l } }
     }
-    for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
-    if (-not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $problems.Add('komorebi did not start (see %TEMP%\komorebi_plaintext.log.*)') }
-    if (-not (Get-Process whkd -ErrorAction SilentlyContinue)) { $problems.Add('whkd did not start') }
+    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+        for ($i = 0; $i -lt 16 -and -not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
+        if (-not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) { $problems.Add('Win11 Magic Install WM did not start') }
+    } else {
+        for ($i = 0; $i -lt 20 -and -not ((Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count -ge 2); $i++) { Start-Sleep -Milliseconds 500 }
+        if (-not (Get-Process komorebi -ErrorAction SilentlyContinue)) { $problems.Add('komorebi did not start (see %TEMP%\komorebi_plaintext.log.*)') }
+        if (-not (Get-Process whkd -ErrorAction SilentlyContinue)) { $problems.Add('whkd did not start') }
+    }
 } catch { $problems.Add("$_") }
 
 $text = if ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }

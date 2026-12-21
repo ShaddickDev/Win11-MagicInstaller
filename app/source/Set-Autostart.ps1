@@ -6,11 +6,21 @@ $ErrorActionPreference = 'Continue'
 $auto = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart'
 New-Item -ItemType Directory -Force -Path $auto | Out-Null
 $startup = [Environment]::GetFolderPath('Startup')
-$names = 'yasb', 'komorebi', 'whkd', 'notify', 'flow', 'everything', 'sharex', 'handy'
+$names = 'wm', 'yasb', 'komorebi', 'whkd', 'notify', 'flow', 'everything', 'sharex', 'handy'
 # Shortcuts this script owns (the others are made by setup itself)
 $wsh = New-Object -ComObject WScript.Shell
 function Link([string]$name, [string]$target, [string]$arguments) {
     $l = $wsh.CreateShortcut((Join-Path $auto "$name.lnk")); $l.TargetPath = $target; $l.Arguments = $arguments; $l.WindowStyle = 7; $l.Save()
+}
+$wmExe = 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
+$engineFile = Join-Path $env:USERPROFILE '.config\desktop-theme\wm-engine'
+$wmEngine = if (Test-Path $engineFile) { (Get-Content $engineFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim().ToLowerInvariant() } else { '' }
+if (-not $wmEngine) { $wmEngine = if (Test-Path $wmExe) { 'rust' } else { 'komorebi' } }
+if ($wmEngine -eq 'rust' -and (Test-Path $wmExe)) {
+    Link 'wm' $wmExe ''
+    Remove-Item (Join-Path $auto 'komorebi.lnk'), (Join-Path $auto 'whkd.lnk') -Force -ErrorAction SilentlyContinue
+} else {
+    Remove-Item (Join-Path $auto 'wm.lnk') -Force -ErrorAction SilentlyContinue
 }
 # No automatic workspaces for apps: you move them yourself (Super+Shift+1-0). Remove the rule from an earlier build.
 Remove-Item (Join-Path $auto 'rules.lnk'), 'C:\Windows\Setup\Scripts\Set-WorkspaceRules.ps1' -Force -ErrorAction SilentlyContinue
@@ -38,7 +48,7 @@ foreach ($n in $names) {
 # seconds. A small hidden helper raises each desktop process to high priority the moment it appears (priority
 # isn't passed on through conhost or komorebic), and puts them back to normal a minute later.
 $cmd = 'C:\Windows\Setup\Scripts\Start-Desktop.cmd'
-$desk = 'komorebi', 'whkd', 'yasb', 'notify', 'flow'
+$desk = 'wm', 'komorebi', 'whkd', 'yasb', 'notify', 'flow'
 $lines = @(
     '@echo off',
     'rem In Zero-Explorer custom shell mode, Shell.exe owns desktop startup (prevents duplicate whkd/bar)',
@@ -53,7 +63,7 @@ $lines += ($names | Where-Object { $desk -notcontains $_ } | ForEach-Object { "i
 [IO.File]::WriteAllText($cmd, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
 $ps = @'
 # Boost-Desktop.ps1 (written by Set-Autostart.ps1): the desktop's processes at high priority while you sign in
-$names = 'komorebi', 'whkd', 'yasb', 'Win11 Magic Install Bar', 'Flow.Launcher'
+$names = 'Win11 Magic Install WM', 'komorebi', 'whkd', 'yasb', 'Win11 Magic Install Bar', 'Flow.Launcher'
 $me = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $done = @{}
 $end = (Get-Date).AddSeconds(20); $n = 0

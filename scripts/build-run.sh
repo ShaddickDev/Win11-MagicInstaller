@@ -27,6 +27,7 @@ tar \
     --exclude='./pc-check.json' \
     --exclude='./Wifi' \
     --exclude='./scripts' \
+    --exclude='./rust' \
     --exclude='./.github' \
     --exclude='*.iso' \
     --exclude='*.esd' \

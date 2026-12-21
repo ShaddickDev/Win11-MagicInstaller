@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
@@ -1017,6 +1018,41 @@ sealed class BarController : ApplicationContext
     KomorebiSnapshot FetchKomorebiState()
     {
         KomorebiSnapshot snap = new KomorebiSnapshot();
+        // Fast path: Rust Safe WM writes %LOCALAPPDATA%\Win11MagicWM\state.json (0.1 ms read, zero subprocess)
+        try
+        {
+            Process[] wmProcs = Process.GetProcessesByName("Win11 Magic Install WM");
+            bool rustWmUp = wmProcs.Length > 0;
+            for (int i = 0; i < wmProcs.Length; i++) { try { wmProcs[i].Dispose(); } catch { } }
+            if (rustWmUp)
+            {
+                string sf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Win11MagicWM\state.json");
+                if (File.Exists(sf))
+                {
+                    string raw = File.ReadAllText(sf, Encoding.UTF8);
+                    Dictionary<string, object> root = MiniJson.Parse(raw) as Dictionary<string, object>;
+                    if (root != null)
+                    {
+                        snap.Online = true;
+                        snap.ActiveWorkspace = GetInt(root, "active_workspace", 0);
+                        if (snap.ActiveWorkspace < 0 || snap.ActiveWorkspace >= 10) snap.ActiveWorkspace = 0;
+                        object lo;
+                        if (root.TryGetValue("layout", out lo) && lo != null)
+                            snap.LayoutName = lo.ToString();
+                        List<object> pops = GetList(root, "populated");
+                        if (pops != null)
+                        {
+                            int cnt = Math.Min(10, pops.Count);
+                            for (int i = 0; i < cnt; i++)
+                                snap.Populated[i] = pops[i] is bool && (bool)pops[i];
+                        }
+                        return snap;
+                    }
+                }
+            }
+        }
+        catch { }
+
         try
         {
             ProcessStartInfo psi = new ProcessStartInfo(KomorebicPath, "state");
@@ -1148,6 +1184,34 @@ sealed class BarController : ApplicationContext
 
     public void RunKomorebic(string args)
     {
+        // Prefer Rust Safe WM Named Pipe IPC (<1 ms, zero subprocess) when running
+        bool rustWmUp = false;
+        try
+        {
+            Process[] ps = Process.GetProcessesByName("Win11 Magic Install WM");
+            rustWmUp = ps.Length > 0;
+            for (int i = 0; i < ps.Length; i++) { try { ps[i].Dispose(); } catch { } }
+        }
+        catch { }
+
+        if (rustWmUp)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", "Win11MagicWM", PipeDirection.InOut))
+                    {
+                        pipe.Connect(250);
+                        byte[] data = Encoding.UTF8.GetBytes(args ?? "");
+                        pipe.Write(data, 0, data.Length);
+                        pipe.Flush();
+                    }
+                }
+                catch { }
+            });
+            return;
+        }
         RunExe(KomorebicPath, args, true);
     }
 

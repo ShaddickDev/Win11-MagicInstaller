@@ -145,6 +145,10 @@ function Start-Unelevated([string]$exe, [string]$arguments, [string]$lnkPath) {
 }
 
 function Invoke-Retile {
+    if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
+        $setWm = Join-Path $here 'Set-WM.ps1'
+        if (Test-Path -LiteralPath $setWm) { Start-Sleep -Milliseconds 250; & $setWm -Cmd 'retile' | Out-Null; return }
+    }
     $kc = Get-Komorebic
     if ($kc -and (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue)) {
         Start-Sleep -Milliseconds 350
@@ -342,42 +346,58 @@ if ($RelaunchDesktop) {
     $cur = Get-CurrentLayout
     Stop-Yasb
     Stop-NativeBar
-    Get-Process -Name 'whkd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    $wmExe = Join-Path $here 'Win11 Magic Install WM.exe'
+    if (-not (Test-Path -LiteralPath $wmExe)) { $wmExe = 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe' }
+    $engFile = Join-Path $stateDir 'wm-engine'
+    $wmEngine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
+    if (-not $wmEngine) { $wmEngine = if (Test-Path -LiteralPath $wmExe) { 'rust' } else { 'komorebi' } }
 
-    $kc = Get-Komorebic
-    if ($kc) {
-        try { & $kc stop | Out-Null } catch { }
+    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+        $setWm = Join-Path $here 'Set-WM.ps1'
+        if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
+            if (Test-Path -LiteralPath $setWm) { try { & $setWm -Cmd 'quit' | Out-Null } catch { } }
+            Start-Sleep -Milliseconds 250
+            Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
+        Start-Unelevated $wmExe '' (Join-Path $autoDir 'wm.lnk')
         Start-Sleep -Milliseconds 350
-        Start-Unelevated 'conhost.exe' "--headless `"$kc`" start" (Join-Path $autoDir 'komorebi.lnk')
-        Start-Sleep -Milliseconds 600
+    } else {
+        Get-Process -Name 'whkd' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $kc = Get-Komorebic
+        if ($kc) {
+            try { & $kc stop | Out-Null } catch { }
+            Start-Sleep -Milliseconds 350
+            Start-Unelevated 'conhost.exe' "--headless `"$kc`" start" (Join-Path $autoDir 'komorebi.lnk')
+            Start-Sleep -Milliseconds 600
+        }
+        $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
+        if (-not $whkd -and (Test-Path "$env:ProgramFiles\whkd\bin\whkd.exe")) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
+        if ($whkd) { Start-Unelevated 'conhost.exe' "--headless `"$whkd`"" (Join-Path $autoDir 'whkd.lnk') }
+
+        $shellPs = Join-Path $here 'Desktop-Shell.ps1'
+        if (Test-Path -LiteralPath $shellPs) {
+            Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -like '*Desktop-Shell.ps1*' } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Milliseconds 150
+            $ranTask = $false
+            try {
+                & schtasks.exe /Run /TN "\Custom\DesktopShell" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $ranTask = $true }
+            } catch { }
+            if (-not $ranTask) {
+                Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$shellPs`""
+            }
+        }
     }
 
-    $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
-    if (-not $whkd -and (Test-Path "$env:ProgramFiles\whkd\bin\whkd.exe")) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
-    if ($whkd) { Start-Unelevated 'conhost.exe' "--headless `"$whkd`"" (Join-Path $autoDir 'whkd.lnk') }
-
-    # Restart Notify-Bar.ps1 (unelevated) and Desktop-Shell.ps1 (elevated via scheduled task)
+    # Restart Notify-Bar.ps1 (unelevated)
     $notifyPs = Join-Path $here 'Notify-Bar.ps1'
     if (Test-Path -LiteralPath $notifyPs) {
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*Notify-Bar.ps1*' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Unelevated 'conhost.exe' "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$notifyPs`"" (Join-Path $autoDir 'notify.lnk')
-    }
-    $shellPs = Join-Path $here 'Desktop-Shell.ps1'
-    if (Test-Path -LiteralPath $shellPs) {
-        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -like '*Desktop-Shell.ps1*' } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Sleep -Milliseconds 150
-        $ranTask = $false
-        try {
-            & schtasks.exe /Run /TN "\Custom\DesktopShell" 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) { $ranTask = $true }
-        } catch { }
-        if (-not $ranTask) {
-            Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$shellPs`""
-        }
     }
 
     Apply-BarLayout $cur

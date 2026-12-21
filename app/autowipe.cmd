@@ -210,6 +210,11 @@ if exist "%U%\Apps" (
     mkdir %WL%:\Windows\Setup\Apps 2>nul
     xcopy "%U%\Apps\*" "%WL%:\Windows\Setup\Apps\" /E /I /Y /Q >> "%LOG%" 2>&1
 )
+if exist "%U%\Setup\Win11 Magic Install WM.exe" (
+    echo Copying Rust Safe WM to %WL%:\Windows\Setup\Scripts >> "%LOG%"
+    mkdir %WL%:\Windows\Setup\Scripts 2>nul
+    copy /y "%U%\Setup\Win11 Magic Install WM.exe" "%WL%:\Windows\Setup\Scripts\Win11 Magic Install WM.exe" >> "%LOG%" 2>&1
+)
 set "FAILSTEP=STEP 3 (copy autounattend.xml)"
 mkdir %WL%:\Windows\Panther 2>nul
 copy /y "%U%\autounattend.xml" %WL%:\Windows\Panther\unattend.xml >> "%LOG%" || goto fail

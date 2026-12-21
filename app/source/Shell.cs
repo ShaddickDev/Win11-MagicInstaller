@@ -407,10 +407,37 @@ sealed class ShellController : ApplicationContext
         return Path.GetFileName(fallbackName);
     }
 
+    bool UseRustWm()
+    {
+        string wmExe = Path.Combine(ScriptsDir, "Win11 Magic Install WM.exe");
+        if (!File.Exists(wmExe)) return false;
+        try
+        {
+            string ef = Path.Combine(StateDir, "wm-engine");
+            if (File.Exists(ef))
+            {
+                string v = File.ReadAllText(ef).Trim().ToLowerInvariant();
+                if (v == "komorebi") return false;
+            }
+        }
+        catch { }
+        return true;
+    }
+
     void LaunchDesktopStack()
     {
-        // 1. Hotkeys & taskbar/Super-key service (elevated scheduled task)
-        RunHidden("schtasks.exe", "/Run /TN \"\\Custom\\DesktopShell\"");
+        bool rustWm = UseRustWm();
+
+        // 1. Hotkeys & WM engine (Rust Safe WM has zero global hooks; legacy mode uses DesktopShell + komorebi + whkd)
+        if (rustWm)
+        {
+            if (!IsProcessRunning("Win11 Magic Install WM"))
+                RunTool("Win11 Magic Install WM.exe", "");
+        }
+        else
+        {
+            RunHidden("schtasks.exe", "/Run /TN \"\\Custom\\DesktopShell\"");
+        }
 
         // 2. Active status bar first so work area is reserved right away
         string layout = GetBarLayout();
@@ -429,16 +456,19 @@ sealed class ShellController : ApplicationContext
             }
         }
 
-        // 3. Tiling WM (komorebi) + keybinds (whkd)
-        if (!IsProcessRunning("komorebi"))
+        // 3. Legacy tiling WM (komorebi) + keybinds (whkd) only when not using Rust Safe WM
+        if (!rustWm)
         {
-            string kc = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"komorebi\bin\komorebic.exe"), @"komorebi\bin\komorebic.exe");
-            RunHidden("conhost.exe", "--headless \"" + kc + "\" start");
-        }
-        if (!IsProcessRunning("whkd"))
-        {
-            string whkd = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"whkd\bin\whkd.exe"), @"whkd\bin\whkd.exe");
-            RunHidden("conhost.exe", "--headless \"" + whkd + "\"");
+            if (!IsProcessRunning("komorebi"))
+            {
+                string kc = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"komorebi\bin\komorebic.exe"), @"komorebi\bin\komorebic.exe");
+                RunHidden("conhost.exe", "--headless \"" + kc + "\" start");
+            }
+            if (!IsProcessRunning("whkd"))
+            {
+                string whkd = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"whkd\bin\whkd.exe"), @"whkd\bin\whkd.exe");
+                RunHidden("conhost.exe", "--headless \"" + whkd + "\"");
+            }
         }
 
         // 4. Bar notifications listener
@@ -453,7 +483,7 @@ sealed class ShellController : ApplicationContext
                 for (int i = 0; i < lnks.Length; i++)
                 {
                     string bn = Path.GetFileNameWithoutExtension(lnks[i]).ToLowerInvariant();
-                    if (bn == "komorebi" || bn == "whkd" || bn == "yasb" || bn == "notify") continue;
+                    if (bn == "wm" || bn == "komorebi" || bn == "whkd" || bn == "yasb" || bn == "notify") continue;
                     OpenTarget(lnks[i]);
                 }
             }
@@ -472,7 +502,12 @@ sealed class ShellController : ApplicationContext
             string layout = GetBarLayout();
             if (layout.StartsWith("native-") && !File.Exists(HiddenFlag) && !IsProcessRunning("Win11 Magic Install Bar"))
                 RunTool("Win11 Magic Install Bar.exe", "--edge " + layout.Substring(7));
-            if (!IsProcessRunning("whkd"))
+            if (UseRustWm())
+            {
+                if (!IsProcessRunning("Win11 Magic Install WM"))
+                    RunTool("Win11 Magic Install WM.exe", "");
+            }
+            else if (!IsProcessRunning("whkd"))
             {
                 string whkd = FindExe(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"whkd\bin\whkd.exe"), @"whkd\bin\whkd.exe");
                 if (File.Exists(whkd)) RunHidden("conhost.exe", "--headless \"" + whkd + "\"");
