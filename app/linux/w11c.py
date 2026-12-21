@@ -261,7 +261,9 @@ def inspect_usb(mountpoint):
             info["last_log"] = open(ll, encoding="utf-8", errors="replace").read()
             if "FAILED at" in info["last_log"]:
                 info["ok"] = False
-                info["issues"].append("Last WinPE install failed (see autowipe-last.log below).")
+                code = re.search(r"Error code (W11M-E\d+)", info["last_log"])
+                info["issues"].append(f"Last WinPE install failed{' with ' + code[1] if code else ''} (see autowipe-last.log below"
+                                      + (", or paste autowipe-error.txt from the stick to an AI)." if code else ")."))
         except OSError:
             pass
     return info

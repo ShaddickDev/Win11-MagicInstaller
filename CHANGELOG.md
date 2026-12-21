@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.9.5 — Fix "The install script stopped unexpectedly" & Error Codes
+
+- **Fixed the crash that stopped every v2.9.4 install right after the drive was erased (`app/autowipe.cmd`):** an unquoted `)` in three log lines ended an `if ( )` block early, so `cmd.exe` stopped the whole script.
+- **Blank drives:** the script checks whether the drive has any partitions before it starts, logs the answer, and creates the layout even when a blank drive refuses `clean`.
+- **Error codes:** every failure now shows a code (`W11M-E101` … `W11M-E601`), what went wrong and what to try, and saves `autowipe-error.txt` on the stick to paste to an AI. See `ERROR-CODES.md`.
+- **Crash guard:** the install runs in a second `cmd.exe`. If it crashes, the step and `cmd.exe`'s own message are still reported (`W11M-E000` / `W11M-E001`) and the log is still copied to the stick.
+- **Tests:** `scripts/test-autowipe.ps1` runs the script on real Windows in CI with fake disk tools.
+
 ## 2.9.4 — 3-Strategy NVMe Partition/Format Fallback & 24H2 HMB Fix
 
 - **3-strategy UEFI partition & format fallback (`app/autowipe.cmd`):**

@@ -1,0 +1,131 @@
+# Runs app\autowipe.cmd on real cmd.exe with fake disk tools (FakeWinPE.cs) and checks the code each problem reports.
+# Safe on any PC: diskpart, format, dism, bcdboot, reg and the rest are all replaced, and the drives are plain folders.
+# Needs the letters X:, G:, S: and W: free.   powershell -File scripts\test-autowipe.ps1 [-Script other.cmd] [-Only name]
+param([string]$Script = "$PSScriptRoot\..\app\autowipe.cmd", [string]$Only)
+$ErrorActionPreference = 'Stop'
+$Script = (Resolve-Path $Script).Path
+foreach ($d in 'X', 'G', 'S', 'W') { if (Test-Path "${d}:\") { throw "Drive letter ${d}: is in use; the test needs it." } }
+$tmp = Join-Path $env:TEMP "autowipe-test-$PID"
+$bin = "$tmp\bin"
+New-Item -ItemType Directory -Force $bin | Out-Null
+$csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+& $csc /nologo "/out:$tmp\fake.exe" "$PSScriptRoot\FakeWinPE.cs"
+if ($LASTEXITCODE) { throw 'FakeWinPE.cs did not compile' }
+$tools = 'reg', 'dism', 'diskpart', 'format', 'bcdboot', 'ping', 'fsutil', 'drvload', 'wpeutil'
+foreach ($t in $tools) { Copy-Item "$tmp\fake.exe" "$bin\$t.exe" }
+$oldPath = $env:Path
+
+function Invoke-Case([string]$Faults, [string[]]$Target, [string]$Cmd, [string]$Pick, [switch]$Done, [switch]$NoImage) {
+    $root = "$tmp\run"
+    if (Test-Path $root) { Remove-Item $root -Recurse -Force }
+    New-Item -ItemType Directory -Force "$root\x", "$root\g\sources" | Out-Null
+    Copy-Item $Cmd "$root\g\autowipe.cmd"
+    if ($Target) { Set-Content "$root\g\target.txt" $Target -Encoding ASCII }
+    if (-not $NoImage) { Set-Content "$root\g\sources\install.wim" 'x' }
+    if ($Faults -notmatch 'noxml') { Set-Content "$root\g\autounattend.xml" '<x/>' }
+    if ($Done) { Set-Content "$root\g\autowipe.done" 'x' }
+    if ($Faults -notmatch 'blank') { Set-Content "$root\partitioned" '' }
+    Set-Content "$root\x\aw-answer.txt" 'Y' -Encoding ASCII
+    subst X: "$root\x"; subst G: "$root\g"
+    try {
+        $env:FAKE = $Faults; $env:FAKE_ROOT = $root; $env:AW_GUI = '1'; $env:AW_CHILD = $null
+        $env:Path = "$bin;$env:SystemRoot\System32"
+        Push-Location $bin   # cmd looks here first, so a real diskpart can't be reached
+        # autowipe.cmd deletes aw-pick.txt before it waits for one, so the pick is written once the list is up
+        $p = Start-Process "$env:SystemRoot\System32\cmd.exe" '/d /c ""G:\autowipe.cmd""' -PassThru -WindowStyle Hidden
+        for ($i = 0; $i -lt 600 -and -not $p.HasExited; $i++) {
+            Start-Sleep -Milliseconds 100
+            if ((Test-Path X:\aw-status.txt) -and -not (Test-Path X:\aw-pick.txt) -and (Select-String -Quiet -Path X:\aw-status.txt -Pattern '^PICK')) {
+                Set-Content X:\aw-pick.txt $(if ($Pick) { $Pick } else { 'N' }) -Encoding ASCII
+            }
+        }
+        if (-not $p.HasExited) { taskkill /t /f /pid $p.Id | Out-Null; throw 'autowipe.cmd did not finish' }
+        $read = { param($f) if (Test-Path $f) { [IO.File]::ReadAllText($f) } else { '' } }
+        [pscustomobject]@{ Status = & $read X:\aw-status.txt; Log = & $read X:\autowipe.log; StickLog = & $read G:\autowipe-last.log
+            Report = & $read G:\autowipe-error.txt; Calls = & $read "$root\calls.txt"; Stderr = & $read X:\aw-stderr.txt }
+    } finally {
+        Pop-Location; $env:Path = $oldPath
+        foreach ($d in 'S', 'W', 'G', 'X') { if (Test-Path "${d}:\") { subst "${d}:" /d } }
+    }
+}
+
+# a script mistake put in on purpose, to test the crash guard
+$src = [IO.File]::ReadAllText($Script)
+$early = "$tmp\early.cmd"; $late = "$tmp\late.cmd"
+$bad = "if defined U ( echo a (b) c )`r`n"
+[IO.File]::WriteAllText($early, $src.Replace("rem ---- find the Windows image", $bad + "rem ---- find the Windows image"))
+[IO.File]::WriteAllText($late, $src.Replace("rem Phase 1B: Strategy 1", $bad + "rem Phase 1B: Strategy 1"))
+
+$auto = 'MODE=AUTO_NVME'
+$picked = @('MODEL=Samsung SSD 980', 'BUS=NVMe', 'SIZEGB=476')
+$cases = @(
+    @{ N = 'drive with old partitions'; Want = 'DONE'; Log = 'has partitions' }
+    @{ N = 'blank drive'; F = 'blank'; Want = 'DONE'; Log = 'blank - no partitions' }
+    @{ N = 'blank drive, clean refused'; F = 'blank,cleanfail'; Want = 'DONE'; Log = 'going on to partition' }
+    @{ N = 'EFI format needs layout 2'; F = 'blank,efifail1'; Want = 'DONE' }
+    @{ N = 'drive picked in the app'; T = $picked; Want = 'DONE' }
+    @{ N = 'crash before erasing'; C = $early; Want = 'W11M-E000'; NoErase = 1; Report = 'unexpected at this time' }
+    @{ N = 'crash after erasing'; C = $late; Want = 'W11M-E001'; Report = 'unexpected at this time' }
+    @{ N = 'legacy BIOS'; F = 'bios'; Want = 'W11M-E101'; NoErase = 1 }
+    @{ N = 'no image'; NoImage = 1; Want = 'W11M-E102'; NoErase = 1 }
+    @{ N = 'no Pro'; F = 'nopro'; Want = 'W11M-E103'; NoErase = 1 }
+    @{ N = 'only the stick'; F = 'nodrive'; Want = 'W11M-E201'; NoErase = 1 }
+    @{ N = 'drive too small'; F = 'small'; Want = 'W11M-E202'; NoErase = 1 }
+    @{ N = 'picked drive missing'; T = @('MODEL=WD Blue', 'BUS=NVMe', 'SIZEGB=476'); Want = 'NOTE [W11M-E203]'; NoErase = 1 }
+    @{ N = 'two matches'; F = 'blank,two'; T = $picked; Want = 'NOTE [W11M-E204]'; NoErase = 1 }
+    @{ N = 'nothing picked'; T = @('BUS=NVMe'); Want = 'NOTE [W11M-E205]'; NoErase = 1 }
+    @{ N = 'stick used, then a drive chosen'; F = 'blank'; Done = 1; Pick = '0'; Want = 'NOTE [W11M-E206]'; Also = 'DONE' }
+    @{ N = 'chosen drive in the report'; F = 'partfail'; Done = 1; Pick = '0'; Want = 'W11M-E311'; Report = 'Target disk: 0 Samsung SSD 980 (500GB) NVMe 476 GB' }
+    @{ N = 'clean fails'; F = 'cleanfail'; Want = 'W11M-E301'; Report = 'Last tool message: DiskPart has encountered an error: The request could not be completed.' }
+    @{ N = 'write protected'; F = 'readonly'; Want = 'W11M-E302' }
+    @{ N = 'drive I/O error'; F = 'cleanio'; Want = 'W11M-E303' }
+    @{ N = 'drive gone'; F = 'gone'; Want = 'W11M-E304' }
+    @{ N = 'cannot partition'; F = 'blank,partfail'; Want = 'W11M-E311'; Report = 'not enough usable space' }
+    @{ N = 'no letters'; F = 'blank,efifail,noletters'; Want = 'W11M-E312' }
+    @{ N = 'EFI format refused'; F = 'blank,efifail'; Want = 'W11M-E313'; Report = 'Last tool message: Incorrect function' }
+    @{ N = 'NTFS format refused'; F = 'blank,ntfsfail'; Want = 'W11M-E314'; Report = 'Last tool message: Incorrect function' }
+    @{ N = 'volumes never open'; F = 'blank,notvisible'; Want = 'W11M-E315' }
+    @{ N = 'DISM other'; F = 'dismother'; Want = 'W11M-E401' }
+    @{ N = 'image damaged'; F = 'dismcorrupt'; Want = 'W11M-E402'; Report = 'Last tool message: Error: 1392 The file or directory is corrupted' }
+    @{ N = 'drive full'; F = 'dismfull'; Want = 'W11M-E403' }
+    @{ N = 'DISM I/O'; F = 'dismio'; Want = 'W11M-E404' }
+    @{ N = 'no answer file'; F = 'noxml'; Want = 'W11M-E501' }
+    @{ N = 'bcdboot fails'; F = 'bcdfail'; Want = 'W11M-E601' }
+)
+$failed = 0
+foreach ($c in $cases) {
+    if ($Only -and $c.N -ne $Only) { continue }
+    $r = Invoke-Case -Faults "$($c.F)" -Target $(if ($c.T) { $c.T } else { $auto }) -Cmd $(if ($c.C) { $c.C } else { $Script }) -Pick $c.Pick -Done:([bool]$c.Done) -NoImage:([bool]$c.NoImage)
+    $why = @()
+    if (-not $r.Status.Contains($c.Want)) { $why += "no '$($c.Want)' in the status" }
+    if ($c.Also -and -not $r.Status.Contains($c.Also)) { $why += "no '$($c.Also)' in the status" }
+    if ($c.Log -and -not $r.Log.Contains($c.Log)) { $why += "no '$($c.Log)' in the log" }
+    if ($c.Report -and -not $r.Report.Contains($c.Report)) { $why += "no '$($c.Report)' in the report" }
+    if ($c.NoErase -and $r.Calls -match 'aw-clean') { $why += 'the drive was erased' }
+    if ($c.Want -like 'W11M*') {
+        if (-not $r.Report.Contains("Code: $($c.Want)")) { $why += 'the stick has no report with the code' }
+        if (-not $r.StickLog) { $why += 'the log was not copied to the stick' }
+    }
+    if (-not $c.C -and $r.Stderr -match 'unexpected at this time') { $why += "script mistake: $($r.Stderr.Trim())" }
+    # the window keeps 511 characters after the first word
+    foreach ($l in $r.Status -split "`r?`n") { if ($l.Length -gt 516) { $why += "status line too long for the window ($($l.Length))" } }
+    if ($why) {
+        $failed++
+        Write-Host "FAIL  $($c.N): $($why -join '; ')" -ForegroundColor Red
+        Write-Host "--- status`n$($r.Status)--- stderr`n$($r.Stderr)--- log`n$($r.Log)"
+    } else {
+        Write-Host "ok    $($c.N)"
+        ($r.Status -split "`r?`n") -match '^(FAIL|SKIP) ' | ForEach-Object { Write-Host "        $_" }
+    }
+}
+# every code in the script is explained, documented and tested
+$used = [regex]::Matches($src, 'W11M-E\d{3}') | ForEach-Object Value | Sort-Object -Unique
+$doc = [IO.File]::ReadAllText("$PSScriptRoot\..\ERROR-CODES.md")
+foreach ($u in $used) {
+    if (-not $src.Contains("`"%EC%`"==`"$u`"")) { $failed++; Write-Host "FAIL  $u is not in :explain" -ForegroundColor Red }
+    if (-not $doc.Contains("``$u``")) { $failed++; Write-Host "FAIL  $u is not in ERROR-CODES.md" -ForegroundColor Red }
+    if (-not ($cases | Where-Object { $_.Want -match $u })) { $failed++; Write-Host "FAIL  $u has no test" -ForegroundColor Red }
+}
+Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+if ($failed) { Write-Host "$failed failed" -ForegroundColor Red; exit 1 }
+Write-Host 'All autowipe.cmd tests passed.' -ForegroundColor Green
