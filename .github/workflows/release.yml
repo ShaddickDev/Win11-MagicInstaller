@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.0.0)'
+        description: 'Release tag (e.g. v2.0.3)'
         required: true
-        default: 'v2.0.0'
+        default: 'v2.0.3'
 
 permissions:
   contents: write
@@ -32,11 +32,10 @@ jobs:
           else
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
-      - name: Build Win11-Magic-Install.run and Win11-Magic-Install.zip
+      - name: Build Win11-Magic-Install.run and internal payload zip
         run: |
           chmod +x scripts/build-run.sh
           bash scripts/build-run.sh "${{ steps.meta.outputs.tag }}"
-          cp "Check This PC.cmd" dist/Check-This-PC.cmd
       - name: Smoke-test Win11-Magic-Install.run
         run: |
           ./dist/Win11-Magic-Install.run --version
@@ -47,11 +46,12 @@ jobs:
           rm -rf /tmp/test-run-extract
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-release-assets
-          path: |
-            dist/Win11-Magic-Install.run
-            dist/Win11-Magic-Install.zip
-            dist/Check-This-PC.cmd
+          name: linux-run
+          path: dist/Win11-Magic-Install.run
+      - uses: actions/upload-artifact@v4
+        with:
+          name: internal-payload-zip
+          path: dist/Win11-Magic-Install.zip
 
   build-windows:
     needs: build-linux
@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: linux-release-assets
+          name: internal-payload-zip
           path: dist
       - name: Compile single-file Win11-Magic-Install.exe
         shell: pwsh
@@ -90,7 +90,7 @@ jobs:
           Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-release-assets
+          name: windows-exe
           path: dist/Win11-Magic-Install.exe
 
   publish-release:
@@ -100,44 +100,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: linux-release-assets
+          name: linux-run
           path: release-assets
       - uses: actions/download-artifact@v4
         with:
-          name: windows-release-assets
+          name: windows-exe
           path: release-assets
-      - name: Generate SHA256SUMS.txt
-        run: |
-          cd release-assets
-          chmod +x Win11-Magic-Install.run
-          sha256sum Win11-Magic-Install.run Win11-Magic-Install.exe Win11-Magic-Install.zip Check-This-PC.cmd > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-      - name: Create or update GitHub Release
+      - name: Create or update GitHub Release (only .run and .exe)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build-linux.outputs.tag }}
         run: |
+          chmod +x release-assets/Win11-Magic-Install.run
           NOTES=$(cat <<EOF
           ## Win11 Magic Install ($TAG)
 
-          Single-file installers for Linux and Windows:
-
-          - **Linux:** download \`Win11-Magic-Install.run\`, then run:
-            \`\`\`bash
-            chmod +x Win11-Magic-Install.run && ./Win11-Magic-Install.run
-            \`\`\`
-            *(Or via GitHub CLI from any Linux machine signed into your GitHub account:)*
-            \`\`\`bash
-            gh release download "$TAG" --repo ShaddickDev/win11-magic-install -p 'Win11-Magic-Install.run' && chmod +x Win11-Magic-Install.run && ./Win11-Magic-Install.run
-            \`\`\`
-          - **Windows:** download \`Win11-Magic-Install.exe\` and double-click it (or via \`gh release download "$TAG" --repo ShaddickDev/win11-magic-install -p 'Win11-Magic-Install.exe'\`).
-          - **Check target PC (optional):** download \`Check-This-PC.cmd\` and double-click it on the target PC to capture exact drivers & 2023 Secure Boot status.
-          - **Cross-PC Auto-Pick:** defaults to \`MODE=AUTO_NVME\` when building for another PC — scans internal drives live in WinPE, excludes USB sticks, favours NVMe, and shows a 10-second countdown.
+          - **Linux:** \`Win11-Magic-Install.run\` — \`chmod +x Win11-Magic-Install.run && ./Win11-Magic-Install.run\`
+          - **Windows:** \`Win11-Magic-Install.exe\` — double-click to run (\`--check-pc\` for target hardware check)
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "Win11 Magic Install $TAG" --notes "$NOTES"
-            gh release upload "$TAG" release-assets/* --clobber
+            for old in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
+              if [[ "$old" != "Win11-Magic-Install.run" && "$old" != "Win11-Magic-Install.exe" ]]; then
+                gh release delete-asset "$TAG" "$old" -y || true
+              fi
+            done
+            gh release upload "$TAG" release-assets/Win11-Magic-Install.run release-assets/Win11-Magic-Install.exe --clobber
           else
-            gh release create "$TAG" release-assets/* --title "Win11 Magic Install $TAG" --notes "$NOTES"
+            gh release create "$TAG" release-assets/Win11-Magic-Install.run release-assets/Win11-Magic-Install.exe --title "Win11 Magic Install $TAG" --notes "$NOTES"
           fi

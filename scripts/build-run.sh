@@ -127,6 +127,10 @@ if [[ "\${1:-}" == "--cli" ]]; then
     shift
     exec bash "\$INSTALL_DIR/app/linux/make-usb.sh" "\$@"
 fi
+if [[ "\${1:-}" == "--pc-check" || "\${1:-}" == "--check-pc" ]]; then
+    shift
+    exec python3 -I "\$INSTALL_DIR/app/linux/w11c.py" pc-check "\$@"
+fi
 
 exec "\$INSTALL_DIR/win11-magic-install" "\$@"
 exit 0
