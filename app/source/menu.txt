@@ -30,7 +30,9 @@
 󰖯	Screenshot active window (Alt+Print)	$SCRIPTS\Win11 Magic Install Capture.exe	--window
 󰗊	OCR text grab from screen (Super+Shift+O)	$SCRIPTS\Win11 Magic Install Capture.exe	--ocr
 󰈊	Color picker eyedropper (Super+Shift+C)	$SCRIPTS\Win11 Magic Install Capture.exe	--color
+󰑋	OBS Studio (Streamer / Replay Buffer)	%ProgramFiles%\obs-studio\bin\64bit\obs64.exe	--startreplaybuffer
 󰉏	Open Screenshots folder	ps:Open-Path.ps1	%USERPROFILE%\Pictures\Screenshots
+󰕧	Open OBS Recordings folder	ps:Open-Path.ps1	%USERPROFILE%\Videos\OBS
 󰅌	Clipboard history (Super+Ctrl+V)	$SCRIPTS\Win11 Magic Install Launcher.exe	--clipboard
 󰱼	Find a file (Everything)	%ProgramFiles%\Everything\Everything.exe	
 󰞅	Emoji picker	keys:	#.

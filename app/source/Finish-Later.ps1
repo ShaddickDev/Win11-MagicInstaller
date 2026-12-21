@@ -367,6 +367,11 @@ if ($later.Desktop) {
     } elseif ((Test-Path "$S\Set-Bar.ps1") -and -not (Get-Process -Name 'yasb' -ErrorAction SilentlyContinue)) {
         try { & "$S\Set-Bar.ps1" $activeBar | Out-Null } catch { }
     }
+    # Pre-configure OBS Studio streamer profile & scenes whenever OBS is installed
+    $obsExe = @("$env:ProgramFiles\obs-studio\bin\64bit\obs64.exe", "${env:ProgramFiles(x86)}\obs-studio\bin\64bit\obs64.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($obsExe -and (Test-Path "$S\Setup-OBS.ps1")) {
+        try { & "$S\Setup-OBS.ps1" | Out-Host } catch { $failed.Add("OBS Streamer setup: $_") }
+    }
     # Ensure ShareX, Everything, Flow plugins, and sign-in autostart links are wired even after an offline/partial firstlogon
     if (Test-Path "$S\Setup-Extras.ps1") {
         try { & "$S\Setup-Extras.ps1" | Out-Null } catch { }

@@ -23,10 +23,10 @@ function Prof([string]$k, $def) { if ($Prof -and $null -ne $Prof.$k -and "$($Pro
 $UserList = @(); try { $UserList = @(Get-Content 'C:\Windows\Setup\Apps\winget.txt' -ErrorAction Stop | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ }) } catch { }
 function Extra([string]$n) {
     # the same IDs the Windows app maps to these extras (Linux-made sticks may only have them in winget.txt)
-    $via = @{ spotify = @('Spotify.Spotify'); yubikey = @('Yubico.Authenticator'); steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hytale')
+    $via = @{ obs = @('OBSProject.OBSStudio'); spotify = @('Spotify.Spotify'); yubikey = @('Yubico.Authenticator'); steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hytale')
         protonvpn = @('Proton.ProtonVPN'); minecraft = @('PrismLauncher.PrismLauncher', 'EclipseAdoptium.Temurin.25.JRE', 'EclipseAdoptium.Temurin.21.JRE') }[$n]
     foreach ($v in @($via)) { if ($v -and ($UserList -contains $v)) { return $true } }
-    if (-not $Prof -or $null -eq $Prof.extras) { return $true }      # installs from before the app had a Your PC page
+    if (-not $Prof -or $null -eq $Prof.extras) { return ($n -ne 'obs') }      # installs from before the app had a Your PC page
     return @($Prof.extras) -contains $n
 }
 $doneMarker = 'C:\Windows\Setup\Scripts\firstlogon.done'
@@ -367,6 +367,7 @@ $apps = [ordered]@{
     'AmN.yasb'                        = 'YASB (status bar)'
     'Flow-Launcher.Flow-Launcher'     = 'Flow Launcher (app launcher)'
     'DEVCOM.JetBrainsMonoNerdFont'    = 'JetBrainsMono Nerd Font'
+    'OBSProject.OBSStudio'            = 'OBS Studio (Streamer Setup: GPU encoder, 60s Replay Buffer, 3 scenes)'
     'Valve.Steam'                     = 'Steam'
     'HypixelStudios.Hytale'           = 'Hytale launcher'
     'PrismLauncher.PrismLauncher'     = 'Prism Launcher'
@@ -397,7 +398,7 @@ $apps = [ordered]@{
 # Setup only waits for what the desktop needs. The rest (games, Java, VPN, extra tools, your own winget
 # IDs) installs in the background after the restart, so first sign-in to desktop takes minutes, not half an hour.
 # Optional extras you ticked on the app's "Your PC" page; the rest are skipped
-$extraIds = [ordered]@{ steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hytale'); yubikey = @('Yubico.Authenticator'); protonvpn = @('Proton.ProtonVPN')
+$extraIds = [ordered]@{ obs = @('OBSProject.OBSStudio'); steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hytale'); yubikey = @('Yubico.Authenticator'); protonvpn = @('Proton.ProtonVPN')
     minecraft = @('PrismLauncher.PrismLauncher', 'EclipseAdoptium.Temurin.25.JRE', 'EclipseAdoptium.Temurin.21.JRE') }
 foreach ($k in $extraIds.Keys) { if (-not (Extra $k)) { foreach ($id in $extraIds[$k]) { $apps.Remove($id) } } }
 if (-not $intelGpu) { $apps.Remove('Intel.IntelDriverAndSupportAssistant') }   # only for PCs with Intel graphics
@@ -414,7 +415,7 @@ if ($useRustWm) {
 }
 $later = @{ Apps = [ordered]@{}; Intel = $intelGpu; Msi = $true; User = $false; Updates = $false; PostApps = $true }
 $deferIds = @(
-    'Valve.Steam', 'HypixelStudios.Hytale', 'PrismLauncher.PrismLauncher',
+    'OBSProject.OBSStudio', 'Valve.Steam', 'HypixelStudios.Hytale', 'PrismLauncher.PrismLauncher',
     'EclipseAdoptium.Temurin.25.JRE', 'EclipseAdoptium.Temurin.21.JRE',
     'Yubico.Authenticator', 'Intel.IntelDriverAndSupportAssistant', 'Proton.ProtonVPN',
     'Devolutions.UniGetUI', 'topgrade-rs.topgrade', 'oschwartz10612.Poppler', 'Gyan.FFmpeg',
@@ -565,6 +566,9 @@ try {
     [IO.File]::WriteAllText($flowFile, ($fs | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
 } catch { $failed.Add("Flow Launcher settings: $_") }
 
+if ((Extra 'obs') -and (Test-Path 'C:\Windows\Setup\Scripts\Setup-OBS.ps1')) {
+    try { & 'C:\Windows\Setup\Scripts\Setup-OBS.ps1' | Out-Host } catch { $failed.Add("OBS Streamer setup: $_") }
+}
 # Launcher extras (Everything/ShareX): skip during fast firstlogon when deferred (Finish-Later.ps1 runs Setup-Extras.ps1 after installing them)
 if (-not $later.Apps.Contains('ShareX.ShareX') -and -not $later.Apps.Contains('voidtools.Everything')) {
     try { foreach ($p in @(& 'C:\Windows\Setup\Scripts\Setup-Extras.ps1')) { if ($p -like 'PROBLEM: *') { $failed.Add($p.Substring(9)) } } } catch { $failed.Add("Extras: $_") }

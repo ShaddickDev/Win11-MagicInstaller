@@ -639,6 +639,7 @@ class Win(Gtk.ApplicationWindow):
         self.stack.add_named(self.home_page(), "home")
         self.stack.add_named(self.progress_page(), "progress")
         self.pc_box = self.sheet("pc")
+        self.auto_apps_box = self.sheet("autoapps")
         self.apps_box = self.sheet("apps")
         self.ask_box = self.sheet("ask")
         self.usb_box = self.sheet("usbcheck")
@@ -704,8 +705,8 @@ class Win(Gtk.ApplicationWindow):
         grid = Gtk.Grid(column_spacing=14, row_spacing=10)
         panel.append(grid)
         self.rows = {}
-        for i, (key, text) in enumerate([("iso", "Windows ISO"), ("usb", "USB stick"), ("apps", "Your apps"),
-                                         ("pc", "Built for"), ("last", "Last build"), ("watch", "Watcher")]):
+        for i, (key, text) in enumerate([("iso", "Windows ISO"), ("usb", "USB stick"), ("autoapps", "Auto apps"),
+                                         ("apps", "Winget store"), ("pc", "Built for"), ("last", "Last build"), ("watch", "Watcher")]):
             k = lbl(text, "row-key")
             k.set_size_request(100, -1)
             dot = lbl("●", "dot-off")
@@ -717,8 +718,9 @@ class Win(Gtk.ApplicationWindow):
             grid.attach(val, 2, i, 1, 1)
             self.rows[key] = (dot, val)
         self.row_link = {}
-        for key, text, cb, i in [("usb", "Switch", self.switch_stick, 1), ("apps", "Edit", self.open_apps, 2),
-                                 ("pc", "Edit", self.open_pc, 3), ("watch", "Open folder", lambda: open_path(HERE), 5)]:
+        for key, text, cb, i in [("usb", "Switch", self.switch_stick, 1), ("autoapps", "Edit", self.open_auto_apps, 2),
+                                 ("apps", "Edit", self.open_apps, 3), ("pc", "Edit", self.open_pc, 4),
+                                 ("watch", "Open folder", lambda: open_path(HERE), 6)]:
             b = btn(text, "rowlink", cb)
             grid.attach(b, 3, i, 1, 1)
             self.row_link[key] = b
@@ -729,11 +731,12 @@ class Win(Gtk.ApplicationWindow):
         g = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True)
         self.t_download = btn("Download Windows 11", "tile", self.start_download, sub="newest, from Microsoft")
         self.t_restart = btn("Restart into the installer", "tile", self.ask_restart, sub="build a stick first", sens=False)
-        self.t_apps = btn("Your apps", "tile", self.open_apps, sub="extras, search, installers")
+        self.t_auto_apps = btn("Auto-configured apps", "tile", self.open_auto_apps, sub="OBS streamer, Steam, Discord, Spotify...")
+        self.t_apps = btn("Winstall App Store", "tile", self.open_apps, sub="bulk winget packs, search, JSON import")
         self.t_pc = btn("Your PC", "tile", self.open_pc, sub="account, region, drive to install on")
         self.t_format = btn("Format USB stick", "tile", self.ask_format, sub="clean and empty, exFAT")
         self.t_watch = btn("Folder watcher is off", "tile", self.toggle_watch, sub="on: dropping an ISO in starts a build")
-        for i, t in enumerate([self.t_download, self.t_restart, self.t_apps, self.t_pc, self.t_format, self.t_watch]):
+        for i, t in enumerate([self.t_download, self.t_restart, self.t_auto_apps, self.t_apps, self.t_pc, self.t_format, self.t_watch]):
             g.attach(t, i % 2, i // 2, 1, 1)
         page.append(g)
         page.append(hbox(10, btn("Guided setup", "small", lambda: self.open_wizard(0)),
@@ -789,9 +792,13 @@ class Win(Gtk.ApplicationWindow):
             self.set_row("usb", "off", "Plug in a USB stick (8 GB or bigger)")
         self.row_link["usb"].set_visible(len(devs) > 1)
         inst, ids = my_apps()
-        self.set_row("apps", "ok" if inst or ids else "off",
-                     f"{len(inst)} installer{'s' * (len(inst) != 1)} and {len(ids)} winget app{'s' * (len(ids) != 1)} of your own")
         p = load_profile()
+        ex_names = {k: n for k, n, _ in w11c.EXTRAS}
+        ex_sel = [ex_names[x] for x in (p.get("extras") or []) if x in ex_names]
+        self.set_row("autoapps", "ok" if ex_sel else "off",
+                     ", ".join(ex_sel) if ex_sel else "None selected (OBS streamer, Steam, Discord, Spotify...)")
+        self.set_row("apps", "ok" if inst or ids else "off",
+                     f"{len(ids)} winget app{'s' * (len(ids) != 1)}, {len(inst)} local installer{'s' * (len(inst) != 1)}")
         if p.get("user"):
             chk = load_check() if p.get("forOtherPc") else None
             d = p.get("disk") or {}
@@ -1331,7 +1338,7 @@ class Win(Gtk.ApplicationWindow):
         self.go("usbcheck")
 
     # ------------------------------------------------ guided setup (onboarding)
-    WZ_STEPS = ["Welcome", "Which PC", "You", "Drive", "Desktop", "Apps", "Make the stick"]
+    WZ_STEPS = ["Welcome", "Which PC", "You", "Drive", "Desktop", "Auto apps", "Winget store", "Make the stick"]
 
     def wizard_page(self):
         page = vbox(0)
@@ -1399,7 +1406,8 @@ class Win(Gtk.ApplicationWindow):
         self.wz_err.set_text("")
         self.wz_next = None          # returns an error text, or None to move on
         try:
-            [self.wz_welcome, self.wz_which, self.wz_you, self.wz_drive, self.wz_desktop, self.wz_apps, self.wz_stick][n]()
+            [self.wz_welcome, self.wz_which, self.wz_you, self.wz_drive, self.wz_desktop,
+             self.wz_auto_apps, self.wz_winget, self.wz_stick][n]()
         except Exception:          # never leave a blank page with no way out
             import traceback
             tb = traceback.format_exc()
@@ -1744,21 +1752,22 @@ class Win(Gtk.ApplicationWindow):
         self.wz_next = nxt
         self.wz_buttons()
 
-    # 5 ---------------------------------------------------------------- apps & peripherals
-    def wz_apps(self):
+    # 5 ---------------------------------------------------------------- auto-configured apps & peripherals
+    def wz_auto_apps(self):
         b = self.wz_body
         p = load_profile()
         chk = load_check() if p.get("forOtherPc") else None
-        self.wz_title("Your apps & peripherals", "Core desktop tools, browser, terminal and file manager are built in. Pick your gaming/privacy apps, "
-                      "add peripheral drivers/apps, or search thousands of winget packages.")
+        self.wz_title("Auto-configured apps", "Apps here aren't just installed — setup pre-configures them automatically "
+                      "(OBS GPU encoder + 60s Replay Buffer + scenes, themed Spotify, Sunbird Discord, Java runtimes, peripheral suites).")
         cg, tiles = self.extras_grid(p.get("extras") or [])
         b.append(cg)
-        b.append(lbl("Discord/Sunbird and Spotify/Spicetify use community mods.", "dim", wrap=True))
+        b.append(lbl("OBS Studio automatically detects NVIDIA NVENC / AMD AMF / Intel QSV, enables MKV→MP4 auto-remux & 60s Replay Buffer (Ctrl+Alt+F9). "
+                     "Discord/Sunbird and Spotify/Spicetify use community mods.", "dim", wrap=True))
 
         # Connected hardware peripheral recommendations (mirroring Scan-Hardware.ps1)
         recs = w11c.scan_peripherals(chk if p.get("forOtherPc") else None)
         if recs:
-            ps = lbl("Recommended for your hardware", "section")
+            ps = lbl("Recommended for your detected hardware", "section")
             ps.set_margin_top(10)
             b.append(ps)
             pbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -1769,17 +1778,11 @@ class Win(Gtk.ApplicationWindow):
                 ids = winget_ids()
                 for r in recs:
                     have = r["id"] in ids
-                    add = btn("Added" if have else "Add", "btn-add",
-                              lambda pid=r["id"], nm=r["name"]: (self.add_winget(pid, nm), draw_recs()), sens=not have)
+                    add = btn("✓ Added" if have else "+ Add", "btn-remove" if have else "btn-add",
+                              lambda pid=r["id"], nm=r["name"]: (self.toggle_winget_quiet(pid, nm), draw_recs()))
                     pbox.append(self.item(f"{r['name']}  ({r['vendor']})", f"{r['desc']}  ·  detected: {r['device']}", add))
             draw_recs()
-            self.a_on_change = draw_recs
             b.append(pbox)
-
-        s = lbl("Winstall App Store (bulk winget picker)", "section")
-        s.set_margin_top(8)
-        b.append(s)
-        self.open_apps(box=b, wizard=True)
 
         def nxt():
             self.wz_save(extras=[k for k, c in tiles.items() if c.get_active()])
@@ -1787,7 +1790,35 @@ class Win(Gtk.ApplicationWindow):
         self.wz_next = nxt
         self.wz_buttons()
 
-    # 6 ---------------------------------------------------------------- make the stick
+    # 6 ---------------------------------------------------------------- winstall winget app store
+    def wz_winget(self):
+        b = self.wz_body
+        self.a_on_change = None
+        self.wz_title("Winstall App Store (winget)", "Pick any extra Windows apps visually or apply a 1-click pack. "
+                      "Everything installs silently via winget at first sign-in — completely separate from your auto-configured apps.")
+        self.open_apps(box=b, wizard=True)
+        self.wz_next = lambda: None
+        self.wz_buttons()
+
+    def toggle_winget_quiet(self, pid, name):
+        ids = winget_ids()
+        names = {}
+        try:
+            for line in open(WINGET_TXT, encoding="utf-8-sig"):
+                m = re.match(r"\s*([^#\s]+)\s*#\s*(.+)", line)
+                if m:
+                    names[m.group(1)] = m.group(2).strip()
+        except OSError:
+            pass
+        if pid in ids:
+            ids = [i for i in ids if i != pid]
+        else:
+            ids.append(pid)
+            if name:
+                names[pid] = name
+        save_winget_ids(ids, names)
+
+    # 7 ---------------------------------------------------------------- make the stick
     def wz_stick(self):
         b = self.wz_body
         self.refresh()
@@ -1823,7 +1854,8 @@ class Win(Gtk.ApplicationWindow):
             ("Region", f"{p['locale']}  ·  {p.get('tz', 'UTC')}" if p.get("locale") else "not set yet", 2),
             ("Drive", drive_rev, 3),
             ("Desktop", "  ·  ".join(desk_bits), 4),
-            ("Apps", (extras + ", " if extras else "") + f"{len(ids)} from search, {len(inst)} installer file{'s' * (len(inst) != 1)}", 5),
+            ("Auto apps", extras if extras else "none selected", 5),
+            ("Winget store", f"{len(ids)} winget app{'s' * (len(ids) != 1)}, {len(inst)} local installer{'s' * (len(inst) != 1)}", 6),
         ]
         if chk:
             rows.append(("Boot", f"{'2023' if boot2023(chk) else '2011'}-signed boot manager, with that PC's drivers", 1))
@@ -2119,12 +2151,6 @@ class Win(Gtk.ApplicationWindow):
         fg.attach(dict_t, 1, 0, 1, 1)
         b.append(fg)
 
-        ci = lbl("Built-in optional apps", "section")
-        ci.set_margin_top(12)
-        b.append(ci)
-        cg, tiles = self.extras_grid(p.get("extras") or [])
-        b.append(cg)
-        b.append(lbl("Discord/Sunbird and Spotify/Spicetify use community mods. Add anything else in Your apps.", "dim", wrap=True))
         err = lbl("", "bad", wrap=True)
         b.append(err)
 
@@ -2162,7 +2188,6 @@ class Win(Gtk.ApplicationWindow):
                         "barLayout": bar_keys[bar_dd.get_selected()],
                         "signalRgbSync": srgb.get_active(),
                         "dictation": dict_t.get_active(),
-                        "extras": [k for k, c in tiles.items() if c.get_active()],
                         "forOtherPc": o})
             geo = w11c.DATA["geo"].get(loc.split("-")[-1].upper())
             if geo:
@@ -2268,6 +2293,51 @@ class Win(Gtk.ApplicationWindow):
         c.add_css_class("check-tile")
         c._check = c
         return c
+
+    # ------------------------------------------------ Auto-configured apps (dedicated page, separate from Winget store)
+    def open_auto_apps(self):
+        b = self.auto_apps_box
+        clear(b)
+        p = load_profile()
+        chk = load_check() if p.get("forOtherPc") else None
+        b.append(lbl("Auto-configured apps", "sheet-title"))
+        b.append(lbl("These apps receive full automatic setup on first boot — GPU encoder & Replay Buffer for OBS, themes for Spotify, Sunbird for Discord, Java runtimes for Minecraft, and hardware peripheral tools.",
+                     "sheet-sub", wrap=True))
+        cg, tiles = self.extras_grid(p.get("extras") or [])
+        b.append(cg)
+        b.append(lbl("OBS Studio automatically detects NVIDIA NVENC / AMD AMF / Intel QSV, enables MKV→MP4 auto-remux, 60s Replay Buffer (Ctrl+Alt+F9), RNNoise mic filter & 3 scenes (Gaming / Desktop / BRB).",
+                     "dim", wrap=True))
+
+        recs = w11c.scan_peripherals(chk if p.get("forOtherPc") else None)
+        if recs:
+            ps = lbl("Detected hardware peripherals", "section")
+            ps.set_margin_top(10)
+            b.append(ps)
+            pbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            pbox.add_css_class("listbox")
+
+            def draw_recs():
+                clear(pbox)
+                ids = winget_ids()
+                for r in recs:
+                    have = r["id"] in ids
+                    add = btn("✓ Added" if have else "+ Add", "btn-remove" if have else "btn-add",
+                              lambda pid=r["id"], nm=r["name"]: (self.toggle_winget_quiet(pid, nm), draw_recs()))
+                    pbox.append(self.item(f"{r['name']}  ({r['vendor']})", f"{r['desc']}  ·  detected: {r['device']}", add))
+            draw_recs()
+            b.append(pbox)
+
+        def save():
+            out = load_profile()
+            out["extras"] = [k for k, c in tiles.items() if c.get_active()]
+            json.dump(out, open(PROFILE, "w", encoding="utf-8"), indent=2)
+            self.go("home")
+
+        row = hbox(12, spacer(), btn("Open Winstall Winget Store", "btn-plain", lambda: (save(), self.open_apps())),
+                   btn("Save", "btn-acc", save))
+        row.set_margin_top(12)
+        b.append(row)
+        self.go("autoapps")
 
     # ------------------------------------------------ Your apps (winstall.app-style bulk winget picker)
     def open_apps(self, box=None, wizard=False):
@@ -2758,7 +2828,7 @@ class App(Gtk.Application):
             self.win.go("home")
         elif "--page" in args and args.index("--page") + 1 < len(args):     # for screenshots: --page pc|apps|usbcheck|setup0..6
             pg = args[args.index("--page") + 1]
-            GLib.timeout_add(300, lambda: ({"pc": self.win.open_pc, "apps": self.win.open_apps, "usbcheck": self.win.open_usb_check,
+            GLib.timeout_add(300, lambda: ({"pc": self.win.open_pc, "autoapps": self.win.open_auto_apps, "apps": self.win.open_apps, "usbcheck": self.win.open_usb_check,
                                             **{f"setup{i}": (lambda i=i: self.win.open_wizard(i)) for i in range(len(Win.WZ_STEPS))}}.get(pg, lambda: None)(), False)[-1])
         elif first:
             self.win.open_wizard(0)          # default opening: complete guided onboarding

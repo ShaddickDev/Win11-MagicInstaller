@@ -28,10 +28,10 @@ $Prof = $null; try { $Prof = Get-Content 'C:\Windows\Setup\Scripts\profile.json'
 $UserList = @(); try { $UserList = @(Get-Content 'C:\Windows\Setup\Apps\winget.txt' -ErrorAction Stop | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ }) } catch { }
 function Extra([string]$n) {
     # the same IDs the Windows app maps to these extras (Linux-made sticks may only have them in winget.txt)
-    $via = @{ spotify = @('Spotify.Spotify'); yubikey = @('Yubico.Authenticator'); steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hytale')
+    $via = @{ obs = @('OBSProject.OBSStudio'); spotify = @('Spotify.Spotify'); yubikey = @('Yubico.Authenticator'); steam = @('Valve.Steam'); hytale = @('HypixelStudios.Hytale')
         protonvpn = @('Proton.ProtonVPN'); minecraft = @('PrismLauncher.PrismLauncher', 'EclipseAdoptium.Temurin.25.JRE', 'EclipseAdoptium.Temurin.21.JRE') }[$n]
     foreach ($v in @($via)) { if ($v -and ($UserList -contains $v)) { return $true } }
-    if (-not $Prof -or $null -eq $Prof.extras) { return $true }      # installs from before the app had a Your PC page
+    if (-not $Prof -or $null -eq $Prof.extras) { return ($n -ne 'obs') }      # installs from before the app had a Your PC page
     return @($Prof.extras) -contains $n
 }
 

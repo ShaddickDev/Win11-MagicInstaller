@@ -23,6 +23,7 @@ RESERVED = {"administrator", "guest", "defaultaccount", "system", "network", "lo
 
 # Built-in optional installs offered during onboarding & Your PC (matched by firstlogon.ps1)
 EXTRAS = [
+    ("obs", "OBS Studio (Streamer Setup)", "GPU encoder (NVENC/AMF/QSV), 60s Replay Buffer, MKV→MP4, RNNoise mic & 3 scenes"),
     ("discord", "Discord with Sunbird", "installed through the Sunbird launcher"),
     ("spotify", "Spotify with Spicetify", "Spotify themed to match, plus Marketplace"),
     ("steam", "Steam", "Valve Steam gaming client"),

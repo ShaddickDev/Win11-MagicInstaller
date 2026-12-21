@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.9.0 — Preconfigured OBS Studio Streamer Pack & Separate Auto-Apps vs Winget Store Pages
+
+- **Preconfigured OBS Studio Streamer Setup (`app/source/Setup-OBS.ps1`):**
+  - Available as a 1-click toggle under **Auto-configured apps** (and also auto-applied if `OBSProject.OBSStudio` is queued via Winget).
+  - Auto-detects GPU hardware encoder (`NVIDIA NVENC`, `AMD AMF`, `Intel QuickSync`, fallback `x264`) and primary monitor resolution → 1080p60 Lanczos output.
+  - Skips first-run wizard, configures crash-proof **MKV with automatic MP4 remux**, **60-second Replay Buffer** (`Ctrl+Alt+F9`, 512 MB cap), **48 kHz audio + RNNoise mic suppression**, and a 3-scene starter collection (`Gaming` with anti-cheat-safe fullscreen Game Capture, `Desktop`, `BRB`), saving cleanly to `Videos\OBS`.
+  - Adds **OBS Studio (Streamer / Replay Buffer)** and **Open OBS Recordings folder** to `Super+Alt+Space → Trigger`.
+- **Cleanly separated Auto-Configured Apps & Winstall Winget Store (`app/linux/gui.py`):**
+  - Split onboarding into **Step 5: Auto apps** (pre-configured apps + detected hardware peripherals) and **Step 6: Winget store** (winstall-style bulk picker + local installers).
+  - Added dedicated **Auto-configured apps** and **Winstall App Store** tiles & status rows on the home dashboard, keeping PC settings, auto-configured apps, and bulk winget apps cleanly separated.
+
 ## 2.8.0 — Native 0-MB-Idle Screenshot, Annotate, Pin, OCR & Color Picker (`Capture.cs`)
 
 - **New native capture tool (`app/source/Capture.cs` → `Win11 Magic Install Capture.exe`):**
