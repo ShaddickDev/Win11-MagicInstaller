@@ -32,10 +32,12 @@ jobs:
           else
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
-      - name: Build Win11-Magic-Install.run and internal payload zip
+      - name: Build Win11-Magic-Install.run (static ELF) and internal payload zip
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
           chmod +x scripts/build-run.sh
           bash scripts/build-run.sh "${{ steps.meta.outputs.tag }}"
+          file dist/Win11-Magic-Install.run
       - name: Smoke-test Win11-Magic-Install.run
         run: |
           ./dist/Win11-Magic-Install.run --version
