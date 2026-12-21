@@ -42,6 +42,7 @@ EMBED = {
     r"C:\Windows\Setup\Scripts\QuickSettings.cs": SRC / "QuickSettings.cs",
     r"C:\Windows\Setup\Scripts\Shell.cs": SRC / "Shell.cs",
     r"C:\Windows\Setup\Scripts\AppStore.cs": SRC / "AppStore.cs",
+    r"C:\Windows\Setup\Scripts\Capture.cs": SRC / "Capture.cs",
     r"C:\Windows\Setup\Scripts\winstall-catalog.json": SRC / "winstall-catalog.json",
     r"C:\Windows\Setup\Scripts\Set-Shell.ps1": SRC / "Set-Shell.ps1",
     r"C:\Windows\Setup\Scripts\Set-WM.ps1": SRC / "Set-WM.ps1",

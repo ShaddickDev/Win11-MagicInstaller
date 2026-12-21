@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.8.0 — Native 0-MB-Idle Screenshot, Annotate, Pin, OCR & Color Picker (`Capture.cs`)
+
+- **New native capture tool (`app/source/Capture.cs` → `Win11 Magic Install Capture.exe`):**
+  - **0 MB idle RAM** — replaces ShareX from default startup bloat (ShareX remains optional via the App Store), triggered directly by `win11-magic-wm.exe` with zero hooks.
+  - **Instant frozen multi-monitor overlay (`Print` / `Super+Shift+S`):** automatic window hover-snap (via DWM extended frame bounds), 11×11 pixel magnifier loupe with `#RRGGBB` readout and live `W × H` pill.
+  - **Live-themed inline annotation bar:** arrows (`A`), boxes (`R`), freehand pen (`P`), highlighter (`H`), numbered step callouts (`N`), pixelate/blur redaction (`B`), text labels (`T`), 5 color swatches, and `Ctrl+Z` undo — zero child HWNDs, zero GDI leaks.
+  - **Pin to Screen (`Ctrl+P`):** borderless always-on-top floating reference window with drag-to-move, mousewheel zoom, and double-click copy.
+  - **Built-in Windows OCR (`Super+Shift+O` / `--ocr`)** and **Eyedropper Color Picker (`Super+Shift+C` / `--color`)**, plus instant active-monitor (`Shift+Print`) and active-window (`Alt+Print`) captures with corner preview toast.
+
 ## 2.7.0 — Winstall-Style Bulk Winget App Store (Linux + Windows)
 
 - **Shared curated catalog (`app/source/winstall-catalog.json`):** 76 verified `winget` apps across 7 categories (`Gaming`, `Browsers`, `Comms & Media`, `Dev Tools`, `Utilities`, `Creative & Docs`, `Security & VPN`) plus 4 1-click preset packs (`Gamer Pack`, `Developer Pack`, `Creator Pack`, `Clean Essentials`).

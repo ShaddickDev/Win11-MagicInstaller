@@ -38,7 +38,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile all 10 C# 5 desktop tools with .NET Framework 4.x csc.exe
+      - name: Compile all 11 C# 5 desktop tools with .NET Framework 4.x csc.exe
         shell: pwsh
         run: |
           $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -54,7 +54,8 @@ jobs:
             @{ Src = 'Bar.cs';           Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'QuickSettings.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Shell.cs';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
-            @{ Src = 'AppStore.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
+            @{ Src = 'AppStore.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'Capture.cs';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
           )
           foreach ($t in $targets) {
             $src = Join-Path "app\source" $t.Src
@@ -64,7 +65,7 @@ jobs:
             & $csc /nologo /codepage:65001 /target:winexe /optimize+ "/out:$exe" @refs $src
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile $($t.Src)" }
           }
-          Write-Host "All 10 C# 5 tools compiled cleanly!"
+          Write-Host "All 11 C# 5 tools compiled cleanly!"
 
   verify-windows-rust:
     runs-on: windows-latest

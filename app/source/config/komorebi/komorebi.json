@@ -182,6 +182,11 @@
       "matching_strategy": "Equals"
     },
     {
+      "kind": "Exe",
+      "id": "Win11 Magic Install Capture.exe",
+      "matching_strategy": "Equals"
+    },
+    {
       "kind": "Class",
       "id": "ShareX_Editor",
       "matching_strategy": "Contains"

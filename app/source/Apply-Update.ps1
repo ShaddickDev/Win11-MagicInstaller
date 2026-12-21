@@ -145,6 +145,10 @@ try {
         $appLnk = $wsh.CreateShortcut((Join-Path $programs 'App Store.lnk'))
         $appLnk.TargetPath = "$S\Win11 Magic Install Apps.exe"; $appLnk.Arguments = ''; $appLnk.WindowStyle = 1; $appLnk.Description = 'Winstall-style bulk winget app installer'; $appLnk.Save()
     }
+    if (Test-Path "$S\Win11 Magic Install Capture.exe") {
+        $capLnk = $wsh.CreateShortcut((Join-Path $programs 'Screenshot & Capture.lnk'))
+        $capLnk.TargetPath = "$S\Win11 Magic Install Capture.exe"; $capLnk.Arguments = '--region'; $capLnk.WindowStyle = 1; $capLnk.Description = 'Screenshot, annotate, pin to screen, OCR & color picker'; $capLnk.Save()
+    }
     # Wi-Fi, Bluetooth and Airplane buttons in the bar switch the radios directly (Radios.ps1), no Windows flyout
     New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
     foreach ($r in @(@('WiFi', 'wifi'), @('Bluetooth', 'bluetooth'), @('Airplane', 'airplane'))) {

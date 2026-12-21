@@ -1,8 +1,8 @@
 # Setup-Extras.ps1 - extras that run at first sign-in and again from "Update this PC":
 #   - Clipboard history: the launcher's Clipboard+ plugin, opened with Super+Ctrl+V
 #   - Instant file search: Everything (as a service) powering the launcher's file search
-#   - Screenshots: ShareX picks an area, copies + saves it, click the preview to edit (never uploads)
-# Installs Everything and ShareX if they're missing. Problems are returned as "PROBLEM: ..." lines.
+#   - Screenshots: native 0-MB-idle Win11 Magic Install Capture.exe (ShareX configured only if user installed it)
+# Installs Everything if missing. Problems are returned as "PROBLEM: ..." lines.
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $failed = [System.Collections.Generic.List[string]]::new()
@@ -10,7 +10,7 @@ $flowDir = Join-Path $env:APPDATA 'FlowLauncher\Settings'
 $flowFile = Join-Path $flowDir 'Settings.json'
 $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
 if (-not $winget) { $winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" }
-foreach ($id in @(@('voidtools.Everything', "$env:ProgramFiles\Everything\Everything.exe"), @('ShareX.ShareX', "$env:ProgramFiles\ShareX\ShareX.exe"))) {
+foreach ($id in @(@('voidtools.Everything', "$env:ProgramFiles\Everything\Everything.exe"))) {
     if (-not (Test-Path $id[1]) -and (Test-Path $winget)) {
         & $winget install --id $id[0] --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
     }
@@ -63,50 +63,49 @@ if (Test-Path $evExe) {
     } catch { $failed.Add("Everything service: $_") }
 }
 
-# ShareX, set up the way most guides recommend: Print Screen (and Super+Shift+S) picks an area, the shot
-# is copied and saved to Pictures\Screenshots as PNG, and a small preview pops up in the corner: click it
-# to draw/blur/crop, right-click to close. No sounds, no update nags, and uploading is switched off
-# completely, so nothing ever leaves the PC. Applied once; your own changes in ShareX are kept after that.
+# Screenshots folder + disable Windows Snipping Tool PrintScreen hijack (Win11 Magic Install Capture.exe owns PrintScreen).
+# If the user optionally installed ShareX, keep its privacy-safe defaults too.
 try {
     Set-ItemProperty 'HKCU:\Control Panel\Keyboard' -Name PrintScreenKeyForSnippingEnabled -Value 0 -Type DWord   # Print Screen is ours, not Snipping Tool's
-    try {
-        New-Item 'HKLM:\SOFTWARE\ShareX' -Force | Out-Null
-        foreach ($n in 'DisableUpload', 'DisableUpdateCheck') { New-ItemProperty 'HKLM:\SOFTWARE\ShareX' -Name $n -Value 1 -PropertyType DWord -Force | Out-Null }
-    } catch { }
-    $sxDir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ShareX'
-    New-Item -ItemType Directory -Force -Path $sxDir | Out-Null
     $shots = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Screenshots'
     New-Item -ItemType Directory -Force -Path $shots | Out-Null
-    $marker = Join-Path $sxDir '.win11custom-defaults'
-    if (-not (Test-Path $marker)) {
-        # ShareX saves its settings when it closes, so it's closed while they're written (started again below)
-        Get-Process ShareX -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
-        $app = [ordered]@{
-            ApplicationVersion = '99.0.0'     # tells ShareX this isn't its first run (no welcome window)
-            DefaultTaskSettings = [ordered]@{
-                AfterCaptureJob = 'CopyImageToClipboard, SaveImageToFile'
-                AfterUploadJob = 'None'
-                GeneralSettings = [ordered]@{
-                    PlaySoundAfterCapture = $false; PlaySoundAfterUpload = $false; PlaySoundAfterAction = $false
-                    ShowToastNotificationAfterTaskCompleted = $true; ToastWindowDuration = 4.0; ToastWindowPlacement = 'BottomRight'
-                    ToastWindowLeftClickAction = 'AnnotateImage'; ToastWindowRightClickAction = 'CloseNotification'; ToastWindowMiddleClickAction = 'OpenFolder'
-                    DisableNotificationsOnFullscreen = $true
+    $sxExe = @("$env:ProgramFiles\ShareX\ShareX.exe", "${env:ProgramFiles(x86)}\ShareX\ShareX.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($sxExe) {
+        try {
+            New-Item 'HKLM:\SOFTWARE\ShareX' -Force | Out-Null
+            foreach ($n in 'DisableUpload', 'DisableUpdateCheck') { New-ItemProperty 'HKLM:\SOFTWARE\ShareX' -Name $n -Value 1 -PropertyType DWord -Force | Out-Null }
+        } catch { }
+        $sxDir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'ShareX'
+        New-Item -ItemType Directory -Force -Path $sxDir | Out-Null
+        $marker = Join-Path $sxDir '.win11custom-defaults'
+        if (-not (Test-Path $marker)) {
+            Get-Process ShareX -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 500
+            $app = [ordered]@{
+                ApplicationVersion = '99.0.0'
+                DefaultTaskSettings = [ordered]@{
+                    AfterCaptureJob = 'CopyImageToClipboard, SaveImageToFile'
+                    AfterUploadJob = 'None'
+                    GeneralSettings = [ordered]@{
+                        PlaySoundAfterCapture = $false; PlaySoundAfterUpload = $false; PlaySoundAfterAction = $false
+                        ShowToastNotificationAfterTaskCompleted = $true; ToastWindowDuration = 4.0; ToastWindowPlacement = 'BottomRight'
+                        ToastWindowLeftClickAction = 'AnnotateImage'; ToastWindowRightClickAction = 'CloseNotification'; ToastWindowMiddleClickAction = 'OpenFolder'
+                        DisableNotificationsOnFullscreen = $true
+                    }
+                    ImageSettings = [ordered]@{ ImageFormat = 'PNG' }
+                    CaptureSettings = [ordered]@{ ShowCursor = $false; CaptureShadow = $false }
+                    UploadSettings = [ordered]@{ NameFormatPattern = 'Screenshot %y-%mo-%d %h.%mi.%s'; NameFormatPatternActiveWindow = '%pn %y-%mo-%d %h.%mi.%s' }
                 }
-                ImageSettings = [ordered]@{ ImageFormat = 'PNG' }
-                CaptureSettings = [ordered]@{ ShowCursor = $false; CaptureShadow = $false }
-                UploadSettings = [ordered]@{ NameFormatPattern = 'Screenshot %y-%mo-%d %h.%mi.%s'; NameFormatPatternActiveWindow = '%pn %y-%mo-%d %h.%mi.%s' }
+                ShowTray = $true; SilentRun = $true; FirstTimeMinimizeToTray = $false; AutoCheckUpdate = $false
+                TrayLeftClickAction = 'RectangleRegion'
+                UseCustomScreenshotsPath = $true; CustomScreenshotsPath = $shots
+                DisableUpload = $true
             }
-            ShowTray = $true; SilentRun = $true; FirstTimeMinimizeToTray = $false; AutoCheckUpdate = $false
-            TrayLeftClickAction = 'RectangleRegion'
-            UseCustomScreenshotsPath = $true; CustomScreenshotsPath = $shots
-            DisableUpload = $true
+            [IO.File]::WriteAllText((Join-Path $sxDir 'ApplicationConfig.json'), ($app | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+            [IO.File]::WriteAllText((Join-Path $sxDir 'HotkeysConfig.json'), '{ "Hotkeys": [] }', (New-Object System.Text.UTF8Encoding($false)))
+            Set-Content $marker 'ShareX defaults applied by Win11 Magic Install setup'
         }
-        [IO.File]::WriteAllText((Join-Path $sxDir 'ApplicationConfig.json'), ($app | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
-        # No ShareX hotkeys of its own: the keyboard shortcuts (whkd) start its area capture
-        [IO.File]::WriteAllText((Join-Path $sxDir 'HotkeysConfig.json'), '{ "Hotkeys": [] }', (New-Object System.Text.UTF8Encoding($false)))
-        Set-Content $marker 'ShareX defaults applied by Win11 Magic Install setup'
     }
-} catch { $failed.Add("ShareX settings: $_") }
+} catch { $failed.Add("Capture settings: $_") }
 
 # Start the background helpers that were just installed, and the launcher again
 foreach ($n in 'everything', 'sharex', 'flow') {

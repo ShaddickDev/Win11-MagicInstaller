@@ -393,7 +393,6 @@ $apps = [ordered]@{
     'Microsoft.PowerShell'            = 'PowerShell 7 (the terminal default)'
     'Starship.Starship'               = 'Starship (the minimal terminal prompt)'
     'voidtools.Everything'            = 'Everything (instant file search for the launcher)'
-    'ShareX.ShareX'                   = 'ShareX (screenshots with an editor)'
 }
 # Setup only waits for what the desktop needs. The rest (games, Java, VPN, extra tools, your own winget
 # IDs) installs in the background after the restart, so first sign-in to desktop takes minutes, not half an hour.
@@ -420,7 +419,7 @@ $deferIds = @(
     'Yubico.Authenticator', 'Intel.IntelDriverAndSupportAssistant', 'Proton.ProtonVPN',
     'Devolutions.UniGetUI', 'topgrade-rs.topgrade', 'oschwartz10612.Poppler', 'Gyan.FFmpeg',
     'Flow-Launcher.Flow-Launcher', 'FilesCommunity.Files', 'Microsoft.PowerShell',
-    'Git.Git', 'Giorgiotani.Peazip', 'ShareX.ShareX', 'xanderfrangos.twinkletray',
+    'Git.Git', 'Giorgiotani.Peazip', 'xanderfrangos.twinkletray',
     'sxyazi.yazi', 'jqlang.jq', 'sharkdp.fd', 'BurntSushi.ripgrep.MSVC',
     'junegunn.fzf', 'ajeetdsouza.zoxide', 'Starship.Starship', 'voidtools.Everything'
 )
@@ -1115,6 +1114,10 @@ if (Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe') {
 if (Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install Apps.exe') {
     $appLnk = $wsh.CreateShortcut((Join-Path $programs 'App Store.lnk'))
     $appLnk.TargetPath = 'C:\Windows\Setup\Scripts\Win11 Magic Install Apps.exe'; $appLnk.Arguments = ''; $appLnk.WindowStyle = 1; $appLnk.Description = 'Winstall-style bulk winget app installer'; $appLnk.Save()
+}
+if (Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe') {
+    $capLnk = $wsh.CreateShortcut((Join-Path $programs 'Screenshot & Capture.lnk'))
+    $capLnk.TargetPath = 'C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe'; $capLnk.Arguments = '--region'; $capLnk.WindowStyle = 1; $capLnk.Description = 'Screenshot, annotate, pin to screen, OCR & color picker'; $capLnk.Save()
 }
 New-Link (Join-Path $programs 'Fix displays.lnk') 'C:\Windows\Setup\Scripts\Set-Displays.ps1'
 # The Win11 Magic Install app itself (setup status, run setup again, themes, performance, displays, updates...)

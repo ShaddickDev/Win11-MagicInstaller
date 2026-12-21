@@ -437,6 +437,12 @@ public static class DesktopShell {
         string arg = state as string;
         if (string.IsNullOrEmpty(arg)) arg = "-RectangleRegion";
         if (arg == "-ActiveWindow") Send(Key(0xE8, false), Key(0xE8, true));
+        string cap = @"C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe";
+        if (System.IO.File.Exists(cap)) {
+            string mode = arg == "-PrintScreen" ? "--screen" : (arg == "-ActiveWindow" ? "--window" : "--region");
+            StartAsUser(cap, mode);
+            return;
+        }
         string sx = FindShareX();
         if (sx != null) {
             StartAsUser(sx, arg);

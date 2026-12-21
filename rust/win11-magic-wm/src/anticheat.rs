@@ -112,6 +112,7 @@ pub const NEVER_TILE_EXES: &[&str] = &[
     "msiexec.exe",
     "twinkle tray.exe",
     "sharex.exe",
+    "win11 magic install capture.exe",
     "everything.exe",
     "handy.exe",
 ];

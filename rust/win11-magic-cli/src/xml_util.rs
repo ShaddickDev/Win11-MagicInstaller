@@ -44,6 +44,7 @@ const STATIC_EMBEDS: &[(&str, &str)] = &[
     (r"C:\Windows\Setup\Scripts\QuickSettings.cs", "QuickSettings.cs"),
     (r"C:\Windows\Setup\Scripts\Shell.cs", "Shell.cs"),
     (r"C:\Windows\Setup\Scripts\AppStore.cs", "AppStore.cs"),
+    (r"C:\Windows\Setup\Scripts\Capture.cs", "Capture.cs"),
     (r"C:\Windows\Setup\Scripts\winstall-catalog.json", "winstall-catalog.json"),
     (r"C:\Windows\Setup\Scripts\Set-Shell.ps1", "Set-Shell.ps1"),
     (r"C:\Windows\Setup\Scripts\Set-WM.ps1", "Set-WM.ps1"),

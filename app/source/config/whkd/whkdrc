@@ -32,10 +32,12 @@ win + oem_comma            : cmd.exe /c type nul > "$env:LOCALAPPDATA\BarNotify\
 win + shift + oem_comma    : cmd.exe /c type nul > "$env:LOCALAPPDATA\BarNotify\dnd" # toggle do not disturb
 win + a                    : & 'C:\Windows\Setup\Scripts\Win11 Magic Install QuickSettings.exe' # integrated Wi-Fi, Bluetooth & notifications menu
 win + n                    : & 'C:\Windows\Setup\Scripts\Win11 Magic Install QuickSettings.exe' --tab notifications # open notifications center
-print                      : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-RectangleRegion' } else { Start-Process 'ms-screenclip:' } # screenshot region
-shift + print              : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-PrintScreen' } else { Start-Process 'ms-screenclip:' } # screenshot full screen
-alt + print                : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-ActiveWindow' } else { Start-Process 'ms-screenclip:' } # screenshot active window
-win + shift + s            : if (Test-Path "$Env:ProgramFiles\ShareX\ShareX.exe") { Start-Process "$Env:ProgramFiles\ShareX\ShareX.exe" -ArgumentList '-RectangleRegion' } else { Start-Process 'ms-screenclip:' } # screenshot region
+print                      : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe' --region # screenshot region (annotate, pin, OCR)
+shift + print              : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe' --screen # screenshot full screen
+alt + print                : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe' --window # screenshot active window
+win + shift + s            : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe' --region # screenshot region (annotate, pin, OCR)
+win + shift + c            : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe' --color # color picker eyedropper (#RRGGBB)
+win + shift + o            : & 'C:\Windows\Setup\Scripts\Win11 Magic Install Capture.exe' --ocr # OCR text grab from screen
 win + alt + p              : Start-Process conhost.exe -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Performance-Mode.ps1 toggle' # performance mode on/off
 
 # Windows

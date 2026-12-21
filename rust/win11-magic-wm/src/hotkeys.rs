@@ -67,10 +67,12 @@ pub const HOTKEYS: &[HotkeySpec] = &[
     HotkeySpec { id: 18, mods: WA, vk: b'P' as u32, suspend_in_shield: true },     // Super+Alt+P -> Performance Mode
     HotkeySpec { id: 19, mods: W, vk: VK_OEM_COMMA, suspend_in_shield: true },     // Super+, -> Clear Notifications
     HotkeySpec { id: 20, mods: WS, vk: VK_OEM_COMMA, suspend_in_shield: true },    // Super+Shift+, -> Toggle DND
-    HotkeySpec { id: 21, mods: MOD_NOREPEAT, vk: VK_SNAPSHOT, suspend_in_shield: true },             // Print -> ShareX Region
+    HotkeySpec { id: 21, mods: MOD_NOREPEAT, vk: VK_SNAPSHOT, suspend_in_shield: true },             // Print -> Capture Region
     HotkeySpec { id: 22, mods: MOD_SHIFT | MOD_NOREPEAT, vk: VK_SNAPSHOT, suspend_in_shield: true }, // Shift+Print -> Fullscreen
     HotkeySpec { id: 23, mods: MOD_ALT | MOD_NOREPEAT, vk: VK_SNAPSHOT, suspend_in_shield: true },   // Alt+Print -> Active Window
-    HotkeySpec { id: 24, mods: WS, vk: b'S' as u32, suspend_in_shield: true },     // Super+Shift+S -> Screenshot Region
+    HotkeySpec { id: 24, mods: WS, vk: b'S' as u32, suspend_in_shield: true },     // Super+Shift+S -> Capture Region
+    HotkeySpec { id: 25, mods: WS, vk: b'C' as u32, suspend_in_shield: true },     // Super+Shift+C -> Color Picker Eyedropper
+    HotkeySpec { id: 26, mods: WS, vk: b'O' as u32, suspend_in_shield: true },     // Super+Shift+O -> OCR Text Grab
     // Window Actions
     HotkeySpec { id: 30, mods: W, vk: b'Q' as u32, suspend_in_shield: true },      // Super+Q -> Close Window
     HotkeySpec { id: 31, mods: W, vk: b'W' as u32, suspend_in_shield: true },      // Super+W -> Close Window
@@ -174,12 +176,22 @@ fn run_ps(scripts: &str, script: &str, args: &str) {
     }
 }
 
-fn capture_screen(mode: &str) {
+fn capture_screen(scripts_dir: &Path, mode: &str) {
+    let cap = scripts_dir.join("Win11 Magic Install Capture.exe");
+    if cap.exists() {
+        shell_open(&cap.to_string_lossy(), mode);
+        return;
+    }
+    let sx_arg = match mode {
+        "--screen" => "-PrintScreen",
+        "--window" => "-ActiveWindow",
+        _ => "-RectangleRegion",
+    };
     for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Ok(pf) = std::env::var(env_key) {
             let sx = Path::new(&pf).join(r"ShareX\ShareX.exe");
             if sx.exists() {
-                shell_open(&sx.to_string_lossy(), mode);
+                shell_open(&sx.to_string_lossy(), sx_arg);
                 return;
             }
         }
@@ -223,9 +235,11 @@ pub fn dispatch_hotkey(id: i32, st: &mut WmState) {
                 let _ = std::fs::write(p, "");
             }
         }
-        21 | 24 => capture_screen("-RectangleRegion"),
-        22 => capture_screen("-PrintScreen"),
-        23 => capture_screen("-ActiveWindow"),
+        21 | 24 => capture_screen(&sd, "--region"),
+        22 => capture_screen(&sd, "--screen"),
+        23 => capture_screen(&sd, "--window"),
+        25 => capture_screen(&sd, "--color"),
+        26 => capture_screen(&sd, "--ocr"),
         30 | 31 => st.close_focused(),
         32 => st.minimize_focused(),
         33 | 34 => st.toggle_monocle(),
