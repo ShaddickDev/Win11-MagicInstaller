@@ -103,11 +103,16 @@ def usb_peripherals():
             continue
         seen.add((vid, pid))
         prod = ""
-        for fn in ("product", "manufacturer"):
+        for fn in ("manufacturer", "product"):
             try:
                 v = open(os.path.join(dev, fn), errors="ignore").read().strip()
                 if v:
-                    prod = f"{prod} {v}".strip() if fn == "product" else v
+                    if not prod:
+                        prod = v
+                    elif not v.lower().startswith(prod.lower()):
+                        prod = f"{prod} {v}".strip()
+                    else:
+                        prod = v
             except OSError:
                 pass
         res.append({"vid": vid, "pid": pid, "name": prod or f"USB {vid}:{pid}"})
@@ -554,7 +559,16 @@ def download(kit):
     if not got:
         print("  Couldn't get Microsoft's catalog.")
         return 1
-    subprocess.run(["bsdtar", "-xf", cab, "-C", work, "products.xml"], check=True)
+    extracted = False
+    for cmd in (["bsdtar", "-xf", cab, "-C", work, "products.xml"],
+                ["cabextract", "-q", "-F", "products.xml", "-d", work, cab],
+                ["7z", "e", "-y", f"-o{work}", cab, "products.xml"]):
+        if shutil.which(cmd[0]) and subprocess.run(cmd, capture_output=True).returncode == 0 and os.path.isfile(os.path.join(work, "products.xml")):
+            extracted = True
+            break
+    if not extracted:
+        print("  Couldn't unpack Microsoft's catalog (install libarchive/bsdtar, cabextract, or 7zip).")
+        return 1
     files = [{c.tag: (c.text or "") for c in f} for f in ET.parse(os.path.join(work, "products.xml")).getroot().iter("File")]
     files = [f for f in files if f.get("Architecture") == "x64" and f.get("Edition") == "Professional" and "CLIENTCONSUMER" in f.get("FileName", "")]
     langs = [lang] + sorted({f["LanguageCode"] for f in files if f["LanguageCode"].startswith(lang.split("-")[0] + "-")}) + ["en-gb", "en-us"]

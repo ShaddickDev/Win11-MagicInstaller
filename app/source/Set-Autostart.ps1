@@ -39,7 +39,12 @@ foreach ($n in $names) {
 # isn't passed on through conhost or komorebic), and puts them back to normal a minute later.
 $cmd = 'C:\Windows\Setup\Scripts\Start-Desktop.cmd'
 $desk = 'komorebi', 'whkd', 'yasb', 'notify', 'flow'
-$lines = @('@echo off', 'set "A=%LOCALAPPDATA%\CustomDesktop\Autostart"')
+$lines = @(
+    '@echo off',
+    'rem In Zero-Explorer custom shell mode, Shell.exe owns desktop startup (prevents duplicate whkd/bar)',
+    'if exist "%USERPROFILE%\.config\desktop-theme\shell-mode" findstr /i /x "custom" "%USERPROFILE%\.config\desktop-theme\shell-mode" >nul 2>&1 && exit /b 0',
+    'set "A=%LOCALAPPDATA%\CustomDesktop\Autostart"'
+)
 $lines += ($desk | ForEach-Object { "if exist `"%A%\$_.lnk`" start `"`" `"%A%\$_.lnk`"" })
 $boost = 'C:\Windows\Setup\Scripts\Boost-Desktop.ps1'
 $lines += "start `"`" /b conhost.exe --headless powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$boost`""

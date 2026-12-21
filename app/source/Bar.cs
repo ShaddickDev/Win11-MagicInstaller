@@ -596,6 +596,7 @@ sealed class BarController : ApplicationContext
     void ReloadAll()
     {
         ClosePopup();
+        cliEdge = null;
         Theme = BarTheme.Load(StateDir, ScriptsDir);
         CaptureThemeStamps();
         Edge = ResolveEdge();
@@ -657,7 +658,7 @@ sealed class BarController : ApplicationContext
             StringBuilder sb = new StringBuilder(256);
             int len = GetWindowText(h, sb, sb.Capacity);
             string title = len > 0 ? sb.ToString().Trim() : "";
-            if (title == "Program Manager" || title == "Win11MagicBar") title = "";
+            if (title == "Program Manager" || title == "Win11MagicBar" || title == "Win11MagicShellCanvas") title = "";
             ActiveTitle = title;
         }
         catch { }
@@ -764,22 +765,28 @@ sealed class BarController : ApplicationContext
             for (int i = 0; i < players.Length && found.Length == 0; i++)
             {
                 Process[] procs = Process.GetProcessesByName(players[i]);
-                for (int j = 0; j < procs.Length; j++)
+                try
                 {
-                    try
+                    for (int j = 0; j < procs.Length; j++)
                     {
-                        string t = (procs[j].MainWindowTitle ?? "").Trim();
-                        if (t.Length > 0 && !string.Equals(t, "Spotify", StringComparison.OrdinalIgnoreCase)
-                            && !string.Equals(t, "Spotify Free", StringComparison.OrdinalIgnoreCase)
-                            && !string.Equals(t, "Spotify Premium", StringComparison.OrdinalIgnoreCase)
-                            && !string.Equals(t, "VLC media player", StringComparison.OrdinalIgnoreCase))
+                        try
                         {
-                            found = t.Replace(" - VLC media player", "");
-                            break;
+                            string t = (procs[j].MainWindowTitle ?? "").Trim();
+                            if (t.Length > 0 && !string.Equals(t, "Spotify", StringComparison.OrdinalIgnoreCase)
+                                && !string.Equals(t, "Spotify Free", StringComparison.OrdinalIgnoreCase)
+                                && !string.Equals(t, "Spotify Premium", StringComparison.OrdinalIgnoreCase)
+                                && !string.Equals(t, "VLC media player", StringComparison.OrdinalIgnoreCase))
+                            {
+                                found = t.Replace(" - VLC media player", "");
+                                break;
+                            }
                         }
+                        catch { }
                     }
-                    catch { }
-                    finally { try { procs[j].Dispose(); } catch { } }
+                }
+                finally
+                {
+                    for (int j = 0; j < procs.Length; j++) { try { procs[j].Dispose(); } catch { } }
                 }
             }
             if (found.Length == 0)
@@ -788,21 +795,27 @@ sealed class BarController : ApplicationContext
                 for (int i = 0; i < browsers.Length && found.Length == 0; i++)
                 {
                     Process[] procs = Process.GetProcessesByName(browsers[i]);
-                    for (int j = 0; j < procs.Length; j++)
+                    try
                     {
-                        try
+                        for (int j = 0; j < procs.Length; j++)
                         {
-                            string t = (procs[j].MainWindowTitle ?? "").Trim();
-                            if (t.IndexOf("YouTube Music", StringComparison.OrdinalIgnoreCase) >= 0
-                                || t.IndexOf(" - YouTube", StringComparison.OrdinalIgnoreCase) >= 0
-                                || t.IndexOf("SoundCloud", StringComparison.OrdinalIgnoreCase) >= 0)
+                            try
                             {
-                                found = Regex.Replace(t, @"\s*-\s*(YouTube Music|YouTube|Google Chrome|Mozilla Firefox|Brave|Microsoft Edge).*$", "", RegexOptions.IgnoreCase).Trim();
-                                if (found.Length > 0) break;
+                                string t = (procs[j].MainWindowTitle ?? "").Trim();
+                                if (t.IndexOf("YouTube Music", StringComparison.OrdinalIgnoreCase) >= 0
+                                    || t.IndexOf(" - YouTube", StringComparison.OrdinalIgnoreCase) >= 0
+                                    || t.IndexOf("SoundCloud", StringComparison.OrdinalIgnoreCase) >= 0)
+                                {
+                                    found = Regex.Replace(t, @"\s*-\s*(YouTube Music|YouTube|Google Chrome|Mozilla Firefox|Brave|Microsoft Edge).*$", "", RegexOptions.IgnoreCase).Trim();
+                                    if (found.Length > 0) break;
+                                }
                             }
+                            catch { }
                         }
-                        catch { }
-                        finally { try { procs[j].Dispose(); } catch { } }
+                    }
+                    finally
+                    {
+                        for (int j = 0; j < procs.Length; j++) { try { procs[j].Dispose(); } catch { } }
                     }
                 }
             }
@@ -884,22 +897,39 @@ sealed class BarController : ApplicationContext
                             }
                         }
 
-                        WeatherTemp = tempC + "\u00B0";
-                        WeatherIcon = PickWeatherGlyph(condText, isDay != 0);
-                        WeatherLocation = city;
-                        WeatherCondition = condText;
-                        WeatherFeels = feelsC + "\u00B0C";
-                        WeatherHumidity = hum + "%";
-                        WeatherWind = wind + " km/h";
-                        WeatherRain = rain;
-                        WeatherHiLo = hilo;
-                        lastWeatherFetch = DateTime.UtcNow;
+                        string wTemp = tempC + "\u00B0";
+                        string wIcon = PickWeatherGlyph(condText, isDay != 0);
+                        string wLoc = city;
+                        string wCond = condText;
+                        string wFeels = feelsC + "\u00B0C";
+                        string wHum = hum + "%";
+                        string wWind = wind + " km/h";
+                        string wRain = rain;
+                        string wHiLo = hilo;
+                        DateTime wTime = DateTime.UtcNow;
 
                         BarForm first = null;
                         lock (barsLock) { if (bars.Count > 0) first = bars[0]; }
                         if (!exiting && first != null && !first.IsDisposed && first.IsHandleCreated)
                         {
-                            try { first.BeginInvoke(new MethodInvoker(delegate { RedrawAll(); })); } catch { }
+                            try
+                            {
+                                first.BeginInvoke(new MethodInvoker(delegate
+                                {
+                                    WeatherTemp = wTemp;
+                                    WeatherIcon = wIcon;
+                                    WeatherLocation = wLoc;
+                                    WeatherCondition = wCond;
+                                    WeatherFeels = wFeels;
+                                    WeatherHumidity = wHum;
+                                    WeatherWind = wWind;
+                                    WeatherRain = wRain;
+                                    WeatherHiLo = wHiLo;
+                                    lastWeatherFetch = wTime;
+                                    RedrawAll();
+                                }));
+                            }
+                            catch { }
                         }
                     }
                 }
@@ -1290,7 +1320,9 @@ sealed class BarForm : Form
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string lpString);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref RECT pvParam, uint fWinIni);
+    static readonly int WM_TASKBARCREATED = (int)RegisterWindowMessage("TaskbarCreated");
 
     readonly BarController ctrl;
     readonly Screen screen;
@@ -1467,7 +1499,7 @@ sealed class BarForm : Form
     {
         if (registered && IsHandleCreated)
         {
-            if (usedSpiWorkArea && !HasExplorerShell())
+            if (usedSpiWorkArea)
             {
                 Rectangle b = screen.Bounds;
                 RECT full = new RECT { left = b.Left, top = b.Top, right = b.Right, bottom = b.Bottom };
@@ -1499,6 +1531,14 @@ sealed class BarForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (WM_TASKBARCREATED != 0 && m.Msg == WM_TASKBARCREATED)
+        {
+            registered = false;
+            usedSpiWorkArea = false;
+            RegisterAppBar();
+            PositionAppBar();
+            return;
+        }
         if (m.Msg == CALLBACK_MSG && m.WParam.ToInt32() == ABN_POSCHANGED)
         {
             PositionAppBar();
@@ -1803,10 +1843,21 @@ sealed class BarForm : Form
         // Weather readout (shares YASB_WEATHER_API_KEY / Set-Weather.ps1; hidden if no key set)
         if (ctrl.WeatherEnabled && !string.IsNullOrEmpty(ctrl.WeatherTemp))
         {
-            string wt = ctrl.WeatherIcon + " " + ctrl.WeatherTemp;
-            int wtW = TextRenderer.MeasureText(g, wt, fText).Width + S(14);
+            int icoW = S(18);
+            int tmpW = TextRenderer.MeasureText(g, ctrl.WeatherTemp, fText).Width + S(4);
+            int wtW = icoW + tmpW + S(10);
             rx -= wtW;
-            DrawZone(g, t, new Rectangle(rx, 0, wtW, H), "weather", wt, fText, t.Accent, false, false, -1);
+            Rectangle wr = new Rectangle(rx, 0, wtW, H);
+            zones.Add(new HitZone { Rect = wr, Id = "weather", WorkspaceIdx = -1 });
+            if (hoveredId == "weather")
+            {
+                using (SolidBrush br = new SolidBrush(t.Hover))
+                    g.FillRectangle(br, wr.X + 1, wr.Y + 2, Math.Max(1, wr.Width - 2), Math.Max(1, wr.Height - 4));
+            }
+            TextRenderer.DrawText(g, ctrl.WeatherIcon, fIcon, new Rectangle(wr.X + S(4), wr.Y, icoW, wr.Height), t.Accent,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, ctrl.WeatherTemp, fText, new Rectangle(wr.X + S(4) + icoW, wr.Y, tmpW, wr.Height), t.Accent,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             rx -= S(4);
         }
 
@@ -2026,16 +2077,20 @@ static class PopupPlacement
 sealed class BarCalendarForm : Form
 {
     readonly BarController ctrl;
+    readonly float k;
     DateTime viewMonth;
     Label monthLbl;
     Panel gridPanel;
     readonly Font fTitle, fBody, fSmall;
+
+    int S(int px) { return (int)Math.Round(px * k); }
 
     public BarCalendarForm(BarController controller, Point anchor, Screen scr)
     {
         ctrl = controller;
         viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         BarTheme t = ctrl.Theme;
+        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -2043,7 +2098,7 @@ sealed class BarCalendarForm : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = t.Bg;
         ForeColor = t.Fg;
-        Size = new Size(276, 254);
+        Size = new Size(S(276), S(254));
         Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
         KeyPreview = true;
         DoubleBuffered = true;
@@ -2060,7 +2115,7 @@ sealed class BarCalendarForm : Form
         KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
         Deactivate += delegate { Close(); };
 
-        Button prevBtn = MakeNavBtn("\u25C0", new Point(10, 10), t);
+        Button prevBtn = MakeNavBtn("\u25C0", new Point(S(10), S(10)), t);
         prevBtn.Click += delegate { viewMonth = viewMonth.AddMonths(-1); RebuildGrid(); };
         Controls.Add(prevBtn);
 
@@ -2069,21 +2124,21 @@ sealed class BarCalendarForm : Form
         monthLbl.ForeColor = t.Fg;
         monthLbl.BackColor = Color.Transparent;
         monthLbl.TextAlign = ContentAlignment.MiddleCenter;
-        monthLbl.SetBounds(40, 10, 140, 26);
+        monthLbl.SetBounds(S(40), S(10), S(140), S(26));
         Controls.Add(monthLbl);
 
-        Button nextBtn = MakeNavBtn("\u25B6", new Point(182, 10), t);
+        Button nextBtn = MakeNavBtn("\u25B6", new Point(S(182), S(10)), t);
         nextBtn.Click += delegate { viewMonth = viewMonth.AddMonths(1); RebuildGrid(); };
         Controls.Add(nextBtn);
 
-        Button todayBtn = MakeNavBtn("Today", new Point(214, 10), t);
-        todayBtn.Width = 52;
+        Button todayBtn = MakeNavBtn("Today", new Point(S(214), S(10)), t);
+        todayBtn.Width = S(52);
         todayBtn.Click += delegate { viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1); RebuildGrid(); };
         Controls.Add(todayBtn);
 
         gridPanel = new Panel();
         gridPanel.BackColor = t.Bg;
-        gridPanel.SetBounds(10, 44, 256, 200);
+        gridPanel.SetBounds(S(10), S(44), S(256), S(200));
         Controls.Add(gridPanel);
 
         RebuildGrid();
@@ -2099,7 +2154,7 @@ sealed class BarCalendarForm : Form
         b.FlatAppearance.MouseOverBackColor = t.Hover;
         b.BackColor = t.Bg2;
         b.ForeColor = t.Fg;
-        b.SetBounds(loc.X, loc.Y, 26, 26);
+        b.SetBounds(loc.X, loc.Y, S(26), S(26));
         b.TabStop = false;
         return b;
     }
@@ -2108,11 +2163,15 @@ sealed class BarCalendarForm : Form
     {
         BarTheme t = ctrl.Theme;
         monthLbl.Text = viewMonth.ToString("MMMM yyyy");
+        gridPanel.SuspendLayout();
+        Control[] old = new Control[gridPanel.Controls.Count];
+        gridPanel.Controls.CopyTo(old, 0);
         gridPanel.Controls.Clear();
+        for (int i = 0; i < old.Length; i++) old[i].Dispose();
 
         string[] hdr = new string[] { "Wk", "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
-        int cellW = 32;
-        int cellH = 26;
+        int cellW = S(32);
+        int cellH = S(26);
         for (int c = 0; c < 8; c++)
         {
             Label l = new Label();
@@ -2120,7 +2179,7 @@ sealed class BarCalendarForm : Form
             l.Font = fSmall;
             l.ForeColor = (c == 0) ? t.Sub : t.Accent;
             l.TextAlign = ContentAlignment.MiddleCenter;
-            l.SetBounds(c * cellW, 0, cellW, 22);
+            l.SetBounds(c * cellW, 0, cellW, S(22));
             gridPanel.Controls.Add(l);
         }
 
@@ -2131,7 +2190,7 @@ sealed class BarCalendarForm : Form
 
         for (int row = 0; row < 6; row++)
         {
-            int y = 24 + row * cellH;
+            int y = S(24) + row * cellH;
             int wk = cal.GetWeekOfYear(cur.AddDays(3), System.Globalization.CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday);
             Label wl = new Label();
             wl.Text = wk.ToString();
@@ -2151,11 +2210,12 @@ sealed class BarCalendarForm : Form
                 dl.TextAlign = ContentAlignment.MiddleCenter;
                 dl.BackColor = isToday ? t.Accent : t.Bg;
                 dl.ForeColor = isToday ? t.Bg : (inMonth ? t.Fg : t.Sub);
-                dl.SetBounds((col + 1) * cellW + 2, y + 1, cellW - 4, cellH - 2);
+                dl.SetBounds((col + 1) * cellW + S(2), y + S(1), cellW - S(4), cellH - S(2));
                 gridPanel.Controls.Add(dl);
                 cur = cur.AddDays(1);
             }
         }
+        gridPanel.ResumeLayout();
     }
 
     protected override void Dispose(bool disposing)
@@ -2167,18 +2227,29 @@ sealed class BarCalendarForm : Form
 
 sealed class BarWeatherForm : Form
 {
+    readonly Font fLoc, fBtn, fBig, fDet;
+
     public BarWeatherForm(BarController ctrl, Point anchor, Screen scr)
     {
         BarTheme t = ctrl.Theme;
+        float k;
+        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
+        Func<int, int> S = delegate(int px) { return (int)Math.Round(px * k); };
+
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
         BackColor = t.Bg;
         ForeColor = t.Fg;
-        Size = new Size(256, 178);
+        Size = new Size(S(256), S(178));
         Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
         KeyPreview = true;
+
+        fLoc = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        fBtn = new Font("Segoe UI", 8f, FontStyle.Bold);
+        fBig = new Font("Segoe UI", 12.5f, FontStyle.Bold);
+        fDet = new Font("Segoe UI", 8.8f, FontStyle.Regular);
 
         Paint += delegate(object s, PaintEventArgs pe)
         {
@@ -2190,28 +2261,28 @@ sealed class BarWeatherForm : Form
 
         Label loc = new Label();
         loc.Text = string.IsNullOrEmpty(ctrl.WeatherLocation) ? "Weather" : ctrl.WeatherLocation;
-        loc.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        loc.Font = fLoc;
         loc.ForeColor = t.Accent;
-        loc.SetBounds(14, 12, 165, 22);
+        loc.SetBounds(S(14), S(12), S(165), S(22));
         Controls.Add(loc);
 
         Button refBtn = new Button();
         refBtn.Text = "Refresh";
-        refBtn.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
+        refBtn.Font = fBtn;
         refBtn.FlatStyle = FlatStyle.Flat;
         refBtn.FlatAppearance.BorderColor = t.Border;
         refBtn.BackColor = t.Bg2;
         refBtn.ForeColor = t.Fg;
-        refBtn.SetBounds(184, 10, 60, 24);
+        refBtn.SetBounds(S(184), S(10), S(60), S(24));
         refBtn.TabStop = false;
         refBtn.Click += delegate { ctrl.TriggerWeatherFetch(true); Close(); };
         Controls.Add(refBtn);
 
         Label big = new Label();
         big.Text = ctrl.WeatherTemp + "  " + ctrl.WeatherCondition;
-        big.Font = new Font("Segoe UI", 12.5f, FontStyle.Bold);
+        big.Font = fBig;
         big.ForeColor = t.Fg;
-        big.SetBounds(14, 42, 228, 28);
+        big.SetBounds(S(14), S(42), S(228), S(28));
         Controls.Add(big);
 
         string details = "Feels like: " + ctrl.WeatherFeels
@@ -2220,18 +2291,30 @@ sealed class BarWeatherForm : Form
             + "\nHumidity: " + ctrl.WeatherHumidity + "   Wind: " + ctrl.WeatherWind;
         Label det = new Label();
         det.Text = details;
-        det.Font = new Font("Segoe UI", 8.8f, FontStyle.Regular);
+        det.Font = fDet;
         det.ForeColor = t.Sub;
-        det.SetBounds(14, 78, 228, 86);
+        det.SetBounds(S(14), S(78), S(228), S(86));
         Controls.Add(det);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { fLoc.Dispose(); fBtn.Dispose(); fBig.Dispose(); fDet.Dispose(); }
+        base.Dispose(disposing);
     }
 }
 
 sealed class BarHomeForm : Form
 {
+    readonly Font fItem;
+
     public BarHomeForm(BarController ctrl, Point anchor, Screen scr)
     {
         BarTheme t = ctrl.Theme;
+        float k;
+        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
+        Func<int, int> S = delegate(int px) { return (int)Math.Round(px * k); };
+
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string[,] items = new string[,]
         {
@@ -2249,10 +2332,12 @@ sealed class BarHomeForm : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = t.Bg;
         ForeColor = t.Fg;
-        int rowH = 32;
-        Size = new Size(196, items.GetLength(0) * rowH + 14);
+        int rowH = S(32);
+        int pad = S(6);
+        Size = new Size(S(204), items.GetLength(0) * rowH + S(14));
         Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
         KeyPreview = true;
+        fItem = new Font("Segoe UI", 9f, FontStyle.Regular);
 
         Paint += delegate(object s, PaintEventArgs pe)
         {
@@ -2269,13 +2354,13 @@ sealed class BarHomeForm : Form
             Button b = new Button();
             b.Text = "  " + label;
             b.TextAlign = ContentAlignment.MiddleLeft;
-            b.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            b.Font = fItem;
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = t.Hover;
             b.BackColor = t.Bg;
             b.ForeColor = (target == "MENU") ? t.Accent : t.Fg;
-            b.SetBounds(6, 7 + i * rowH, Width - 12, rowH);
+            b.SetBounds(pad, S(7) + i * rowH, Width - pad * 2, rowH);
             b.TabStop = false;
             b.Click += delegate
             {
@@ -2285,5 +2370,11 @@ sealed class BarHomeForm : Form
             };
             Controls.Add(b);
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { fItem.Dispose(); }
+        base.Dispose(disposing);
     }
 }

@@ -56,6 +56,34 @@ function Trim-ExplorerStub {
     }
 }
 
+function Start-ProcessLimited {
+    param([Parameter(Mandatory)][string]$FilePath, [string]$Arguments = '')
+    $isAdmin = $false
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $isAdmin = (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { }
+    if (-not $isAdmin) {
+        if ($Arguments) { Start-Process -FilePath $FilePath -ArgumentList $Arguments }
+        else { Start-Process -FilePath $FilePath }
+        return
+    }
+    try {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $taskName = 'Win11MagicShellRun_' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
+        $act = if ($Arguments) { New-ScheduledTaskAction -Execute $FilePath -Argument $Arguments } else { New-ScheduledTaskAction -Execute $FilePath }
+        $pr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+        Register-ScheduledTask -TaskName $taskName -TaskPath '\Custom\' -Action $act -Principal $pr -Settings $set -Force | Out-Null
+        Start-ScheduledTask -TaskPath '\Custom\' -TaskName $taskName
+        Start-Sleep -Milliseconds 350
+        Unregister-ScheduledTask -TaskPath '\Custom\' -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        return
+    } catch { }
+    if ($Arguments) { Start-Process -FilePath $FilePath -ArgumentList $Arguments }
+    else { Start-Process -FilePath $FilePath }
+}
+
 function Reload-Desktop {
     if (-not (Signal-Event 'Local\Win11MagicBarReload')) {
         if (Test-Path "$S\Set-Bar.ps1") { & "$S\Set-Bar.ps1" -Reload | Out-Null }
@@ -108,7 +136,7 @@ if ($Mode -eq 'minimal') {
     Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
     if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-        Start-Process 'explorer.exe'
+        Start-ProcessLimited -FilePath 'explorer.exe'
         Start-Sleep -Milliseconds 900
     }
     Trim-ExplorerStub
@@ -131,7 +159,8 @@ if ($Mode -eq 'custom') {
     try { Set-ItemProperty -Path $hklmWinlogon -Name 'AutoRestartShell' -Value 0 -Type DWord -ErrorAction SilentlyContinue } catch { }
 
     if (-not (Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue)) {
-        Start-Process -FilePath $shellExe
+        $shellArgs = if (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue) { '--canvas-only' } else { '' }
+        Start-ProcessLimited -FilePath $shellExe -Arguments $shellArgs
         Start-Sleep -Milliseconds 600
     } else {
         Signal-Event 'Local\Win11MagicShellReload' | Out-Null
@@ -157,7 +186,7 @@ Start-Sleep -Milliseconds 250
 Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-    Start-Process 'explorer.exe'
+    Start-ProcessLimited -FilePath 'explorer.exe'
     Start-Sleep -Milliseconds 800
 }
 foreach ($ex in @(Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {

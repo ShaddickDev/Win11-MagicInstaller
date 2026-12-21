@@ -257,7 +257,10 @@ sealed class ShellController : ApplicationContext
                     if (string.IsNullOrEmpty(cmd)) continue;
                     string lower = cmd.ToLowerInvariant();
                     if (lower.Contains("customsetup") || lower.Contains("firstlogon.ps1")) continue;
-                    RunHidden("cmd.exe", "/c " + cmd);
+                    string runCmd = cmd.Trim();
+                    while (runCmd.StartsWith("!") || runCmd.StartsWith("*")) runCmd = runCmd.Substring(1).TrimStart();
+                    if (runCmd.Length == 0) continue;
+                    RunHidden("cmd.exe", "/c \"" + runCmd + "\"");
                 }
             }
         }
@@ -380,7 +383,12 @@ sealed class ShellController : ApplicationContext
 
     static bool IsProcessRunning(string name)
     {
-        try { return Process.GetProcessesByName(name).Length > 0; }
+        try
+        {
+            Process[] ps = Process.GetProcessesByName(name);
+            try { return ps.Length > 0; }
+            finally { for (int i = 0; i < ps.Length; i++) { try { ps[i].Dispose(); } catch { } } }
+        }
         catch { return false; }
     }
 
@@ -576,6 +584,7 @@ sealed class DesktopCanvasForm : Form
     const int WS_EX_NOACTIVATE = 0x08000000;
     const int WM_WINDOWPOSCHANGING = 0x0046;
     const int WM_MOUSEACTIVATE = 0x0021;
+    const int WM_SYSCOMMAND = 0x0112;
     const int MA_NOACTIVATE = 3;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -632,6 +641,7 @@ sealed class DesktopCanvasForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == WM_SYSCOMMAND) return;
         if (m.Msg == WM_MOUSEACTIVATE)
         {
             m.Result = new IntPtr(MA_NOACTIVATE);
@@ -672,6 +682,9 @@ sealed class DesktopCanvasForm : Form
 
 sealed class DesktopContextMenu : Form
 {
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    Font itemFont;
+
     public DesktopContextMenu(ShellController ctrl, Point screenPt)
     {
         ShellTheme t = ctrl.Theme;
@@ -697,8 +710,12 @@ sealed class DesktopContextMenu : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = t.Bg;
         ForeColor = t.Fg;
-        int rowH = 30;
-        Size = new Size(216, items.GetLength(0) * rowH + 12);
+
+        double s = 1.0;
+        try { uint dpi = GetDpiForWindow(Handle); if (dpi >= 96) s = dpi / 96.0; } catch { }
+        int rowH = (int)(30 * s);
+        int pad = (int)(6 * s);
+        Size = new Size((int)(224 * s), items.GetLength(0) * rowH + pad * 2);
 
         Rectangle wa = Screen.FromPoint(screenPt).WorkingArea;
         int x = Math.Min(screenPt.X, wa.Right - Width - 4);
@@ -707,13 +724,14 @@ sealed class DesktopContextMenu : Form
         if (y < wa.Top + 4) y = wa.Top + 4;
         Location = new Point(x, y);
         KeyPreview = true;
+        itemFont = new Font("Segoe UI", (float)(9.0 * s), FontStyle.Regular, GraphicsUnit.Pixel);
 
-        Paint += delegate(object s, PaintEventArgs pe)
+        Paint += delegate(object sender, PaintEventArgs pe)
         {
             using (Pen p = new Pen(t.Border, 1))
                 pe.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
         };
-        KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
+        KeyDown += delegate(object sender, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
         Deactivate += delegate { Close(); };
 
         for (int i = 0; i < items.GetLength(0); i++)
@@ -725,13 +743,13 @@ sealed class DesktopContextMenu : Form
             Button b = new Button();
             b.Text = "  " + label;
             b.TextAlign = ContentAlignment.MiddleLeft;
-            b.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            b.Font = itemFont;
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = t.Hover;
             b.BackColor = t.Bg;
             b.ForeColor = (i == 0 || i == items.GetLength(0) - 1) ? t.Accent : t.Fg;
-            b.SetBounds(6, 6 + i * rowH, Width - 12, rowH);
+            b.SetBounds(pad, pad + i * rowH, Width - pad * 2, rowH);
             b.TabStop = false;
             b.Click += delegate
             {
@@ -742,5 +760,11 @@ sealed class DesktopContextMenu : Form
             };
             Controls.Add(b);
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && itemFont != null) { itemFont.Dispose(); itemFont = null; }
+        base.Dispose(disposing);
     }
 }

@@ -199,14 +199,23 @@ public static class DesktopShell {
     static IntPtr lastTray = IntPtr.Zero;
     static volatile bool barOwns;     // Notify-Bar is running and showing notifications itself
 
+    static bool HasProcess(string name) {
+        Process[] ps = Process.GetProcessesByName(name);
+        try { return ps.Length > 0; }
+        finally { for (int i = 0; i < ps.Length; i++) { try { ps[i].Dispose(); } catch { } } }
+    }
+
     static bool TryQueueViaCustomShell(string exe, string args) {
         try {
-            if (Process.GetProcessesByName("Win11 Magic Install Shell").Length == 0) return false;
+            if (!HasProcess("Win11 Magic Install Shell")) return false;
             string qDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Win11MagicShell\launch");
             System.IO.Directory.CreateDirectory(qDir);
-            string req = System.IO.Path.Combine(qDir, Guid.NewGuid().ToString("N") + ".req");
+            string id = Guid.NewGuid().ToString("N");
+            string tmp = System.IO.Path.Combine(qDir, id + ".tmp");
+            string req = System.IO.Path.Combine(qDir, id + ".req");
             string text = string.IsNullOrEmpty(args) ? (exe + "\r\n") : (exe + "\r\n" + args + "\r\n");
-            System.IO.File.WriteAllText(req, text, new System.Text.UTF8Encoding(false));
+            System.IO.File.WriteAllText(tmp, text, new System.Text.UTF8Encoding(false));
+            System.IO.File.Move(tmp, req);
             try {
                 System.Threading.EventWaitHandle ev = System.Threading.EventWaitHandle.OpenExisting("Local\\Win11MagicShellLaunch");
                 ev.Set();
@@ -335,26 +344,36 @@ public static class DesktopShell {
                 } else if (k.vk == 0x4B && up && kHeld) {
                     kHeld = false; return (IntPtr)1;
                 } else if (winDown && down) {
-                    if (k.vk == 0x20 && !used && (GetAsyncKeyState(0x12) & 0x8000) != 0) {   // Super+Alt+Space: Omarchy menu
-                        used = true; mouseUsed = true; spaceHeld = true; ThreadPool.QueueUserWorkItem(ShowMenu); return (IntPtr)1;
+                    bool isMod = k.vk == 0x10 || k.vk == 0xA0 || k.vk == 0xA1 || k.vk == 0x11 || k.vk == 0xA2 || k.vk == 0xA3 || k.vk == 0x12 || k.vk == 0xA4 || k.vk == 0xA5;
+                    if (isMod) {
+                        used = true;
+                    } else {
+                        bool alt = (GetAsyncKeyState(0x12) & 0x8000) != 0;
+                        bool ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0;
+                        bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0;
+                        if (k.vk == 0x20 && alt && !ctrl && !shift) {                          // Super+Alt+Space: System menu
+                            used = true; mouseUsed = true; spaceHeld = true; ThreadPool.QueueUserWorkItem(ShowMenu); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x20 && !alt && !ctrl && !shift && !used) {                // Super+Space: Launcher
+                            used = true; mouseUsed = true; spaceHeld = true; ThreadPool.QueueUserWorkItem(ShowLauncher); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x1B && !alt && !ctrl && !shift && !used) {                // Super+Escape: power / system menu
+                            used = true; mouseUsed = true; escHeld = true; ThreadPool.QueueUserWorkItem(ShowSystemMenu); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x4B && !alt && !ctrl && !shift && !used) {                // Super+K: keybindings palette
+                            used = true; mouseUsed = true; kHeld = true; ThreadPool.QueueUserWorkItem(ShowKeybinds); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x56 && ctrl && !alt && !shift) {                          // Super+Ctrl+V: clipboard history
+                            used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowClipboard); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x41 && !alt && !ctrl && !shift && !used) {                // Super+A: integrated QuickSettings (Wi-Fi/BT/Noti)
+                            used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowQuickSettings); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x4E && !alt && !ctrl && !shift && !used) {                // Super+N: Notifications
+                            used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(BarList); return (IntPtr)1;
+                        }
+                        used = true;
                     }
-                    if (k.vk == 0x20 && !used) {                                              // Super+Space: Omarchy launcher
-                        used = true; mouseUsed = true; spaceHeld = true; ThreadPool.QueueUserWorkItem(ShowLauncher); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x1B && !used) {                                              // Super+Escape: power / system menu
-                        used = true; mouseUsed = true; escHeld = true; ThreadPool.QueueUserWorkItem(ShowSystemMenu); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x4B && !used) {                                              // Super+K: keybindings palette
-                        used = true; mouseUsed = true; kHeld = true; ThreadPool.QueueUserWorkItem(ShowKeybinds); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x56 && (GetAsyncKeyState(0x11) & 0x8000) != 0) {             // Super+Ctrl+V: clipboard history
-                        used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowClipboard); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x41 && !used) {                                              // Super+A: integrated QuickSettings (Wi-Fi/BT/Noti)
-                        used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowQuickSettings); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x4E) { used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(BarList); return (IntPtr)1; }   // Super+N
-                    used = true;
                 }
             }
         }
@@ -371,7 +390,7 @@ public static class DesktopShell {
                 System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Handy\Handy.exe"),
                 System.IO.Path.Combine(local, @"Programs\superwhisper\superwhisper.exe")
             };
-            bool running = Process.GetProcessesByName("Handy").Length > 0 || Process.GetProcessesByName("superwhisper").Length > 0;
+            bool running = HasProcess("Handy") || HasProcess("superwhisper");
             if (!running) {
                 for (int i = 0; i < cands.Length; i++) {
                     if (System.IO.File.Exists(cands[i])) { StartAsUser(cands[i], ""); Thread.Sleep(450); break; }
@@ -385,7 +404,7 @@ public static class DesktopShell {
     static void ShowLauncher(object _) {
         Thread.Sleep(25);
         if (System.IO.File.Exists(LauncherExe)) { StartAsUser(LauncherExe, ""); return; }
-        if (Process.GetProcessesByName("Flow.Launcher").Length == 0) {
+        if (!HasProcess("Flow.Launcher")) {
             if (flowExe != null && System.IO.File.Exists(flowExe)) StartAsUser(flowExe, "");
             return;
         }
@@ -492,7 +511,8 @@ public static class DesktopShell {
         if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c.StartsWith("Qt")) return true;
         System.Text.StringBuilder tb = new System.Text.StringBuilder(64);
         GetWindowText(h, tb, 64);
-        return tb.ToString() == "Win11MagicBar";
+        string t = tb.ToString();
+        return t == "Win11MagicBar" || t == "Win11MagicShellCanvas";
     }
 
     static void Run(string exe, string args) {
@@ -526,7 +546,7 @@ public static class DesktopShell {
     static void ShowClipboard(object _) {
         for (int i = 0; i < 60 && ((GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0 || (GetAsyncKeyState(0x11) & 0x8000) != 0); i++) Thread.Sleep(15);
         if (System.IO.File.Exists(LauncherExe)) { StartAsUser(LauncherExe, "--clipboard"); return; }
-        if (Process.GetProcessesByName("Flow.Launcher").Length == 0) return;
+        if (!HasProcess("Flow.Launcher")) return;
         Send(Key(0x11, false), Key(0x12, false), Key(0x10, false), Key(0x56, false), Key(0x56, true), Key(0x10, true), Key(0x12, true), Key(0x11, true));
     }
 
@@ -577,7 +597,7 @@ public static class DesktopShell {
     static void ShowQuickSettings(object _) {
         try {
             if (System.IO.File.Exists(QuickSettingsExe)) {
-                Process.Start(new ProcessStartInfo(QuickSettingsExe) { UseShellExecute = true });
+                StartAsUser(QuickSettingsExe, "");
                 return;
             }
         } catch { }
@@ -587,7 +607,7 @@ public static class DesktopShell {
     static void BarList(object _) {
         try {
             if (System.IO.File.Exists(QuickSettingsExe)) {
-                Process.Start(new ProcessStartInfo(QuickSettingsExe, "--tab notifications") { UseShellExecute = true });
+                StartAsUser(QuickSettingsExe, "--tab notifications");
                 return;
             }
             string d = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BarNotify");

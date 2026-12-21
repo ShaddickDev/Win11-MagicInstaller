@@ -468,11 +468,12 @@ class KeybindsForm : Form
         {
             if (r.IsShellBuiltIn)
             {
-                Process.Start(new ProcessStartInfo("cmd.exe", "/c " + r.Command) { UseShellExecute = false, CreateNoWindow = true });
+                Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + r.Command + "\"") { UseShellExecute = false, CreateNoWindow = true });
             }
             else
             {
-                Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"" + r.Command.Replace("\"", "\\\"") + "\"")
+                string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(r.Command));
+                Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + enc)
                 { UseShellExecute = false, CreateNoWindow = true });
             }
         }

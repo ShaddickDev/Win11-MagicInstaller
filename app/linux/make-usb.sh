@@ -67,8 +67,8 @@ UNITEOF
         || echo "Couldn't start the folder watcher (systemctl --user failed)."
     # Mark ISOs that are already here as seen, so turning the watcher on doesn't start a build by surprise
     mkdir -p "$HERE/.work"
-    find "$HERE" -maxdepth 1 -type f -iname '*.iso' ! -iname '*-custom.iso' -print0 2>/dev/null \
-        | while IFS= read -r -d '' f; do echo "$(basename "$f") $(stat -c '%s %Y' "$f")"; done >> "$HERE/.work/isos-seen"
+    find -L "$HERE" -maxdepth 1 -type f -iname '*.iso' ! -iname '*-custom.iso' -print0 2>/dev/null \
+        | while IFS= read -r -d '' f; do echo "$(basename "$f") $(stat -L -c '%s %Y' "$f")"; done >> "$HERE/.work/isos-seen"
 }
 case "${1:-}" in
     --watch) install_watch; exit 0 ;;
@@ -98,7 +98,7 @@ if [[ -z ${W11C_ASKED:-} ]]; then
 fi
 
 if [[ $EUID -ne 0 ]]; then
-    exec sudo --preserve-env=HOME,W11C_ASKED bash "$SELF/$(basename "${BASH_SOURCE[0]}")" "$@"
+    exec sudo --preserve-env=HOME,W11C_ASKED,USB_DEVICE,W11C_SAVE_ISO,W11C_PC_CHECK,W11C_NODRIVERS,W11C_BOOT2023,W11C_ISO,W11C_GUI,W11C_ERASE bash "$SELF/$(basename "${BASH_SOURCE[0]}")" "$@"
 fi
 exec > >(tee -a "$HERE/make-usb.log") 2>&1
 echo; echo "===== make-usb.sh $(date) ====="
@@ -114,7 +114,7 @@ cleanup() {
     if [[ -n ${UDEV_RULE:-} && -f $UDEV_RULE ]]; then rm -f "$UDEV_RULE"; udevadm control --reload 2>/dev/null || true; fi
     # Hand what this run made back to you (it ran as root), so the next download or build as you can write here
     local own; own="$(stat -c %u:%g "$HERE")"
-    chown -R "$own" "$WORK" "$HERE/make-usb.log" ${OUT_ISO:+"$OUT_ISO"} 2>/dev/null || true
+    chown -R "$own" "$WORK" "$HERE/make-usb.log" ${OUT_ISO:+"$OUT_ISO"} $([[ -f $HERE/profile.json ]] && echo "$HERE/profile.json") 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -142,16 +142,19 @@ fi
 # ---------------------------------------------------------------- ISO
 say "Finding the Windows ISO"
 mark 0.01 0.01 "Reading the ISO"
-mapfile -t isos < <(find -L "$HERE" -maxdepth 1 -type f \( -iname '*.iso' -o -iname '*.esd' \) ! -iname '*-custom.iso' | sort)
-if ! ((${#isos[@]})); then
-    echo "No Windows ISO here yet. Run ./app/linux/make-usb.sh to download it, or drag your Windows 11 ISO into $HERE."
-    exit 0
+if [[ -n ${W11C_ISO:-} && -f ${W11C_ISO:-} ]]; then
+    ISO="$W11C_ISO"
+else
+    mapfile -t isos < <(find -L "$HERE" -maxdepth 1 -type f \( -iname '*.iso' -o -iname '*.esd' \) ! -iname '*-custom.iso' | sort)
+    if ! ((${#isos[@]})); then
+        die "no Windows 11 ISO or ESD found in $HERE. Download Windows 11 or drop an ISO into $HERE."
+    fi
+    if ((${#isos[@]} > 1)); then
+        mapfile -t isos < <(ls -Lt -- "${isos[@]}")
+        echo "More than one Windows image here; using the newest."
+    fi
+    ISO="${isos[0]}"
 fi
-if ((${#isos[@]} > 1)); then
-    mapfile -t isos < <(ls -t "${isos[@]}")
-    echo "More than one Windows image here; using the newest."
-fi
-ISO="${isos[0]}"
 OUT_ISO="${ISO%.*}-custom.iso"
 echo "Using ${ISO##*/}"
 # ---------------------------------------------------------------- USB
@@ -239,7 +242,7 @@ if [[ -n ${W11C_PC_CHECK:-} ]]; then
     [[ -f $W11C_PC_CHECK ]] || die "the other PC's check ($W11C_PC_CHECK) is missing."
     DRVMODE="check:$(sha256sum "$W11C_PC_CHECK" | cut -c1-16)"
 elif [[ -n ${W11C_NODRIVERS:-} ]]; then DRVMODE=none; else DRVMODE=this-pc; fi
-ISO_KEY="$(basename "$ISO") $(stat -c '%s %Y' "$ISO")"
+ISO_KEY="$(basename "$ISO") $(stat -L -c '%s %Y' "$ISO")"
 if [[ -f $WORK/stage.built && -d $STAGE/sources && -f $STAGE/sources/install.swm && -f $STAGE/sources/boot.wim && $(cat "$WORK/stage.built" 2>/dev/null) == "$ISO_KEY" ]]; then
     say "Reusing the custom build from the last run"
     mark 0.55 0.55 "Reusing the image from last time"
@@ -367,7 +370,7 @@ if [[ -f $STAGE/sources/boot.wim && -f $STAGE/autoinstall.exe && $(cat "$WORK/bo
         'set /a T+=1' 'if %T% LSS 120 ( ping -n 2 127.0.0.1 >nul & goto find )' \
         ':setup' 'if exist X:\aw-done exit /b 0' \
         'if exist X:\setup.exe ( X:\setup.exe ) else ( X:\sources\setup.exe )' > "$PT/aw-start.cmd"
-    printf 'add %s /Windows/System32/winpeshl.ini\nadd %s /Windows/System32/aw-start.cmd\n' "$PT/winpeshl.ini" "$PT/aw-start.cmd" \
+    printf 'add "%s" /Windows/System32/winpeshl.ini\nadd "%s" /Windows/System32/aw-start.cmd\n' "$PT/winpeshl.ini" "$PT/aw-start.cmd" \
         | wimlib-imagex update "$STAGE/sources/boot.wim" 2 >/dev/null
     rm -rf "$PT"
     echo v3 > "$WORK/boot.patched"
@@ -389,7 +392,8 @@ if [[ -n ${W11C_BOOT2023:-} ]]; then
     cp "$EX/bootmgfw_EX.efi" "$STAGE/efi/boot/bootx64.efi"
     [[ -f $EX/bootmgr_EX.efi ]] && cp "$EX/bootmgr_EX.efi" "$STAGE/bootmgr.efi"
     if [[ -d $EX/Fonts_EX ]]; then
-        for f in "$EX"/Fonts_EX/*_EX.ttf; do b="$(basename "$f")"; cp "$f" "$STAGE/efi/microsoft/boot/fonts/${b/_EX/}"; done
+        mkdir -p "$STAGE/efi/microsoft/boot/fonts"
+        for f in "$EX"/Fonts_EX/*_EX.ttf; do [[ -f $f ]] || continue; b="$(basename "$f")"; cp "$f" "$STAGE/efi/microsoft/boot/fonts/${b/_EX/}"; done
     fi
     [[ -f $EX/boot.stl && ! -f $STAGE/efi/microsoft/boot/boot.stl ]] && cp "$EX/boot.stl" "$STAGE/efi/microsoft/boot/boot.stl"
     echo 2023 > "$STAGE/efi/boot/w11c-boot2023.txt"   # autowipe.cmd then installs the 2023 boot manager too (bcdboot /bootex)
@@ -397,7 +401,7 @@ if [[ -n ${W11C_BOOT2023:-} ]]; then
 else
     cp "$WORK/bootmgr-2011.efi" "$STAGE/efi/boot/bootx64.efi"
     [[ -f $WORK/bootmgr-2011-root.efi ]] && cp "$WORK/bootmgr-2011-root.efi" "$STAGE/bootmgr.efi"
-    [[ -d $WORK/fonts-2011 ]] && cp -r "$WORK/fonts-2011/." "$STAGE/efi/microsoft/boot/fonts/"
+    if [[ -d $WORK/fonts-2011 ]]; then mkdir -p "$STAGE/efi/microsoft/boot/fonts"; cp -r "$WORK/fonts-2011/." "$STAGE/efi/microsoft/boot/fonts/"; fi
     rm -f "$STAGE/efi/boot/w11c-boot2023.txt"
 fi
 # what a UEFI PC reads from the stick before Windows Setup starts
@@ -473,6 +477,10 @@ rsync -rt --no-perms --no-owner --no-group --modify-window=2 --info=progress2 "$
 echo "Flushing to the stick (can take a while on slow sticks)"
 mark 0.92 0.94 "Flushing to the stick (slow sticks take a while)"
 sync
+# Evict page cache so verification reads real bytes off flash, not RAM
+umount "$USB_MNT"
+blockdev --flushbufs "$PART" 2>/dev/null || true
+mount "$PART" "$USB_MNT"
 
 # ---------------------------------------------------------------- fast integrity verify (single pass over USB)
 say "Verifying boot files and Windows image on the stick"
@@ -500,7 +508,7 @@ rmdir "$USB_MNT/Wifi" 2>/dev/null || true
 umount "$USB_MNT"; sync
 STICK_STATE="is ready"
 # what the window app shows under "Last build", and which stick "Restart into the installer" looks for
-printf '%s\n' "$(date +%s)" "${ISO##*/}" "$(stat -c '%s %Y' "$ISO")" "$USB" "$(lsblk -dno VENDOR,MODEL "$USB" | xargs)" \
+printf '%s\n' "$(date +%s)" "${ISO##*/}" "$(stat -L -c '%s %Y' "$ISO")" "$USB" "$(lsblk -dno VENDOR,MODEL "$USB" | xargs)" \
     "$(lsblk -bdno SIZE "$USB")" "$(lsblk -no PARTUUID "$PART" | tr 'A-Z' 'a-z')" > "$WORK/last-build"
 mark 1.00 1.00 "Done"
 

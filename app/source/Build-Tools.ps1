@@ -45,8 +45,11 @@ foreach ($t in $targets) {
     $jobs += [pscustomobject]@{ Target = $t; Exe = $exe; Tmp = $tmp; Proc = $p }
 }
 foreach ($j in $jobs) {
-    $outText = $j.Proc.StandardOutput.ReadToEnd() + "`n" + $j.Proc.StandardError.ReadToEnd()
+    $errTask = $j.Proc.StandardError.ReadToEndAsync()
+    $stdOut = $j.Proc.StandardOutput.ReadToEnd()
     $j.Proc.WaitForExit()
+    $stdErr = if ($errTask.Wait(5000)) { $errTask.Result } else { '' }
+    $outText = $stdOut + "`n" + $stdErr
     $code = $j.Proc.ExitCode
     $j.Proc.Dispose()
     $t = $j.Target; $exe = $j.Exe; $tmp = $j.Tmp

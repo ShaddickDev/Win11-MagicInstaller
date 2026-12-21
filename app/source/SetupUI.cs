@@ -581,6 +581,7 @@ class SetupForm : Form
             {
                 BeginInvoke((MethodInvoker)delegate
                 {
+                    if (wf == null || IsDisposed) return;
                     wfBusy = false;
                     if (err != null) { wfMsg.ForeColor = Warn; wfMsg.Text = err; }
                     else { wfJoined = DateTime.Now; wfJoinName = n.Ssid; wfPass.Text = ""; }
@@ -592,10 +593,12 @@ class SetupForm : Form
         t.Start();
     }
 
-    // Called on every progress read: the list shows only while setup is waiting for the internet
+    // Called on every progress read: the list shows while setup is waiting for the internet (temporarily hides password box)
     void UpdateWifi()
     {
-        bool want = prog != null && prog.State == "offline" && pw == null;
+        bool want = prog != null && prog.State == "offline";
+        if (want && pw != null && pw.Visible) { pw.Visible = false; }
+        else if (!want && pw != null && !pw.Visible) { pw.Visible = true; }
         if (want && wf == null)
         {
             float s = GetDpi() / 96f;
@@ -789,7 +792,7 @@ class SetupForm : Form
         // current step + detail
         string step, detail;
         if (prog == null) { step = "Starting setup"; detail = "One moment\u2026"; }
-        else if (done) { step = "Everything is set up"; detail = "Your PC restarts automatically in a moment."; }
+        else if (done) { step = "Everything is set up"; detail = "Launching your desktop in a moment."; }
         else { step = prog.Steps.Count > 0 ? prog.Steps[prog.Steps.Count - 1] : "Starting setup"; detail = prog.Detail; }
 
         // active status badge dot beside current step
@@ -853,7 +856,7 @@ class SetupForm : Form
 
         // footer
         float fy = H - 30 * s;
-        string foot = done ? "Done. Your desktop is ready." : "Your PC restarts by itself when done. Press Esc to view desktop.";
+        string foot = done ? "Done. Your desktop is ready." : "Desktop opens automatically when done. Press Esc to view desktop.";
         Txt(g, foot, fSmall, Dim, pad, fy, bw * 0.72f);
         if (prog != null && prog.Problems > 0)
         {

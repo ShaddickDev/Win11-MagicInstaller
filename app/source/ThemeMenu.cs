@@ -25,15 +25,29 @@ static class ThemeApp
     {
         // The click on the icon that closed the dropdown (it lost focus) must not open it again straight away
         try { if (File.Exists(Stamp) && (DateTime.UtcNow - File.GetLastWriteTimeUtc(Stamp)).TotalMilliseconds < 450) return; } catch { }
+        string closeName = "Local\\Win11CustomThemesClose";
         bool fresh;
         using (var m = new Mutex(true, "Local\\Win11CustomThemes", out fresh))
         {
-            if (!fresh) return;
+            if (!fresh)
+            {
+                try
+                {
+                    EventWaitHandle ev = EventWaitHandle.OpenExisting(closeName);
+                    ev.Set();
+                    ev.Dispose();
+                }
+                catch { }
+                return;
+            }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
-            Application.Run(new ThemeForm(Path.Combine(dir, "themes.json"), dir, args.Length > 0 && args[0] == "--center"));
+            using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
+            {
+                Application.Run(new ThemeForm(Path.Combine(dir, "themes.json"), dir, args.Length > 0 && args[0] == "--center", closeEv));
+            }
         }
     }
 }
@@ -53,6 +67,7 @@ class ThemeForm : Form
     int index = -1;
     Font fText, fIcon;
     float s;
+    System.Windows.Forms.Timer closeWatch;
 
     int Pad { get { return (int)(8 * s); } }
     int RowH { get { return (int)(36 * s); } }
@@ -68,7 +83,7 @@ class ThemeForm : Form
         return fallback;
     }
 
-    public ThemeForm(string themesFile, string scriptsDir, bool center)
+    public ThemeForm(string themesFile, string scriptsDir, bool center, EventWaitHandle closeEv)
     {
         scripts = scriptsDir;
         try
@@ -185,8 +200,13 @@ class ThemeForm : Form
         MouseClick += delegate (object o, MouseEventArgs e) { int r = RowAt(e.Y); if (r >= 0) { index = r; Pick(); } };
         MouseWheel += delegate (object o, MouseEventArgs e) { MoveSel(e.Delta > 0 ? -1 : 1); };
         Shown += delegate { Activate(); try { ThemeApp.SetForegroundWindow(Handle); } catch { } };
+        closeWatch = new System.Windows.Forms.Timer();
+        closeWatch.Interval = 50;
+        closeWatch.Tick += delegate { if (closeEv != null && closeEv.WaitOne(0)) CloseMenu(); };
+        closeWatch.Start();
         FormClosed += delegate
         {
+            if (closeWatch != null) { closeWatch.Stop(); closeWatch.Dispose(); closeWatch = null; }
             if (fText != null) { fText.Dispose(); fText = null; }
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
         };

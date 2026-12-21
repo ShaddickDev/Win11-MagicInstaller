@@ -67,11 +67,12 @@ $devs = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object 
 }
 foreach ($p in $devs) {
     $id = $null
-    if ($p.InstanceId -match '^PCI\\VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})') { $id = "PCI\VEN_$($Matches[1])&DEV_$($Matches[2])" }
-    elseif ($p.InstanceId -match '^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})') { $id = "USB\VID_$($Matches[1])&PID_$($Matches[2])" }
+    if ($p.InstanceId -match '^PCI\\VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})') { $id = "PCI\VEN_$($Matches[1].ToUpper())&DEV_$($Matches[2].ToUpper())" }
+    elseif ($p.InstanceId -match '^USB\\VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})') { $id = "USB\VID_$($Matches[1].ToUpper())&PID_$($Matches[2].ToUpper())" }
     if (-not $id -or $hw.Contains($id)) { continue }
     $kind = switch ($p.Class) { 'Net' { 'network adapter' } 'Bluetooth' { 'bluetooth' } default { 'storage controller (RAID/VMD)' } }
-    if ($p.Class -eq 'HDC' -and $p.FriendlyName -notmatch 'RAID|VMD|RST|Rapid Storage') { continue }   # standard AHCI/NVMe: Windows has those
+    if ($p.Class -eq 'HDC' -and $p.FriendlyName -notmatch 'RAID|VMD|RST|Rapid Storage') { continue }   # standard AHCI: Windows has those
+    if ($p.Class -eq 'SCSIAdapter' -and $p.FriendlyName -match 'Standard NVM Express|Microsoft Storage Spaces|Microsoft Virtual|UAS ') { continue }
     $hw[$id] = "$kind`: $($p.FriendlyName)"
 }
 $r.hwids = $hw

@@ -134,8 +134,9 @@ if (Extra 'spotify') {
             Step 'Theming Spotify'
             $theme = (Get-Content "$env:USERPROFILE\.config\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
             if ($theme) { $theme = "$theme".Trim() }
+            if (-not $theme -and $Prof -and $Prof.theme) { $theme = "$($Prof.theme)".Trim() }
             if (-not $theme) { $theme = 'nord' }
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$scripts\Set-Theme.ps1" $theme
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$scripts\Set-Theme.ps1" $theme -KeepWallpaper
             & $spice backup apply 2>&1 | Out-Host
             if ($LASTEXITCODE -ne 0) { & $spice apply 2>&1 | Out-Host }
             Get-Process Spotify -ErrorAction SilentlyContinue | Stop-Process -Force    # apply restarts it; it opens after the restart instead
@@ -147,5 +148,6 @@ if (Extra 'spotify') {
     }
 }
 
+try { Set-Content (Join-Path $env:LOCALAPPDATA 'userphase.done') (Get-Date -Format s) -ErrorAction SilentlyContinue } catch { }
 Write-Host "`nApp setup finished." -ForegroundColor Green
 Stop-Transcript | Out-Null

@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,6 +120,7 @@ static int extract_payload(const char *self_path, const Footer *ft, const char *
         size_t written = 0;
         while (written < n) {
             ssize_t w = write(pipefd[1], buf + written, n - written);
+            if (w < 0 && errno == EINTR) continue;
             if (w <= 0) { write_err = 1; break; }
             written += (size_t)w;
         }
@@ -156,9 +158,13 @@ static void link_nearby_isos(const char *self_dir, const char *install_dir) {
         char src[PATH_MAX], dst[PATH_MAX];
         snprintf(src, sizeof(src), "%s/%s", self_dir, name);
         snprintf(dst, sizeof(dst), "%s/%s", install_dir, name);
-        struct stat st;
-        if (stat(src, &st) == 0 && S_ISREG(st.st_mode) && lstat(dst, &st) != 0) {
-            if (symlink(src, dst) != 0) { /* ignore */ }
+        struct stat st, lst;
+        if (stat(src, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (lstat(dst, &lst) == 0 && S_ISLNK(lst.st_mode) && stat(dst, &st) != 0)
+                unlink(dst); /* remove dangling symlink */
+            if (lstat(dst, &lst) != 0) {
+                if (symlink(src, dst) != 0) { /* ignore */ }
+            }
         }
     }
     closedir(d);
@@ -185,6 +191,7 @@ static void migrate_legacy(const char *home, const char *install_dir) {
 }
 
 int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
     char self_path[PATH_MAX];
     ssize_t slen = readlink("/proc/self/exe", self_path, sizeof(self_path) - 1);
     if (slen <= 0) {

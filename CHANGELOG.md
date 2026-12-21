@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.4.1 — 3-Stage Coordinated Bug Fix & Hardening Pass
+
+- **Stage 1 (USB Builder, Onboarding & Launchers):**
+  - `make-usb.sh`: fail on missing ISO (`die`), honor `W11C_ISO`, follow symlinked ISOs (`stat -L` / `find -L` / `ls -Lt`), quote paths in `wimlib-imagex`, flush/remount before USB verification, preserve all build env vars across `sudo`, fix `W11C_BOOT2023=1` font glob, and `chown` `profile.json` in cleanup.
+  - `make-usb.ps1`: auto-initialize default `profile.json` on fresh Windows builds so USB creation never fails after extraction.
+  - `gui.py` / `w11c.py` / `w11c-root.sh` / `fetch-drivers.py` / `check-pc.ps1`: clean dangling ISO symlinks, pass selected ISO to builder, prefer >=7 GB sticks, cancel stale timers on view switch, fix USB peripheral detection loop, add `cabextract`/`7z` fallback, query `efibootmgr` by `PARTUUID`, normalize HWID case, and skip inbox non-RAID storage controllers.
+  - `linux_launcher.c` & `Win11MagicInstallLauncher.cs`: ignore `SIGPIPE`, retry `EINTR` on pipe writes, migrate legacy `Apps\winget.txt` before payload extraction, fix trailing-backslash argument quoting, and launch `check-pc.ps1` directly.
+- **Stage 2 (WinPE, Specialize, Firstlogon & Finish-Later):**
+  - `autowipe.cmd`: fail-closed disk erase confirmation with flush retry and exclude `WIN11CUSTOM` / USB sticks from target disk auto-selection.
+  - `specialize.ps1` / `EdgeGuard.ps1` / `Build-Tools.ps1` / `Set-Autostart.ps1` / `userphase.ps1`: install staged drivers even if USB is unplugged after WinPE, wait for GC finalizers before hive unload, guard `EdgeGuard` until `firstlogon.done`, async stderr drain in `Build-Tools.ps1`, avoid duplicate `whkd`/`yasb` in `custom` shell mode, and preserve theme wallpaper in `userphase.ps1`.
+  - `firstlogon.ps1` / `SetupUI.cs` / `Finish-Later.ps1`: atomic wallpaper download, wait cleanly on Edge/bloat jobs, avoid duplicate helper launches, hide password prompt while offline Wi-Fi picker is active, update live-desktop status copy, serialize MSI-busy (`1618`) winget retries, split post-app configuration into isolated blocks, register `Files` for `Win+E`, and guard duplicate scheduled tasks.
+- **Stage 3 (Desktop Shell, Bar, QuickSettings & Tools):**
+  - `Set-Shell.ps1` / `Launch-AsUser.ps1` / `Apply-Update.ps1` / `Open-Path.ps1`: never spawn `Shell.exe`, `explorer.exe`, or apps elevated (one-shot Limited scheduled task fallback), atomic `.tmp`→`.req` IPC queue writes, relaunch `Shell.exe --canvas-only` after updates, and sanitize trailing backslashes on drive roots.
+  - `Desktop-Shell.ps1`: fix `Super+Alt+Space` / `Super+Ctrl+V` modifier tracking, launch `QuickSettings.exe` unelevated, ignore `Win11MagicShellCanvas` in Super+drag, and dispose `Process[]` handles.
+  - `Launcher.cs` / `Menu.cs` / `Keybinds.cs` / `ThemeMenu.cs`: fix `IApplicationActivationManager` COM ABI (`void` + `ReleaseComObject`), use `-EncodedCommand` for `wt.exe` commands containing `;`, send real `Win+.` via `keybd_event`, fix `cmd.exe /c` outer-quote stripping, and add toggle-close IPC to `ThemeMenu` & `QuickSettings`.
+  - `Bar.cs` / `QuickSettings.cs` / `Shell.cs` / `Set-Bar.ps1` / `Set-Theme.ps1` / `Set-Weather.ps1` / `Notify-Bar.ps1`: recover AppBar on `TaskbarCreated`, restore SPI work area cleanly, render weather/volume/brightness glyphs with `fIcon`, thread-safe weather updates, DPI scaling + HWND/GDI font & region leak fixes, unelevated `netsh user=current` Wi-Fi profile add, accurate Bluetooth radio detection, non-blocking power plan scan, proper JSON object parsing for notifications, and persistent drag-to-edge bar positioning.
+
 ## 2.4.0 — Stripped Explorer Mode (Gaming-Safe Default)
 
 - **Stripped Explorer (`minimal` — new default in onboarding & `Set-Shell.ps1`):** keeps bare `explorer.exe` alive only as an invisible ~20 MB OS compatibility stub (`BelowNormal` priority, working set trimmed, desktop icons & taskbar animations/thumbnails/previews/Jump Lists disabled, and `Widgets`, `WidgetService`, `SearchHost`, `StartMenuExperienceHost`, `CrossDeviceResume`, `PhoneExperienceHost` continuously suppressed by `Desktop-Shell.ps1`), keeping kernel anti-cheats, Xbox Game Bar, `Win+.` emoji, tray apps, and installers 100% intact.

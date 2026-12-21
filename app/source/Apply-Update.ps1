@@ -62,8 +62,15 @@ try {
     $activeBar = $activeBar.Trim()
     if (-not (Test-Path $barLayoutFile)) { [IO.File]::WriteAllText($barLayoutFile, $activeBar, $utf8) }
     $barWasRunning = [bool](Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    $shellModePath = Join-Path $themeState 'shell-mode'
+    $curShellMode = if (Test-Path $shellModePath) { (Get-Content $shellModePath -ErrorAction SilentlyContinue | Select-Object -First 1).Trim().ToLowerInvariant() } else { '' }
+    $shellWasRunning = [bool](Get-Process 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue) -or ($curShellMode -eq 'custom')
     # Build tools first so Set-Bar.ps1 and shortcut checks see the latest native executables
     try { & "$S\Build-Tools.ps1" | Out-Host } catch { }
+    if ($shellWasRunning -and (Test-Path "$S\Win11 Magic Install Shell.exe") -and -not (Get-Process 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue)) {
+        & "$S\Launch-AsUser.ps1" -Target "$S\Win11 Magic Install Shell.exe" -Arguments '--canvas-only'
+        Start-Sleep -Milliseconds 400
+    }
     if (Test-Path "$S\Set-Bar.ps1") {
         try { & "$S\Set-Bar.ps1" $activeBar | Out-Host } catch {
             Write-Host "Set-Bar.ps1 fallback: $_" -ForegroundColor Yellow

@@ -42,13 +42,15 @@ if ($Restart) {
     $barLayout = (Get-Content (Join-Path $env:USERPROFILE '.config\desktop-theme\bar-layout') -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($barLayout) { $barLayout = $barLayout.Trim().ToLowerInvariant() }
     if (-not $barLayout) { $barLayout = 'shibumi-top' }
-    if ($barLayout -like 'native-*') {
+    $nativeRunning = [bool](Get-Process -Name 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    if ($barLayout -like 'native-*' -or $nativeRunning) {
         try {
             $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicBarReload')
             [void]$ev.Set()
             $ev.Dispose()
         } catch { }
-    } else {
+    }
+    if ($barLayout -notlike 'native-*') {
         # YASB reads the key when it starts, so start it again (through its own shortcut: never elevated)
         Get-Process yasb -ErrorAction SilentlyContinue | Stop-Process -Force
         Start-Sleep -Milliseconds 500

@@ -108,7 +108,10 @@ def search_once(query: str) -> list[dict]:
         date = None
         dm = re.search(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", text)
         if dm:
-            date = datetime(int(dm.group(3)), int(dm.group(1)), int(dm.group(2)))
+            try:
+                date = datetime(int(dm.group(3)), int(dm.group(1)), int(dm.group(2)))
+            except ValueError:
+                date = None
         results.append({"id": uid, "text": text, "date": date or datetime(1970, 1, 1)})
     return results
 
@@ -174,8 +177,8 @@ def main() -> int:
     if check:
         # The stick is for another PC: its hardware comes from the pc-check.json made on that PC
         try:
-            devices = {k: v for k, v in json.load(open(check, encoding="utf-8-sig")).get("hwids", {}).items()
-                       if re.fullmatch(r"(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})", k)}
+            devices = {k.upper(): v for k, v in json.load(open(check, encoding="utf-8-sig")).get("hwids", {}).items()
+                       if re.fullmatch(r"(PCI\\VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4})", k, re.I)}
         except (OSError, ValueError) as e:
             print(f"  couldn't read {check}: {e}")
             return 0

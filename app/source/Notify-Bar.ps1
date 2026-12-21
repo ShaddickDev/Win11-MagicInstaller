@@ -285,14 +285,16 @@ public static class BarNotify {
 
         Label head = Text("Notifications", fHead, Fg, S(200), 1);
         head.Location = new Point(S(16), S(14)); body.Controls.Add(head);
-        Label clear = Text("Clear all", fSmall, Accent, S(76), 1);
-        clear.TextAlign = ContentAlignment.MiddleCenter; clear.Cursor = Cursors.Hand;
-        clear.BackColor = Hover;
-        clear.Size = new Size(S(74), S(24));
-        clear.Location = new Point(body.Width - S(90), S(12));
-        ApplyRoundRegion(clear, S(6));
-        clear.Click += delegate { lock (ToRemove) foreach (Note n in notes) ToRemove.Add(n.Id); notes = new List<Note>(); Fill(); };
-        if (notes.Count > 0) body.Controls.Add(clear);
+        if (notes.Count > 0) {
+            Label clear = Text("Clear all", fSmall, Accent, S(76), 1);
+            clear.TextAlign = ContentAlignment.MiddleCenter; clear.Cursor = Cursors.Hand;
+            clear.BackColor = Hover;
+            clear.Size = new Size(S(74), S(24));
+            clear.Location = new Point(body.Width - S(90), S(12));
+            ApplyRoundRegion(clear, S(6));
+            clear.Click += delegate { lock (ToRemove) foreach (Note n in notes) ToRemove.Add(n.Id); notes = new List<Note>(); Fill(); };
+            body.Controls.Add(clear);
+        }
 
         bool on = Dnd || WindowsDnd();
         Label dnd = Text((on ? "\u25CF  " : "\u25CB  ") + "Do not disturb" + (on ? "  ·  On" : "  ·  Off") + (WindowsDnd() && !Dnd ? " (Windows)" : ""),

@@ -273,13 +273,23 @@ if ($online -and -not (Get-ChildItem $wallDir -Filter 'nord-*' -ErrorAction Sile
                 Sort-Object { Get-Random } | Select-Object -First 16 | ForEach-Object { $_.name }
         } catch { }
         if (-not $names) { $names = 'ign_unsplash4.png', 'ign_mountains.png', 'ign_nordhills.png', 'nord_mountains.png', 'ign_unsplash1.png' }
-        # all at once
+        # all at once (atomic .part rename so 3s timeout never leaves truncated 0-byte wallpapers)
         $jobs = foreach ($n in $names) {
             $wc = New-Object System.Net.WebClient
-            [pscustomobject]@{ Client = $wc; Task = $wc.DownloadFileTaskAsync("$repo/$n", (Join-Path $wallDir "nord-$n")) }
+            $dest = Join-Path $wallDir "nord-$n"
+            $part = "$dest.part"
+            [pscustomobject]@{ Client = $wc; Dest = $dest; Part = $part; Task = $wc.DownloadFileTaskAsync("$repo/$n", $part) }
         }
         $got = 0
-        foreach ($j in $jobs) { try { $j.Task.Wait(120000) | Out-Null; if ($j.Task.Status -eq 'RanToCompletion') { $got++ } } catch { } }
+        foreach ($j in $jobs) {
+            try {
+                $j.Task.Wait(120000) | Out-Null
+                if ($j.Task.Status -eq 'RanToCompletion' -and (Test-Path $j.Part) -and (Get-Item $j.Part).Length -gt 10KB) {
+                    Move-Item -LiteralPath $j.Part -Destination $j.Dest -Force
+                    $got++
+                } else { Remove-Item -LiteralPath $j.Part -Force -ErrorAction SilentlyContinue }
+            } catch { Remove-Item -LiteralPath $j.Part -Force -ErrorAction SilentlyContinue }
+        }
         $got
     }
 }
@@ -550,8 +560,10 @@ try {
     [IO.File]::WriteAllText($flowFile, ($fs | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
 } catch { $failed.Add("Flow Launcher settings: $_") }
 
-# Launcher extras (clipboard history, instant file search with Everything) and ShareX screenshots
-try { foreach ($p in @(& 'C:\Windows\Setup\Scripts\Setup-Extras.ps1')) { if ($p -like 'PROBLEM: *') { $failed.Add($p.Substring(9)) } } } catch { $failed.Add("Extras: $_") }
+# Launcher extras (Everything/ShareX): skip during fast firstlogon when deferred (Finish-Later.ps1 runs Setup-Extras.ps1 after installing them)
+if (-not $later.Apps.Contains('ShareX.ShareX') -and -not $later.Apps.Contains('voidtools.Everything')) {
+    try { foreach ($p in @(& 'C:\Windows\Setup\Scripts\Setup-Extras.ps1')) { if ($p -like 'PROBLEM: *') { $failed.Add($p.Substring(9)) } } } catch { $failed.Add("Extras: $_") }
+}
 
 # Google Chrome: uBlock Origin Lite installed for you, Chrome doesn't keep running after you close it,
 # no promo tabs, no usage reports, no ad-tracking (Privacy Sandbox) prompts
@@ -588,6 +600,7 @@ Set-Alias update topgrade
     }
     $starCfg = Join-Path $env:USERPROFILE '.config\starship.toml'
     if (-not (Test-Path $starCfg)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $starCfg) | Out-Null
         $arrow = [string][char]0x276F
         [IO.File]::WriteAllText($starCfg, "add_newline = false`n`n[character]`nsuccess_symbol = '[$arrow](bold blue)'`nerror_symbol = '[$arrow](bold red)'`n", (New-Object System.Text.UTF8Encoding($false)))   # no BOM: TOML
     }
@@ -653,7 +666,7 @@ $fileExe = "$env:ProgramFiles\Git\usr\bin\file.exe"
 # Yazi needs 7z for archives: use the 7z engine that ships inside PeaZip
 $pz7 = "$env:ProgramFiles\PeaZip\res\bin\7z"
 if (Test-Path "$pz7\7z.exe") {
-    $up = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $up = [string][Environment]::GetEnvironmentVariable('Path', 'User')
     if ($up -notlike "*$pz7*") { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ";$pz7"), 'User') }
 }
 if (Test-Path $fileExe) { [Environment]::SetEnvironmentVariable('YAZI_FILE_ONE', $fileExe, 'User'); $env:YAZI_FILE_ONE = $fileExe }
@@ -1029,7 +1042,7 @@ if ($wallJob) {
     $got = 0
     try {
         if (Wait-Job $wallJob -Timeout 3) { $got = [int](Receive-Job $wallJob -AutoRemoveJob | Select-Object -Last 1) }
-        else { Stop-Job $wallJob -ErrorAction SilentlyContinue; Remove-Job $wallJob -Force -ErrorAction SilentlyContinue }
+        else { Stop-Job $wallJob -ErrorAction SilentlyContinue; Remove-Job $wallJob -Force -ErrorAction SilentlyContinue; Get-ChildItem $wallDir -Filter 'nord-*.part' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
     } catch { }
     if ($got -eq 0) { Write-Host '  Wallpapers will finish downloading in the background after restart.' }
     else { Write-Host "  $got wallpapers saved to $wallDir" }
@@ -1187,7 +1200,8 @@ Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 1 -Type DWord
 # UniGetUI can start keeping apps up to date now that setup is done
 try { New-Item -ItemType File -Force -Path (Join-Path $env:LOCALAPPDATA 'UniGetUI\Configuration\AutomaticallyUpdatePackages') | Out-Null } catch { }
 
-if ($edgeProc) { [void]$edgeProc.WaitForExit(4000) }
+if ($edgeProc) { [void]$edgeProc.WaitForExit(60000) }
+if ($leftoverJob) { Wait-Job $leftoverJob -Timeout 30 | Out-Null; Remove-Job $leftoverJob -Force -ErrorAction SilentlyContinue }
 if (Test-Path (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')) {
     $failed.Add('Edge removal (it is still blocked from running; EdgeGuard retries at every sign-in)')
 }
@@ -1223,15 +1237,21 @@ if ($shellMode -eq 'custom' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.
     try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode custom | Out-Host } catch { }
 } else {
     try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
-    foreach ($n in 'komorebi', 'whkd', 'notify', 'yasb') {
+    $procMap = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = $(if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }) }
+    foreach ($n in 'komorebi', 'whkd', 'yasb') {
         $lnk = Join-Path $startup "$n.lnk"
-        if (Test-Path $lnk) { try { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { } }
+        if ((Test-Path $lnk) -and -not (Get-Process -Name $procMap[$n] -ErrorAction SilentlyContinue)) {
+            try { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { }
+        }
     }
+    $nLnk = Join-Path $startup 'notify.lnk'
+    $nUp = [bool](Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Notify-Bar.ps1*' })
+    if ((Test-Path $nLnk) -and -not $nUp) { try { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $nLnk } catch { } }
     if ($shellMode -ne 'explorer' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
         try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode minimal | Out-Host } catch { }
     }
-    try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
 }
+try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
 Start-Sleep -Milliseconds 800
 Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $msg = if ($failed.Count -gt 0) { "Desktop ready ($($failed.Count) note(s) in SETUP-PROBLEMS.txt). Extra apps finishing in background." } else { 'Desktop ready. Extra apps and updates are finishing silently in the background.' }

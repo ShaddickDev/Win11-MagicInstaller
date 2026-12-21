@@ -11,6 +11,10 @@ if ($expanded -match '^[a-zA-Z][a-zA-Z0-9+.-]*:' -and $expanded -notmatch '^[a-z
     exit 0
 }
 
+# Prevent trailing backslash from escaping closing double quote in CLI arguments (e.g. "C:\")
+if ($expanded -match '^[a-zA-Z]:\\$') { $expanded = $expanded + '.' }
+elseif ($expanded.Length -gt 3) { $expanded = $expanded.TrimEnd('\') }
+
 # Folder -> prefer Files app (zero explorer.exe)
 $filesExe = Join-Path $env:LOCALAPPDATA 'Files\Files.App.Launcher.exe'
 if (Test-Path -LiteralPath $filesExe) {

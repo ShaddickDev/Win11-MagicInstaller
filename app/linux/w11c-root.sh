@@ -87,7 +87,8 @@ restart)
         ORDER="$(efibootmgr | awk '/^BootOrder/{print $2}')"   # --create puts the new entry first; the order is put back
         efibootmgr -q --create --disk "$USB" --part "$PNUM" --label "Win11 Custom USB" --loader '\EFI\BOOT\BOOTX64.EFI' >/dev/null || true
         [[ -n $ORDER ]] && efibootmgr -q -o "$ORDER" || true
-        NUM="$(efibootmgr | awk '/Win11 Custom USB/{sub(/^Boot/,"",$1); sub(/\*$/,"",$1); n=$1} END{print n}')"
+        NUM="$(efibootmgr -v | awk -v u="$PU" 'u != "" && index(tolower($0), u) {sub(/^Boot/,"",$1); sub(/\*$/,"",$1); print $1; exit}')"
+        [[ -n $NUM ]] || NUM="$(efibootmgr | awk '/Win11 Custom USB/{sub(/^Boot/,"",$1); sub(/\*$/,"",$1); n=$1} END{print n}')"
     fi
     if [[ -n $NUM ]] && efibootmgr -q --bootnext "$NUM"; then
         echo "Restarting into the stick in 5 seconds."

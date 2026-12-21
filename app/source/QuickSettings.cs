@@ -40,15 +40,29 @@ static class QuickSettingsApp
         }
         if (startTab == "noti") startTab = "notifications";
 
+        string closeName = "Local\\Win11MagicQuickSettingsClose";
         bool fresh;
         using (Mutex m = new Mutex(true, "Local\\Win11MagicQuickSettings", out fresh))
         {
-            if (!fresh) return;
+            if (!fresh)
+            {
+                try
+                {
+                    EventWaitHandle ev = EventWaitHandle.OpenExisting(closeName);
+                    ev.Set();
+                    ev.Dispose();
+                }
+                catch { }
+                return;
+            }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
-            Application.Run(new QuickSettingsForm(dir, startTab));
+            using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
+            {
+                Application.Run(new QuickSettingsForm(dir, startTab, closeEv));
+            }
         }
     }
 }
@@ -212,8 +226,9 @@ sealed class QuickSettingsForm : Form
     Button pwConnectBtn;
     string pendingSsid = "";
     bool suppressDeactivate;
+    System.Windows.Forms.Timer closeWatch;
 
-    public QuickSettingsForm(string dir, string startTab)
+    public QuickSettingsForm(string dir, string startTab, EventWaitHandle closeEv)
     {
         scriptsDir = dir;
         stateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".config\desktop-theme");
@@ -257,6 +272,10 @@ sealed class QuickSettingsForm : Form
         KeyDown += OnKeyDownForm;
         Deactivate += delegate { if (!suppressDeactivate) CloseWithStamp(); };
         Shown += delegate { QuickSettingsApp.SetForegroundWindow(Handle); Activate(); };
+        closeWatch = new System.Windows.Forms.Timer();
+        closeWatch.Interval = 50;
+        closeWatch.Tick += delegate { if (closeEv != null && closeEv.WaitOne(0)) CloseWithStamp(); };
+        closeWatch.Start();
     }
 
     int S(int px) { return (int)Math.Round(px * k); }
@@ -346,13 +365,34 @@ sealed class QuickSettingsForm : Form
     void ReadLocalStates()
     {
         dndOn = File.Exists(Path.Combine(notifyDir, "dnd-on"));
-        try
+    }
+
+    static List<string> ExtractJsonObjects(string raw)
+    {
+        List<string> objs = new List<string>();
+        if (string.IsNullOrEmpty(raw)) return objs;
+        bool inStr = false, esc = false;
+        int depth = 0, start = -1;
+        for (int i = 0; i < raw.Length; i++)
         {
-            string outp = RunCapture("powercfg.exe", "/getactivescheme", 2500);
-            perfOn = outp.IndexOf("Ultimate", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                     outp.IndexOf("High performance", StringComparison.OrdinalIgnoreCase) >= 0;
+            char c = raw[i];
+            if (inStr)
+            {
+                if (esc) { esc = false; continue; }
+                if (c == '\\') { esc = true; continue; }
+                if (c == '"') inStr = false;
+                continue;
+            }
+            if (c == '"') { inStr = true; continue; }
+            if (c == '{') { if (depth == 0) start = i + 1; depth++; }
+            else if (c == '}')
+            {
+                depth--;
+                if (depth == 0 && start >= 0) { objs.Add(raw.Substring(start, i - start)); start = -1; }
+                if (depth < 0) depth = 0;
+            }
         }
-        catch { }
+        return objs;
     }
 
     void LoadNotifications()
@@ -364,9 +404,10 @@ sealed class QuickSettingsForm : Form
             if (File.Exists(nf))
             {
                 string raw = File.ReadAllText(nf, Encoding.UTF8);
-                foreach (Match m in Regex.Matches(raw, "\\{([^}]*)\\}"))
+                List<string> objs = ExtractJsonObjects(raw);
+                for (int i = 0; i < objs.Count; i++)
                 {
-                    string b = m.Groups[1].Value;
+                    string b = objs[i];
                     NoteItem it = new NoteItem
                     {
                         Id = JsonField(b, "id"),
@@ -393,8 +434,22 @@ sealed class QuickSettingsForm : Form
 
     void StartBackgroundScans()
     {
+        ThreadPool.QueueUserWorkItem(delegate { ScanPowerPlan(); });
         ThreadPool.QueueUserWorkItem(delegate { ScanWifi(); });
         ThreadPool.QueueUserWorkItem(delegate { ScanBluetooth(); });
+    }
+
+    void ScanPowerPlan()
+    {
+        bool perf = false;
+        try
+        {
+            string outp = RunCapture("powercfg.exe", "/getactivescheme", 2500);
+            perf = outp.IndexOf("Ultimate", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   outp.IndexOf("High performance", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        catch { }
+        SafeUi(delegate { perfOn = perf; Invalidate(); });
     }
 
     void ScanWifi()
@@ -470,26 +525,31 @@ sealed class QuickSettingsForm : Form
         try
         {
             string ps = "$ErrorActionPreference='SilentlyContinue'; " +
-                        "$d = Get-PnpDevice -Class Bluetooth | Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch 'Adapter|Enumerator|RFCOMM|Protocol|Radio|Transport' }; " +
+                        "$all = @(Get-PnpDevice -Class Bluetooth); " +
+                        "$rOn = [bool]($all | Where-Object { $_.Status -eq 'OK' -and $_.FriendlyName -match 'Adapter|Radio|Bluetooth|Intel|Realtek|MediaTek|Qualcomm' }); " +
+                        "Write-Output ('RADIO|' + ([int]$rOn)); " +
+                        "$d = $all | Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch 'Adapter|Enumerator|RFCOMM|Protocol|Radio|Transport|Generic Bluetooth' }; " +
                         "foreach ($x in $d) { $ok = ($x.Status -eq 'OK'); Write-Output (([int]$ok).ToString() + '|' + $x.FriendlyName) }";
-            string res = RunCapture("powershell.exe", "-NoProfile -Command \"" + ps + "\"", 5000);
+            string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(ps));
+            string res = RunCapture("powershell.exe", "-NoProfile -EncodedCommand " + enc, 5000);
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string line in res.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 int sep = line.IndexOf('|');
                 if (sep <= 0) continue;
-                bool ok = line.Substring(0, sep).Trim() == "1";
-                string nm = line.Substring(sep + 1).Trim();
-                if (nm.Length == 0 || !seen.Add(nm)) continue;
+                string head = line.Substring(0, sep).Trim();
+                string tail = line.Substring(sep + 1).Trim();
+                if (head == "RADIO") { radioOn = (tail == "1"); continue; }
+                bool ok = head == "1";
+                if (tail.Length == 0 || !seen.Add(tail)) continue;
                 if (ok) { connCount++; radioOn = true; }
-                devs.Add(new BtDevice { Name = nm, Connected = ok });
+                devs.Add(new BtDevice { Name = tail, Connected = ok });
             }
             devs.Sort(delegate(BtDevice a, BtDevice b)
             {
                 if (a.Connected != b.Connected) return a.Connected ? -1 : 1;
                 return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
             });
-            if (devs.Count > 0) radioOn = true;
         }
         catch { }
 
@@ -520,12 +580,17 @@ sealed class QuickSettingsForm : Form
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         psi.RedirectStandardOutput = true;
-        psi.RedirectStandardError = true;
+        psi.RedirectStandardError = false;
         using (Process p = Process.Start(psi))
         {
-            string s = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(timeoutMs);
-            return s ?? "";
+            if (p == null) return "";
+            System.Threading.Tasks.Task<string> t = p.StandardOutput.ReadToEndAsync();
+            if (!p.WaitForExit(timeoutMs))
+            {
+                try { p.Kill(); } catch { }
+                return "";
+            }
+            return t.Wait(1000) ? (t.Result ?? "") : "";
         }
     }
 
@@ -582,7 +647,7 @@ sealed class QuickSettingsForm : Form
         ThreadPool.QueueUserWorkItem(delegate
         {
             string profiles = RunCapture("netsh.exe", "wlan show profiles", 3000);
-            bool saved = profiles.IndexOf(": " + net.Ssid, StringComparison.OrdinalIgnoreCase) >= 0;
+            bool saved = Regex.IsMatch(profiles, @":\s*" + Regex.Escape(net.Ssid) + @"\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
             bool isOpen = (net.Auth ?? "").IndexOf("Open", StringComparison.OrdinalIgnoreCase) >= 0;
             if (saved || isOpen)
             {
@@ -619,6 +684,7 @@ sealed class QuickSettingsForm : Form
         Invalidate();
         ThreadPool.QueueUserWorkItem(delegate
         {
+            string tmp = Path.Combine(Path.GetTempPath(), "w11m-wifi-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
                 string escSsid = XmlEsc(ssid);
@@ -629,14 +695,13 @@ sealed class QuickSettingsForm : Form
                     "<authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>" +
                     "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>" + escPw + "</keyMaterial></sharedKey>" +
                     "</security></MSM></WLANProfile>";
-                string tmp = Path.Combine(Path.GetTempPath(), "w11m-wifi.xml");
                 File.WriteAllText(tmp, xml, Encoding.UTF8);
-                RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=all", 3000);
-                try { File.Delete(tmp); } catch { }
+                RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=current", 3000);
                 RunCapture("netsh.exe", "wlan connect name=\"" + ssid.Replace("\"", "") + "\"", 4000);
                 Thread.Sleep(1800);
             }
             catch { }
+            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
             ScanWifi();
             SafeUi(delegate { statusMsg = ""; Invalidate(); });
         });
@@ -644,6 +709,7 @@ sealed class QuickSettingsForm : Form
 
     static void AddOpenWifiProfile(string ssid)
     {
+        string tmp = Path.Combine(Path.GetTempPath(), "w11m-wifi-open-" + Guid.NewGuid().ToString("N") + ".xml");
         try
         {
             string escSsid = XmlEsc(ssid);
@@ -652,12 +718,11 @@ sealed class QuickSettingsForm : Form
                 "<connectionType>ESS</connectionType><connectionMode>manual</connectionMode><MSM><security>" +
                 "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>" +
                 "</security></MSM></WLANProfile>";
-            string tmp = Path.Combine(Path.GetTempPath(), "w11m-wifi-open.xml");
             File.WriteAllText(tmp, xml, Encoding.UTF8);
-            RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=all", 3000);
-            try { File.Delete(tmp); } catch { }
+            RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=current", 3000);
         }
         catch { }
+        finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
     }
 
     static string XmlEsc(string s)
@@ -900,11 +965,11 @@ sealed class QuickSettingsForm : Form
         int sx = strip.X + S(8);
         int cy = strip.Y + S(6);
         int bh = S(28);
-        DrawChip(g, new Rectangle(sx, cy, S(34), bh), "vol-mute", "\uf028", false); sx += S(38);
+        DrawIconChip(g, new Rectangle(sx, cy, S(34), bh), "vol-mute", "\uf028", ""); sx += S(38);
         DrawChip(g, new Rectangle(sx, cy, S(30), bh), "vol-down", "-", false); sx += S(34);
         DrawChip(g, new Rectangle(sx, cy, S(30), bh), "vol-up", "+", false); sx += S(36);
         DrawChip(g, new Rectangle(sx, cy, S(78), bh), "vol-mixer", "Audio", false); sx += S(84);
-        DrawChip(g, new Rectangle(sx, cy, strip.Right - sx - S(8), bh), "brightness", "\U000F00E0  Brightness", false);
+        DrawIconChip(g, new Rectangle(sx, cy, strip.Right - sx - S(8), bh), "brightness", "\U000F00E0", "Brightness");
         y += strip.Height + S(12);
 
         // ---- 4. Integrated Drawer Tabs: Wi-Fi | Bluetooth | Notifications
@@ -955,6 +1020,29 @@ sealed class QuickSettingsForm : Form
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         TextRenderer.DrawText(g, sub, fSmall, new Rectangle(r.X + S(42), r.Y + S(26), r.Width - S(48), S(16)), fgSub,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+
+    void DrawIconChip(Graphics g, Rectangle r, string act, string glyph, string label)
+    {
+        AddHit(r, act, "");
+        bool hov = IsHov(act, "");
+        Color fg = hov ? th.Accent : th.Fg;
+        FillRounded(g, r, S(6), hov ? th.Hover : th.Bg, null);
+        if (string.IsNullOrEmpty(label))
+        {
+            TextRenderer.DrawText(g, glyph, fIcon, r, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+        else
+        {
+            int iw = S(20);
+            int tw = TextRenderer.MeasureText(g, label, fSmall).Width;
+            int sx = r.X + Math.Max(S(4), (r.Width - iw - tw) / 2);
+            TextRenderer.DrawText(g, glyph, fIcon, new Rectangle(sx, r.Y, iw, r.Height), fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, label, fSmall, new Rectangle(sx + iw, r.Y, r.Right - (sx + iw) - S(4), r.Height), fg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
     }
 
     void DrawChip(Graphics g, Rectangle r, string act, string label, bool accent)
@@ -1102,6 +1190,7 @@ sealed class QuickSettingsForm : Form
     {
         if (disposing)
         {
+            if (closeWatch != null) { closeWatch.Stop(); closeWatch.Dispose(); closeWatch = null; }
             if (fTitle != null) fTitle.Dispose();
             if (fBold != null) fBold.Dispose();
             if (fText != null) fText.Dispose();

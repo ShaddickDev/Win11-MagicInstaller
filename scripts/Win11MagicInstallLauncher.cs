@@ -47,17 +47,25 @@ class Win11MagicInstallLauncher
                 !File.Exists(Path.Combine(installDir, "app", "make-usb.ps1")))
             {
                 Console.WriteLine("Preparing Win11 Magic Install in " + installDir + "...");
+                Directory.CreateDirectory(installDir);
+                MigrateLegacyWin11Custom(installDir);
                 ExtractPayload(installDir);
                 File.WriteAllText(hashFile, hash, Encoding.ASCII);
             }
+            else
+            {
+                MigrateLegacyWin11Custom(installDir);
+            }
 
-            MigrateLegacyWin11Custom(installDir);
             RegisterNearbyIsos(exeDir, installDir);
 
-            if (args.Length >= 1 && args[0] == "--check-pc")
+            if (args.Length >= 1 && (args[0] == "--check-pc" || args[0] == "--pc-check"))
             {
-                string checkCmd = Path.Combine(installDir, "Check This PC.cmd");
-                return RunProcess("cmd.exe", "/c \"" + checkCmd + "\"", installDir);
+                string checkPs = Path.Combine(installDir, "app", "check-pc.ps1");
+                StringBuilder chkArgs = new StringBuilder("-NoProfile -ExecutionPolicy Bypass -File \"");
+                chkArgs.Append(checkPs).Append("\"");
+                for (int i = 1; i < args.Length; i++) chkArgs.Append(" ").Append(QuoteArg(args[i]));
+                return RunProcess("powershell.exe", chkArgs.ToString(), installDir);
             }
 
             string psScript = Path.Combine(installDir, "app", "make-usb.ps1");
@@ -270,6 +278,18 @@ class Win11MagicInstallLauncher
             return "\"\"";
         if (a.IndexOf(' ') < 0 && a.IndexOf('\t') < 0 && a.IndexOf('"') < 0)
             return a;
-        return "\"" + a.Replace("\"", "\\\"") + "\"";
+        StringBuilder sb = new StringBuilder();
+        sb.Append('"');
+        int bs = 0;
+        for (int i = 0; i < a.Length; i++)
+        {
+            char c = a[i];
+            if (c == '\\') { bs++; }
+            else if (c == '"') { sb.Append('\\', bs * 2 + 1); sb.Append('"'); bs = 0; }
+            else { if (bs > 0) { sb.Append('\\', bs); bs = 0; } sb.Append(c); }
+        }
+        if (bs > 0) sb.Append('\\', bs * 2);
+        sb.Append('"');
+        return sb.ToString();
     }
 }

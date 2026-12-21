@@ -804,7 +804,25 @@ $ProfileFile = Join-Path $Here 'profile.json'
 function Get-Profile {
     $p = $null
     if (Test-Path $ProfileFile) { try { $p = Get-Content $ProfileFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
-    if (-not $p) { $p = [pscustomobject]@{} }
+    if (-not $p -or -not ([string]$p.user).Trim()) {
+        # Fresh Windows PC with no profile.json yet: initialize sensible defaults automatically
+        $defUser = ($env:USERNAME -replace '["/\\\[\]:|<>+=;,?*@]', '').Trim()
+        if (-not $defUser -or $defUser -in 'Administrator', 'DefaultAccount', 'Guest', 'User', 'Admin') { $defUser = 'Owner' }
+        $defPc = (($env:COMPUTERNAME -replace '[^A-Za-z0-9-]', '').ToUpper()); if ($defPc.Length -gt 15) { $defPc = $defPc.Substring(0, 15) }; if (-not $defPc -or $defPc -match '^\d+$') { $defPc = 'WIN11-PC' }
+        $p = [pscustomobject]@{
+            user      = $defUser
+            pc        = $defPc
+            locale    = (Get-Culture).Name
+            tz        = (Get-TimeZone).Id
+            barLayout = 'native-top'
+            theme     = 'nord'
+            shellMode = 'minimal'
+            disk      = [pscustomobject]@{ auto = 'nvme' }
+            extras    = @()
+        }
+        try { [IO.File]::WriteAllText($ProfileFile, ($p | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false))) } catch { }
+        Log "Initialized default profile.json (account '$defUser', PC '$defPc', auto-pick NVMe)"
+    }
     $p
 }
 function Get-ImageLanguage([string]$dir, [string]$fallback) {

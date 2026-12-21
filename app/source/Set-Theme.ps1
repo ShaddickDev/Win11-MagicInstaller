@@ -177,7 +177,8 @@ if ($KeepWallpaper) {
         $community = @(Get-ChildItem $pics -File -ErrorAction SilentlyContinue | Where-Object { & $isMine $_ })
     }
     if ($community) { $wall = ($community | Get-Random).FullName }
-    # Marked as synced before it goes on screen, so Desktop-Shell's wallpaper watcher doesn't redo this run's work
+    # Marked as synced + current-theme written BEFORE changing wallpaper so Desktop-Shell's watcher matches the new theme
+    Set-Content (Join-Path $state 'current-theme') $Name
     Set-Content $synced "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)"
     [Wall.Native]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
     Set-LockScreen $wall
@@ -227,8 +228,9 @@ if (Test-Path $komo) {
     $j | Add-Member -NotePropertyName border_colours -NotePropertyValue $colours -Force
     # No BOM: komorebi refuses a settings file that starts with one ("expected value at line 1 column 1")
     [IO.File]::WriteAllText($komo, ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
-    $komorebic = Get-Command komorebic.exe -ErrorAction SilentlyContinue
-    if ($komorebic -and (Get-Process komorebi -ErrorAction SilentlyContinue)) { & $komorebic.Source reload-configuration | Out-Null }
+    $komorebic = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
+    if (-not $komorebic -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $komorebic = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
+    if ($komorebic -and (Get-Process komorebi -ErrorAction SilentlyContinue)) { & $komorebic reload-configuration | Out-Null }
 }
 
 # ---------------------------------------------------------------- YASB bar (Shibumi layout, recoloured)

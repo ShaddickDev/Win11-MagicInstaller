@@ -24,7 +24,7 @@ using System.Windows.Forms;
 [ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IApplicationActivationManager
 {
-    int ActivateApplication([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+    void ActivateApplication([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
         [In, MarshalAs(UnmanagedType.LPWStr)] string arguments, [In] uint options, [Out] out uint processId);
 }
 
@@ -639,18 +639,15 @@ class LauncherForm : Form
         try
         {
             string tmp = uwpFile + ".tmp";
-            string ps = "-NoProfile -Command \"Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID } | Out-File -FilePath '" + tmp.Replace("'", "''") + "' -Encoding utf8\"";
-            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", ps);
+            string script = "Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID } | Out-File -FilePath '" + tmp.Replace("'", "''") + "' -Encoding utf8; if (Test-Path -LiteralPath '" + tmp.Replace("'", "''") + "') { Move-Item -LiteralPath '" + tmp.Replace("'", "''") + "' -Destination '" + uwpFile.Replace("'", "''") + "' -Force }";
+            string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -EncodedCommand " + enc);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.WindowStyle = ProcessWindowStyle.Hidden;
             using (Process p = Process.Start(psi))
             {
-                if (p != null && p.WaitForExit(8000) && File.Exists(tmp))
-                {
-                    if (File.Exists(uwpFile)) File.Delete(uwpFile);
-                    File.Move(tmp, uwpFile);
-                }
+                if (p != null) p.WaitForExit(10000);
             }
         }
         catch { }
@@ -1021,15 +1018,20 @@ class LauncherForm : Form
             else if (it.Kind == "uwp")
             {
                 BumpMru(it.Title);
+                IApplicationActivationManager aam = null;
                 try
                 {
-                    IApplicationActivationManager aam = (IApplicationActivationManager)new ApplicationActivationManager();
+                    aam = (IApplicationActivationManager)new ApplicationActivationManager();
                     uint pid;
                     aam.ActivateApplication(it.Target, null, 0, out pid);
                 }
                 catch
                 {
                     Process.Start(new ProcessStartInfo("explorer.exe", "shell:AppsFolder\\" + it.Target) { UseShellExecute = true });
+                }
+                finally
+                {
+                    if (aam != null) { try { Marshal.ReleaseComObject(aam); } catch { } }
                 }
             }
             else if (it.Kind == "file")
@@ -1054,11 +1056,12 @@ class LauncherForm : Form
             }
             else if (it.Kind == "cmd")
             {
+                string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(it.Target));
                 string wt = ExpandOr("%LOCALAPPDATA%\\Microsoft\\WindowsApps\\wt.exe", "");
                 if (wt.Length > 0 && File.Exists(wt))
-                    Process.Start(new ProcessStartInfo("wt.exe", "powershell.exe -NoExit -Command \"" + it.Target.Replace("\"", "\\\"") + "\"") { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo("wt.exe", "powershell.exe -NoExit -EncodedCommand " + enc) { UseShellExecute = true });
                 else
-                    Process.Start(new ProcessStartInfo("powershell.exe", "-NoExit -Command \"" + it.Target.Replace("\"", "\\\"") + "\"") { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo("powershell.exe", "-NoExit -EncodedCommand " + enc) { UseShellExecute = true });
             }
             else if (it.Kind == "web")
             {

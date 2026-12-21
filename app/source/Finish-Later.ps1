@@ -19,7 +19,7 @@ $later = Get-Content "$S\later.json" -Raw -ErrorAction SilentlyContinue | Conver
 if (-not $later) { Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue; Stop-Transcript | Out-Null; exit }
 Start-Sleep -Seconds 3      # let the desktop settle first
 # Provisioned Store bloat + optional legacy Windows features removed asynchronously in background
-Start-Job -ScriptBlock {
+$bloatJob = Start-Job -ScriptBlock {
     $bloat = @(
         'Clipchamp.Clipchamp', 'Microsoft.549981C3F5F10', 'Microsoft.BingNews', 'Microsoft.BingSearch',
         'Microsoft.BingWeather', 'Microsoft.Copilot', 'Microsoft.Edge.GameAssist', 'Microsoft.GamingApp',
@@ -44,7 +44,7 @@ Start-Job -ScriptBlock {
         Remove-WindowsCapability -Online -Name $cap -ErrorAction SilentlyContinue | Out-Null
     }
     Disable-WindowsOptionalFeature -Online -FeatureName 'Recall' -NoRestart -ErrorAction SilentlyContinue | Out-Null
-} | Out-Null
+}
 $online = $false
 for ($i = 0; $i -lt 120 -and -not $online; $i++) {
     $online = [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' })
@@ -58,16 +58,21 @@ $intelGpu = [bool]$later.Intel
 # Windows updates (as SYSTEM, in the background; they install but never restart the PC)
 if ($later.Updates -and $online) {
     try {
-        $wuAct = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $S\Update-Now.ps1"
-        $wuPr = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-        $wuSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName 'CustomWindowsUpdate' -Action $wuAct -Principal $wuPr -Settings $wuSet -Force | Out-Null
-        Start-ScheduledTask -TaskName 'CustomWindowsUpdate'
+        $wuExisting = Get-ScheduledTask -TaskName 'CustomWindowsUpdate' -ErrorAction SilentlyContinue
+        if (-not $wuExisting -or $wuExisting.State -ne 'Running') {
+            $wuAct = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $S\Update-Now.ps1"
+            $wuPr = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+            $wuSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            Register-ScheduledTask -TaskName 'CustomWindowsUpdate' -Action $wuAct -Principal $wuPr -Settings $wuSet -Force | Out-Null
+            Start-ScheduledTask -TaskName 'CustomWindowsUpdate'
+        }
     } catch { $failed.Add("Windows Update: $_") }
 }
 
 # Discord (Sunbird) and Spotify + Spicetify, if they didn't finish before the restart
-if ($later.User -and (Get-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue)) {
+$userDone = Test-Path (Join-Path $env:LOCALAPPDATA 'userphase.done')
+$userTask = Get-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
+if ($later.User -and -not $userDone -and $userTask -and $userTask.State -ne 'Running') {
     Start-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
 }
 
@@ -162,6 +167,7 @@ if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-S
 $okCodes = @(0, -1978335189, -1978335135, -1978335215, 3010, 1641)
 if ($winget -and $online -and $later.Apps) {
     $queue = [System.Collections.Generic.Queue[object]]::new()
+    $busyRetry = [System.Collections.Generic.List[object]]::new()
     foreach ($a in @($later.Apps)) { $queue.Enqueue([pscustomobject]@{ Id = $a.Id; Name = $a.Name; Try = 1 }) }
     $running = @{}
     while ($queue.Count -gt 0 -or $running.Count -gt 0) {
@@ -180,24 +186,44 @@ if ($winget -and $online -and $later.Apps) {
             }
             $job = $running[$p]; $running.Remove($p)
             if ($okCodes -contains $p.ExitCode) { Write-Host "done   $($job.Name)" }
-            elseif ($p.ExitCode -in 1618, -1978334974 -and $job.Try -lt 10) { $job.Try++; $queue.Enqueue($job) }
+            elseif ($p.ExitCode -in 1618, -1978334974) { $busyRetry.Add($job) }
             elseif ($job.Try -lt 3) { $job.Try++; $queue.Enqueue($job) }
             else { $failed.Add("$($job.Name) [winget id $($job.Id), code $($p.ExitCode)]") }
         }
+    }
+    # Sequential fallback for MSI-busy (1618 / -1978334974) packages so Windows Installer mutex never collides
+    foreach ($job in $busyRetry) {
+        $src = if ($job.Id -match '^[0-9A-Z]{12}$') { 'msstore' } else { 'winget' }
+        $doneOk = $false; $lastCode = 1618
+        for ($t = 1; $t -le 5; $t++) {
+            Start-Sleep -Seconds 3
+            $p = Start-Process $winget -PassThru -WindowStyle Hidden -ArgumentList "install --id $($job.Id) --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+            if (-not $p.WaitForExit(900000)) {
+                try { & taskkill.exe /PID $p.Id /T /F | Out-Null } catch { }
+                $lastCode = -1; break
+            }
+            $lastCode = $p.ExitCode
+            if ($okCodes -contains $lastCode) { Write-Host "done   $($job.Name) (sequential retry $t)"; $doneOk = $true; break }
+            if ($lastCode -notin 1618, -1978334974 -and $t -ge 2) { break }
+        }
+        if (-not $doneOk) { $failed.Add("$($job.Name) [winget id $($job.Id), code $lastCode]") }
     }
 }
 
 # Configure deferred desktop apps (Files default, Twinkle Tray brightness, ShareX/Everything, pwsh Terminal, Git, Yazi)
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+$wshPost = $null
+try { $wshPost = New-Object -ComObject WScript.Shell } catch { }
 try {
-    $wshPost = New-Object -ComObject WScript.Shell
     $tt = @("$env:LOCALAPPDATA\Programs\twinkle-tray\Twinkle Tray.exe", "$env:ProgramFiles\Twinkle Tray\Twinkle Tray.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($tt) {
+    if ($tt -and $wshPost) {
         New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
         $l = $wshPost.CreateShortcut('C:\ProgramData\CustomDesktop\Brightness.lnk')
         $l.TargetPath = $tt; $l.Arguments = '--All --Offset=0 --Panel'; $l.WindowStyle = 7; $l.Save()
         if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { & "$S\Launch-AsUser.ps1" -Target $tt }
     }
+} catch { }
+try {
     $wtFile = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
     if (Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe") {
         New-Item -ItemType Directory -Force -Path (Split-Path $wtFile) | Out-Null
@@ -205,6 +231,8 @@ try {
         $wt | Add-Member -NotePropertyName defaultProfile -NotePropertyValue '{574e775e-4f2a-5b96-ac1e-a2962a402336}' -Force
         [IO.File]::WriteAllText($wtFile, ($wt | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
     }
+} catch { }
+try {
     $gitExe = @((Get-Command git.exe -ErrorAction SilentlyContinue).Source, "$env:ProgramFiles\Git\cmd\git.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
     if ($gitExe) {
         & $gitExe config --global init.defaultBranch main
@@ -213,6 +241,8 @@ try {
         & $gitExe config --global rerere.enabled true
         & $gitExe config --global core.sshCommand 'C:/Windows/System32/OpenSSH/ssh.exe'
     }
+} catch { }
+try {
     $launcherDir = Join-Path $env:LOCALAPPDATA 'Files'
     $launcher = Join-Path $launcherDir 'Files.App.Launcher.exe'
     if (-not (Test-Path $launcher)) {
@@ -226,14 +256,22 @@ try {
             $k = "HKCU:\SOFTWARE\Classes\Folder\shell\$verb\command"
             New-Item $k -Force | Out-Null; New-ItemProperty $k -Name '(default)' -Value $fcmd -PropertyType ExpandString -Force | Out-Null; New-ItemProperty $k -Name 'DelegateExecute' -Value '' -PropertyType String -Force | Out-Null
         }
+        $winE = 'HKCU:\SOFTWARE\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command'
+        New-Item $winE -Force | Out-Null
+        New-ItemProperty $winE -Name '(default)' -Value '"%LOCALAPPDATA%\Files\Files.App.Launcher.exe"' -PropertyType ExpandString -Force | Out-Null
+        New-ItemProperty $winE -Name 'DelegateExecute' -Value '' -PropertyType String -Force | Out-Null
     }
+} catch { }
+try {
     $fileExe = "$env:ProgramFiles\Git\usr\bin\file.exe"
     if (Test-Path $fileExe) { [Environment]::SetEnvironmentVariable('YAZI_FILE_ONE', $fileExe, 'User') }
     $pz7 = "$env:ProgramFiles\PeaZip\res\bin\7z"
     if (Test-Path "$pz7\7z.exe") {
-        $up = [Environment]::GetEnvironmentVariable('Path', 'User')
-        if ($up -notlike "*$pz7*") { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ";$pz7"), 'User') }
+        $up = [string][Environment]::GetEnvironmentVariable('Path', 'User')
+        if ($up -notlike "*$pz7*") { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ";$pz7").TrimStart(';'), 'User') }
     }
+} catch { }
+try {
     $ya = (Get-Command ya.exe -ErrorAction SilentlyContinue).Source
     $yaziCfg = Join-Path $env:APPDATA 'yazi\config'
     if ($ya -and -not (Test-Path (Join-Path $yaziCfg 'flavors\nord.yazi'))) {
@@ -243,16 +281,18 @@ try {
             Set-Content (Join-Path $yaziCfg 'theme.toml') "[flavor]`ndark = `"nord`"`nlight = `"nord`"`n" -Encoding ASCII
         }
     }
+} catch { }
+try {
     $flowExe = @("$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe", "$env:ProgramFiles\FlowLauncher\Flow.Launcher.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($flowExe) {
+    if ($flowExe -and $wshPost) {
         $flowAutostart = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart'
         New-Item -ItemType Directory -Force -Path $flowAutostart | Out-Null
         $fl = $wshPost.CreateShortcut((Join-Path $flowAutostart 'flow.lnk'))
         $fl.TargetPath = $flowExe; $fl.Arguments = ''; $fl.WindowStyle = 7; $fl.Save()
     }
-    if (Test-Path "$S\Setup-Extras.ps1") { & "$S\Setup-Extras.ps1" | Out-Null }
-    if (Test-Path "$S\Set-Autostart.ps1") { & "$S\Set-Autostart.ps1" | Out-Null }
 } catch { }
+try { if (Test-Path "$S\Setup-Extras.ps1") { & "$S\Setup-Extras.ps1" | Out-Null } } catch { }
+try { if (Test-Path "$S\Set-Autostart.ps1") { & "$S\Set-Autostart.ps1" | Out-Null } } catch { }
 
 # SignalRGB theme sync: if enabled, push the active theme palette once SignalRGB is installed
 $srgbMarker = Join-Path $env:USERPROFILE '.config\desktop-theme\signalrgb-sync'
@@ -403,6 +443,11 @@ $rp = Start-Job -ScriptBlock {
 if (-not (Wait-Job $rp -Timeout 300)) { Stop-Job $rp; $failed.Add('Restore point: Windows took too long, skipped (make one later: Start > "Create a restore point")') }
 elseif ($rp.State -eq 'Failed') { $failed.Add("Restore point: $($rp.ChildJobs[0].JobStateInfo.Reason.Message)") }
 Remove-Job $rp -Force -ErrorAction SilentlyContinue
+
+if ($bloatJob) {
+    Wait-Job $bloatJob -Timeout 600 | Out-Null
+    Remove-Job $bloatJob -Force -ErrorAction SilentlyContinue
+}
 
 if ($online) {
     # Done for good: never runs again

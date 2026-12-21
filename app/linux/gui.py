@@ -245,6 +245,11 @@ def find_isos():
                     if not (nl.endswith(".esd") or any(k in nl for k in ("win11", "win_11", "windows", "clientconsumer", "24h2", "25h2", "26h2"))):
                         continue
                     dst = os.path.join(HERE, n)
+                    if os.path.lexists(dst) and not os.path.exists(dst):
+                        try:
+                            os.unlink(dst)
+                        except OSError:
+                            pass
                     if not os.path.exists(dst):
                         try:
                             os.symlink(p, dst)
@@ -577,6 +582,9 @@ class Win(Gtk.ApplicationWindow):
         return inner
 
     def go(self, name):
+        if getattr(self, "a_timer", None):
+            GLib.source_remove(self.a_timer)
+            self.a_timer = None
         self.stack.set_visible_child_name(name)
         if name == "home":
             self.return_page = "home"
@@ -665,7 +673,8 @@ class Win(Gtk.ApplicationWindow):
             self.sticks = find_sticks()             # a stick plugged in shows up by itself
             devs = [s["dev"] for s in self.sticks]
             if self.stick not in devs:
-                self.stick = devs[0] if devs else None
+                good = [s["dev"] for s in self.sticks if s["size"] >= 7_000_000_000]
+                self.stick = good[0] if good else (devs[0] if devs else None)
             self.wz_draw_sticks()
         return True
 
@@ -686,7 +695,8 @@ class Win(Gtk.ApplicationWindow):
         self.sticks = find_sticks()
         devs = [s["dev"] for s in self.sticks]
         if self.stick not in devs:
-            self.stick = devs[0] if devs else None
+            good = [s["dev"] for s in self.sticks if s["size"] >= 7_000_000_000]
+            self.stick = good[0] if good else (devs[0] if devs else None)
         cur = self.cur_stick()
         if cur and cur["size"] < 7_000_000_000:
             self.set_row("usb", "warn", f"{stick_label(cur)}: too small, needs 8 GB")
@@ -719,8 +729,12 @@ class Win(Gtk.ApplicationWindow):
         self.set_row("watch", "ok" if on else "off", "On: dropping an ISO into the folder starts a build" if on else "Off")
         set_tile(self.t_watch, f"Folder watcher is {'on' if on else 'off'}",
                  "off: ISOs you drop in wait for you" if on else "on: dropping an ISO in starts a build")
-        reuse = os.path.exists(os.path.join(WORK, "stage.built")) and self.iso and \
-            os.path.getmtime(os.path.join(WORK, "stage.built")) > os.path.getmtime(self.iso)
+        stage_key = ""
+        try:
+            stage_key = open(os.path.join(WORK, "stage.built"), encoding="utf-8").read().strip()
+        except OSError:
+            pass
+        reuse = bool(self.iso and stage_key == f"{os.path.basename(self.iso)} {iso_stat(self.iso)}")
         if not self.iso:
             set_tile(self.t_build, "Build the USB stick", "downloads Windows 11 first (about 6 GB), then builds")
         else:
@@ -848,7 +862,7 @@ class Win(Gtk.ApplicationWindow):
     def run_build(self, s):
         p = load_profile()
         env = {"W11C_GUI": "1", "W11C_ASKED": "1", "USB_DEVICE": s["dev"], "W11C_ERASE": f"ERASE {s['dev']}",
-               "HOME": os.path.expanduser("~"), "PYTHONUNBUFFERED": "1"}
+               "W11C_ISO": self.iso or "", "HOME": os.path.expanduser("~"), "PYTHONUNBUFFERED": "1"}
         chk = load_check() if p.get("forOtherPc") else None
         if chk:
             env["W11C_PC_CHECK"] = PC_CHECK
@@ -1276,6 +1290,9 @@ class Win(Gtk.ApplicationWindow):
         self.go("home")
 
     def wz_draw(self):
+        if getattr(self, "a_timer", None):
+            GLib.source_remove(self.a_timer)
+            self.a_timer = None
         n = self.wz_step
         clear(self.wz_segs)
         for i, name in enumerate(self.WZ_STEPS):
@@ -1669,6 +1686,7 @@ class Win(Gtk.ApplicationWindow):
                               lambda pid=r["id"], nm=r["name"]: (self.add_winget(pid, nm), draw_recs()), sens=not have)
                     pbox.append(self.item(f"{r['name']}  ({r['vendor']})", f"{r['desc']}  ·  detected: {r['device']}", add))
             draw_recs()
+            self.a_on_change = draw_recs
             b.append(pbox)
 
         s = lbl("Search for more", "section")
@@ -1774,7 +1792,7 @@ class Win(Gtk.ApplicationWindow):
             if first:
                 c.set_group(first)
             first = first or c
-            c.connect("toggled", lambda w, d=s["dev"]: w.get_active() and setattr(self, "stick", d))
+            c.connect("toggled", lambda w, d=s["dev"], ok=not small: w.get_active() and (setattr(self, "stick", d), self.wz_build.set_sensitive(ok)))
             self.wz_sticks.append(c)
         cur = self.cur_stick()
         self.wz_build.set_sensitive(bool(cur and cur["size"] >= 7_000_000_000))
@@ -2116,6 +2134,9 @@ class Win(Gtk.ApplicationWindow):
             return False
         json.dump(c, open(PC_CHECK, "w", encoding="utf-8"), indent=2)
         p = load_profile()
+        if not p.get("forOtherPc"):
+            p.pop("disk", None)
+            p["mainScreen"] = ""
         p["forOtherPc"] = True
         json.dump(p, open(PROFILE, "w", encoding="utf-8"), indent=2)
         if then:
@@ -2165,6 +2186,7 @@ class Win(Gtk.ApplicationWindow):
     def open_apps(self, box=None, wizard=False):
         b = box or self.apps_box
         if not wizard:
+            self.a_on_change = None
             clear(b)
             b.append(lbl("Your apps", "sheet-title"))
             b.append(lbl("These install by themselves at first sign-in, on top of the apps the kit already has. Changes are saved straight away.",
@@ -2209,6 +2231,8 @@ class Win(Gtk.ApplicationWindow):
         go = lambda *_: self.search_apps(q.get_text().strip())
         q.connect("activate", go)
         sb.connect("clicked", go)
+        if getattr(self, "a_timer", None):
+            GLib.source_remove(self.a_timer)
         self.a_timer = None
 
         def typed(*_):
@@ -2280,11 +2304,15 @@ class Win(Gtk.ApplicationWindow):
             save_winget_ids(ids, self.a_names)
         self.show_results(self.a_seq, "", self.a_last, None, redraw=True)
         self.draw_added()
+        if getattr(self, "a_on_change", None):
+            self.a_on_change()
 
     def remove_winget(self, pid):
         save_winget_ids([i for i in winget_ids() if i != pid], self.a_names)
         self.show_results(self.a_seq, "", self.a_last, None, redraw=True)
         self.draw_added()
+        if getattr(self, "a_on_change", None):
+            self.a_on_change()
 
     def draw_added(self):
         inst, ids = my_apps()

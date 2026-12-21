@@ -12,6 +12,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
@@ -20,6 +21,7 @@ static class MenuApp
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 
     [STAThread]
     static void Main(string[] args)
@@ -479,7 +481,18 @@ class MenuForm : Form
             if (it.File == "keys:")
             {
                 Thread.Sleep(120);
-                SendKeys.SendWait(it.Args);
+                if (it.Args == "#.")
+                {
+                    const uint Up = 2;
+                    MenuApp.keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+                    MenuApp.keybd_event(0xBE, 0, 0, UIntPtr.Zero);
+                    MenuApp.keybd_event(0xBE, 0, Up, UIntPtr.Zero);
+                    MenuApp.keybd_event(0x5B, 0, Up, UIntPtr.Zero);
+                }
+                else
+                {
+                    SendKeys.SendWait(it.Args);
+                }
             }
             else if (it.File == "internal:toggle-wall-match")
             {
@@ -497,11 +510,12 @@ class MenuForm : Form
             {
                 string cmd = it.File.Substring(7).Trim();
                 if (!string.IsNullOrEmpty(it.Args)) cmd = cmd + " " + it.Args;
+                string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(cmd));
                 string wt = Environment.ExpandEnvironmentVariables("%LOCALAPPDATA%\\Microsoft\\WindowsApps\\wt.exe");
                 if (File.Exists(wt))
-                    Process.Start(new ProcessStartInfo("wt.exe", "powershell.exe -NoProfile -Command \"" + cmd.Replace("\"", "\\\"") + "\"") { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo("wt.exe", "powershell.exe -NoProfile -EncodedCommand " + enc) { UseShellExecute = true });
                 else
-                    Process.Start(new ProcessStartInfo("conhost.exe", "powershell.exe -NoProfile -Command \"" + cmd.Replace("\"", "\\\"") + "\"") { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo("conhost.exe", "powershell.exe -NoProfile -EncodedCommand " + enc) { UseShellExecute = true });
             }
             else
             {

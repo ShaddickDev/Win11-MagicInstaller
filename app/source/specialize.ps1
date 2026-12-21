@@ -154,7 +154,7 @@ Set-Reg "$du\Software\Microsoft\Windows\CurrentVersion\Privacy" 'TailoredExperie
 # Don't start OneDrive setup for new users
 Remove-ItemProperty -Path "$du\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDriveSetup' -ErrorAction SilentlyContinue
 
-[GC]::Collect(); Start-Sleep -Seconds 1
+[GC]::Collect(); [GC]::WaitForPendingFinalizers(); Start-Sleep -Seconds 1
 reg.exe unload 'HKU\DefaultUser' | Out-Null
 
 # Empty taskbar pins for new users
@@ -209,11 +209,12 @@ foreach ($d in (Get-PSDrive -PSProvider FileSystem)) {
         foreach ($x in Get-ChildItem 'C:\Windows\Setup\Wifi' -Filter *.xml) { netsh.exe wlan add profile filename="$($x.FullName)" user=all | Out-Null }
         Write-Output 'Saved Wi-Fi copied from the stick'
     }
-    # Install them into the new system right now as well
-    if (Test-Path 'C:\Windows\Setup\Drivers') {
-        pnputil.exe /add-driver 'C:\Windows\Setup\Drivers\*.inf' /subdirs /install | Out-Null
-    }
     break
+}
+
+# Install staged drivers even if the USB stick was removed right after WinPE
+if (Test-Path 'C:\Windows\Setup\Drivers') {
+    pnputil.exe /add-driver 'C:\Windows\Setup\Drivers\*.inf' /subdirs /install | Out-Null
 }
 
 # Saved Wi-Fi (copied here from the stick): known to Windows before anyone signs in

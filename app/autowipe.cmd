@@ -96,6 +96,8 @@ for /f "tokens=2,4,5" %%a in ('type X:\aw-disks.txt ^| find "  Disk "') do (
         if /i "%BUS%"=="NVMe" type X:\aw-d%%a.txt | find /i "Type" | find /i ": SCSI" >nul && set "BOK=1"
         if not defined BOK set "OK="
         type X:\aw-d%%a.txt | find /i "Boot Disk" | find /i ": Yes" >nul && set "OK="
+        type X:\aw-d%%a.txt | find /i "WIN11CUSTOM" >nul && set "OK="
+        type X:\aw-d%%a.txt | find /i "Type" | find /i ": USB" >nul && set "OK="
         set /a GB=%%b
         if /i "%%c"=="TB" set /a GB=%%b*1024
         if /i not "%%c"=="GB" if /i not "%%c"=="TB" set "OK="
@@ -150,8 +152,12 @@ if %WAITED% GEQ 90 goto go
 ping -n 2 127.0.0.1 >nul
 goto ask_wait
 :ask_read
+ping -n 2 127.0.0.1 >nul
 set "ANSWER=" & set /p ANSWER=<X:\aw-answer.txt
-if /i "%ANSWER:~0,1%"=="N" ( echo Stopped the automatic install: showing the drive list. >> "%LOG%" & set "WHY=" & goto pick )
+if not defined ANSWER ( ping -n 2 127.0.0.1 >nul & set /p ANSWER=<X:\aw-answer.txt )
+if not defined ANSWER ( echo Empty answer file: showing drive list for safety. >> "%LOG%" & set "WHY=" & goto pick )
+set "ANSWER=%ANSWER: =%"
+if /i not "%ANSWER:~0,1%"=="Y" ( echo Stopped the automatic install [%ANSWER%]: showing the drive list. >> "%LOG%" & set "WHY=" & goto pick )
 :go
 
 echo Wiping disk %TARGET%, Pro index %IDX%, letters %SL% %WL% >> "%LOG%"
@@ -248,6 +254,8 @@ for /f "tokens=2,4,5" %%a in ('type X:\aw-disks.txt ^| find "  Disk "') do (
     if defined NUM if exist X:\aw-d%%a.txt (
         set "OK=1"
         type X:\aw-d%%a.txt | find /i "Boot Disk" | find /i ": Yes" >nul && set "OK="
+        type X:\aw-d%%a.txt | find /i "WIN11CUSTOM" >nul && set "OK="
+        type X:\aw-d%%a.txt | find /i "Type" | find /i ": USB" >nul && set "OK="
         set /a GB=%%b
         if /i "%%c"=="TB" set /a GB=%%b*1024
         if /i not "%%c"=="GB" if /i not "%%c"=="TB" set "OK="

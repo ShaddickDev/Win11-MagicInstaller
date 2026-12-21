@@ -19,7 +19,7 @@ PY=python3
 has_gtk() {
     local p
     for p in python3 /usr/bin/python3; do
-        if "$p" -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
+        if "$p" -I -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk" >/dev/null 2>&1; then
             PY=$p; return 0
         fi
     done

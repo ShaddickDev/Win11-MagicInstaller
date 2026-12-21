@@ -177,14 +177,16 @@ function Ensure-NativeBarBuilt {
     return $exe
 }
 
-function Start-NativeBar([string]$edge) {
+function Start-NativeBar([string]$edge, [switch]$Fallback) {
     $exe = Ensure-NativeBarBuilt
     if (-not (Test-Path -LiteralPath $exe)) {
         Write-Host "Win11 Magic Install Bar.exe not found at $exe" -ForegroundColor Red
         return
     }
-    Update-BarShortcut $exe "--edge $edge"
-    Start-Unelevated $exe "--edge $edge" $yasbLnk
+    # For native-* layouts, omit --edge so Bar.exe reads bar-layout directly (preserving drag-to-edge across restarts)
+    $barArgs = if ($Fallback) { "--edge $edge" } else { '' }
+    Update-BarShortcut $exe $barArgs
+    Start-Unelevated $exe $barArgs $yasbLnk
 }
 
 function Apply-BarLayout([string]$name) {
@@ -266,7 +268,7 @@ function Apply-BarLayout([string]$name) {
         Write-Host "yasb.exe not found yet; falling back to native-$fallbackEdge (preserving $name for when YASB finishes installing)." -ForegroundColor Yellow
         Stop-NativeBar
         Start-Sleep -Milliseconds 200
-        Start-NativeBar $fallbackEdge
+        Start-NativeBar $fallbackEdge -Fallback
         Invoke-Retile
         Write-Host "Bar temporarily running on native-$fallbackEdge"
         return
@@ -286,7 +288,8 @@ if ($List) {
 
 if ($Toggle) {
     $cur = Get-CurrentLayout
-    if ($cur.StartsWith('native-')) {
+    $nativeRunning = [bool](Get-Process -Name 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    if ($cur.StartsWith('native-') -or $nativeRunning) {
         $hDir = Split-Path -Parent $hiddenFlag
         if (-not (Test-Path -LiteralPath $hDir)) { New-Item -ItemType Directory -Force -Path $hDir | Out-Null }
         if (Test-Path -LiteralPath $hiddenFlag) {
@@ -314,9 +317,11 @@ if ($Toggle) {
 
 if ($Reload) {
     $cur = Get-CurrentLayout
-    if ($cur.StartsWith('native-')) {
+    $nativeRunning = [bool](Get-Process -Name 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    if ($cur.StartsWith('native-') -or $nativeRunning) {
         if (-not (Signal-NamedEvent 'Local\Win11MagicBarReload')) {
-            Start-NativeBar ($cur.Substring(7))
+            $edge = if ($cur.StartsWith('native-')) { $cur.Substring(7) } elseif ($cur.EndsWith('-bottom')) { 'bottom' } else { 'top' }
+            Start-NativeBar $edge -Fallback:(-not $cur.StartsWith('native-'))
         }
     } else {
         $yasbc = Get-YasbcExe
@@ -343,27 +348,36 @@ if ($RelaunchDesktop) {
     if ($kc) {
         try { & $kc stop | Out-Null } catch { }
         Start-Sleep -Milliseconds 350
-        Start-Process -FilePath $kc -ArgumentList 'start' -WindowStyle Hidden
+        Start-Unelevated 'conhost.exe' "--headless `"$kc`" start" (Join-Path $autoDir 'komorebi.lnk')
         Start-Sleep -Milliseconds 600
     }
 
     $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
-    if ($whkd) { Start-Process -FilePath $whkd -WindowStyle Hidden }
+    if (-not $whkd -and (Test-Path "$env:ProgramFiles\whkd\bin\whkd.exe")) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
+    if ($whkd) { Start-Unelevated 'conhost.exe' "--headless `"$whkd`"" (Join-Path $autoDir 'whkd.lnk') }
 
-    # Restart Notify-Bar.ps1 and Desktop-Shell.ps1
+    # Restart Notify-Bar.ps1 (unelevated) and Desktop-Shell.ps1 (elevated via scheduled task)
     $notifyPs = Join-Path $here 'Notify-Bar.ps1'
     if (Test-Path -LiteralPath $notifyPs) {
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*Notify-Bar.ps1*' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$notifyPs`""
+        Start-Unelevated 'conhost.exe' "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$notifyPs`"" (Join-Path $autoDir 'notify.lnk')
     }
     $shellPs = Join-Path $here 'Desktop-Shell.ps1'
     if (Test-Path -LiteralPath $shellPs) {
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*Desktop-Shell.ps1*' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$shellPs`""
+        Start-Sleep -Milliseconds 150
+        $ranTask = $false
+        try {
+            & schtasks.exe /Run /TN "\Custom\DesktopShell" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $ranTask = $true }
+        } catch { }
+        if (-not $ranTask) {
+            Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$shellPs`""
+        }
     }
 
     Apply-BarLayout $cur

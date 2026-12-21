@@ -284,7 +284,7 @@ Set-Reg "$du\Software\Microsoft\Windows\CurrentVersion\Privacy" 'TailoredExperie
 # Don't start OneDrive setup for new users
 Remove-ItemProperty -Path "$du\Software\Microsoft\Windows\CurrentVersion\Run" -Name 'OneDriveSetup' -ErrorAction SilentlyContinue
 
-[GC]::Collect(); Start-Sleep -Seconds 1
+[GC]::Collect(); [GC]::WaitForPendingFinalizers(); Start-Sleep -Seconds 1
 reg.exe unload 'HKU\DefaultUser' | Out-Null
 
 # Empty taskbar pins for new users
@@ -339,11 +339,12 @@ foreach ($d in (Get-PSDrive -PSProvider FileSystem)) {
         foreach ($x in Get-ChildItem 'C:\Windows\Setup\Wifi' -Filter *.xml) { netsh.exe wlan add profile filename="$($x.FullName)" user=all | Out-Null }
         Write-Output 'Saved Wi-Fi copied from the stick'
     }
-    # Install them into the new system right now as well
-    if (Test-Path 'C:\Windows\Setup\Drivers') {
-        pnputil.exe /add-driver 'C:\Windows\Setup\Drivers\*.inf' /subdirs /install | Out-Null
-    }
     break
+}
+
+# Install staged drivers even if the USB stick was removed right after WinPE
+if (Test-Path 'C:\Windows\Setup\Drivers') {
+    pnputil.exe /add-driver 'C:\Windows\Setup\Drivers\*.inf' /subdirs /install | Out-Null
 }
 
 # Saved Wi-Fi (copied here from the stick): known to Windows before anyone signs in
@@ -630,13 +631,23 @@ if ($online -and -not (Get-ChildItem $wallDir -Filter 'nord-*' -ErrorAction Sile
                 Sort-Object { Get-Random } | Select-Object -First 16 | ForEach-Object { $_.name }
         } catch { }
         if (-not $names) { $names = 'ign_unsplash4.png', 'ign_mountains.png', 'ign_nordhills.png', 'nord_mountains.png', 'ign_unsplash1.png' }
-        # all at once
+        # all at once (atomic .part rename so 3s timeout never leaves truncated 0-byte wallpapers)
         $jobs = foreach ($n in $names) {
             $wc = New-Object System.Net.WebClient
-            [pscustomobject]@{ Client = $wc; Task = $wc.DownloadFileTaskAsync("$repo/$n", (Join-Path $wallDir "nord-$n")) }
+            $dest = Join-Path $wallDir "nord-$n"
+            $part = "$dest.part"
+            [pscustomobject]@{ Client = $wc; Dest = $dest; Part = $part; Task = $wc.DownloadFileTaskAsync("$repo/$n", $part) }
         }
         $got = 0
-        foreach ($j in $jobs) { try { $j.Task.Wait(120000) | Out-Null; if ($j.Task.Status -eq 'RanToCompletion') { $got++ } } catch { } }
+        foreach ($j in $jobs) {
+            try {
+                $j.Task.Wait(120000) | Out-Null
+                if ($j.Task.Status -eq 'RanToCompletion' -and (Test-Path $j.Part) -and (Get-Item $j.Part).Length -gt 10KB) {
+                    Move-Item -LiteralPath $j.Part -Destination $j.Dest -Force
+                    $got++
+                } else { Remove-Item -LiteralPath $j.Part -Force -ErrorAction SilentlyContinue }
+            } catch { Remove-Item -LiteralPath $j.Part -Force -ErrorAction SilentlyContinue }
+        }
         $got
     }
 }
@@ -907,8 +918,10 @@ try {
     [IO.File]::WriteAllText($flowFile, ($fs | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
 } catch { $failed.Add("Flow Launcher settings: $_") }
 
-# Launcher extras (clipboard history, instant file search with Everything) and ShareX screenshots
-try { foreach ($p in @(&amp; 'C:\Windows\Setup\Scripts\Setup-Extras.ps1')) { if ($p -like 'PROBLEM: *') { $failed.Add($p.Substring(9)) } } } catch { $failed.Add("Extras: $_") }
+# Launcher extras (Everything/ShareX): skip during fast firstlogon when deferred (Finish-Later.ps1 runs Setup-Extras.ps1 after installing them)
+if (-not $later.Apps.Contains('ShareX.ShareX') -and -not $later.Apps.Contains('voidtools.Everything')) {
+    try { foreach ($p in @(&amp; 'C:\Windows\Setup\Scripts\Setup-Extras.ps1')) { if ($p -like 'PROBLEM: *') { $failed.Add($p.Substring(9)) } } } catch { $failed.Add("Extras: $_") }
+}
 
 # Google Chrome: uBlock Origin Lite installed for you, Chrome doesn't keep running after you close it,
 # no promo tabs, no usage reports, no ad-tracking (Privacy Sandbox) prompts
@@ -945,6 +958,7 @@ Set-Alias update topgrade
     }
     $starCfg = Join-Path $env:USERPROFILE '.config\starship.toml'
     if (-not (Test-Path $starCfg)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $starCfg) | Out-Null
         $arrow = [string][char]0x276F
         [IO.File]::WriteAllText($starCfg, "add_newline = false`n`n[character]`nsuccess_symbol = '[$arrow](bold blue)'`nerror_symbol = '[$arrow](bold red)'`n", (New-Object System.Text.UTF8Encoding($false)))   # no BOM: TOML
     }
@@ -1010,7 +1024,7 @@ $fileExe = "$env:ProgramFiles\Git\usr\bin\file.exe"
 # Yazi needs 7z for archives: use the 7z engine that ships inside PeaZip
 $pz7 = "$env:ProgramFiles\PeaZip\res\bin\7z"
 if (Test-Path "$pz7\7z.exe") {
-    $up = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $up = [string][Environment]::GetEnvironmentVariable('Path', 'User')
     if ($up -notlike "*$pz7*") { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ";$pz7"), 'User') }
 }
 if (Test-Path $fileExe) { [Environment]::SetEnvironmentVariable('YAZI_FILE_ONE', $fileExe, 'User'); $env:YAZI_FILE_ONE = $fileExe }
@@ -1386,7 +1400,7 @@ if ($wallJob) {
     $got = 0
     try {
         if (Wait-Job $wallJob -Timeout 3) { $got = [int](Receive-Job $wallJob -AutoRemoveJob | Select-Object -Last 1) }
-        else { Stop-Job $wallJob -ErrorAction SilentlyContinue; Remove-Job $wallJob -Force -ErrorAction SilentlyContinue }
+        else { Stop-Job $wallJob -ErrorAction SilentlyContinue; Remove-Job $wallJob -Force -ErrorAction SilentlyContinue; Get-ChildItem $wallDir -Filter 'nord-*.part' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
     } catch { }
     if ($got -eq 0) { Write-Host '  Wallpapers will finish downloading in the background after restart.' }
     else { Write-Host "  $got wallpapers saved to $wallDir" }
@@ -1544,7 +1558,8 @@ Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 1 -Type DWord
 # UniGetUI can start keeping apps up to date now that setup is done
 try { New-Item -ItemType File -Force -Path (Join-Path $env:LOCALAPPDATA 'UniGetUI\Configuration\AutomaticallyUpdatePackages') | Out-Null } catch { }
 
-if ($edgeProc) { [void]$edgeProc.WaitForExit(4000) }
+if ($edgeProc) { [void]$edgeProc.WaitForExit(60000) }
+if ($leftoverJob) { Wait-Job $leftoverJob -Timeout 30 | Out-Null; Remove-Job $leftoverJob -Force -ErrorAction SilentlyContinue }
 if (Test-Path (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')) {
     $failed.Add('Edge removal (it is still blocked from running; EdgeGuard retries at every sign-in)')
 }
@@ -1580,15 +1595,21 @@ if ($shellMode -eq 'custom' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.
     try { &amp; 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode custom | Out-Host } catch { }
 } else {
     try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
-    foreach ($n in 'komorebi', 'whkd', 'notify', 'yasb') {
+    $procMap = @{ komorebi = 'komorebi'; whkd = 'whkd'; yasb = $(if ($activeBar -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }) }
+    foreach ($n in 'komorebi', 'whkd', 'yasb') {
         $lnk = Join-Path $startup "$n.lnk"
-        if (Test-Path $lnk) { try { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { } }
+        if ((Test-Path $lnk) -and -not (Get-Process -Name $procMap[$n] -ErrorAction SilentlyContinue)) {
+            try { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { }
+        }
     }
+    $nLnk = Join-Path $startup 'notify.lnk'
+    $nUp = [bool](Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Notify-Bar.ps1*' })
+    if ((Test-Path $nLnk) -and -not $nUp) { try { &amp; 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $nLnk } catch { } }
     if ($shellMode -ne 'explorer' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
         try { &amp; 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode minimal | Out-Host } catch { }
     }
-    try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
 }
+try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
 Start-Sleep -Milliseconds 800
 Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $msg = if ($failed.Count -gt 0) { "Desktop ready ($($failed.Count) note(s) in SETUP-PROBLEMS.txt). Extra apps finishing in background." } else { 'Desktop ready. Extra apps and updates are finishing silently in the background.' }
@@ -2277,6 +2298,7 @@ Pause
     <File path="C:\Windows\Setup\Scripts\EdgeGuard.ps1"># EdgeGuard.ps1 - runs elevated at every sign-in (scheduled task \Custom\EdgeGuard).
 # If a Windows update has put Microsoft Edge back, uninstall it again. WebView2 is left alone.
 $ErrorActionPreference = 'SilentlyContinue'
+if (-not (Test-Path 'C:\Windows\Setup\Scripts\firstlogon.done')) { exit }
 $log = 'C:\Windows\Setup\Scripts\EdgeGuard.log'
 $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
 if (Test-Path $edge) {
@@ -2464,7 +2486,8 @@ if ($KeepWallpaper) {
         $community = @(Get-ChildItem $pics -File -ErrorAction SilentlyContinue | Where-Object { &amp; $isMine $_ })
     }
     if ($community) { $wall = ($community | Get-Random).FullName }
-    # Marked as synced before it goes on screen, so Desktop-Shell's wallpaper watcher doesn't redo this run's work
+    # Marked as synced + current-theme written BEFORE changing wallpaper so Desktop-Shell's watcher matches the new theme
+    Set-Content (Join-Path $state 'current-theme') $Name
     Set-Content $synced "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)"
     [Wall.Native]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
     Set-LockScreen $wall
@@ -2514,8 +2537,9 @@ if (Test-Path $komo) {
     $j | Add-Member -NotePropertyName border_colours -NotePropertyValue $colours -Force
     # No BOM: komorebi refuses a settings file that starts with one ("expected value at line 1 column 1")
     [IO.File]::WriteAllText($komo, ($j | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
-    $komorebic = Get-Command komorebic.exe -ErrorAction SilentlyContinue
-    if ($komorebic -and (Get-Process komorebi -ErrorAction SilentlyContinue)) { &amp; $komorebic.Source reload-configuration | Out-Null }
+    $komorebic = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
+    if (-not $komorebic -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $komorebic = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
+    if ($komorebic -and (Get-Process komorebi -ErrorAction SilentlyContinue)) { &amp; $komorebic reload-configuration | Out-Null }
 }
 
 # ---------------------------------------------------------------- YASB bar (Shibumi layout, recoloured)
@@ -3048,14 +3072,23 @@ public static class DesktopShell {
     static IntPtr lastTray = IntPtr.Zero;
     static volatile bool barOwns;     // Notify-Bar is running and showing notifications itself
 
+    static bool HasProcess(string name) {
+        Process[] ps = Process.GetProcessesByName(name);
+        try { return ps.Length &gt; 0; }
+        finally { for (int i = 0; i &lt; ps.Length; i++) { try { ps[i].Dispose(); } catch { } } }
+    }
+
     static bool TryQueueViaCustomShell(string exe, string args) {
         try {
-            if (Process.GetProcessesByName("Win11 Magic Install Shell").Length == 0) return false;
+            if (!HasProcess("Win11 Magic Install Shell")) return false;
             string qDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Win11MagicShell\launch");
             System.IO.Directory.CreateDirectory(qDir);
-            string req = System.IO.Path.Combine(qDir, Guid.NewGuid().ToString("N") + ".req");
+            string id = Guid.NewGuid().ToString("N");
+            string tmp = System.IO.Path.Combine(qDir, id + ".tmp");
+            string req = System.IO.Path.Combine(qDir, id + ".req");
             string text = string.IsNullOrEmpty(args) ? (exe + "\r\n") : (exe + "\r\n" + args + "\r\n");
-            System.IO.File.WriteAllText(req, text, new System.Text.UTF8Encoding(false));
+            System.IO.File.WriteAllText(tmp, text, new System.Text.UTF8Encoding(false));
+            System.IO.File.Move(tmp, req);
             try {
                 System.Threading.EventWaitHandle ev = System.Threading.EventWaitHandle.OpenExisting("Local\\Win11MagicShellLaunch");
                 ev.Set();
@@ -3184,26 +3217,36 @@ public static class DesktopShell {
                 } else if (k.vk == 0x4B &amp;&amp; up &amp;&amp; kHeld) {
                     kHeld = false; return (IntPtr)1;
                 } else if (winDown &amp;&amp; down) {
-                    if (k.vk == 0x20 &amp;&amp; !used &amp;&amp; (GetAsyncKeyState(0x12) &amp; 0x8000) != 0) {   // Super+Alt+Space: Omarchy menu
-                        used = true; mouseUsed = true; spaceHeld = true; ThreadPool.QueueUserWorkItem(ShowMenu); return (IntPtr)1;
+                    bool isMod = k.vk == 0x10 || k.vk == 0xA0 || k.vk == 0xA1 || k.vk == 0x11 || k.vk == 0xA2 || k.vk == 0xA3 || k.vk == 0x12 || k.vk == 0xA4 || k.vk == 0xA5;
+                    if (isMod) {
+                        used = true;
+                    } else {
+                        bool alt = (GetAsyncKeyState(0x12) &amp; 0x8000) != 0;
+                        bool ctrl = (GetAsyncKeyState(0x11) &amp; 0x8000) != 0;
+                        bool shift = (GetAsyncKeyState(0x10) &amp; 0x8000) != 0;
+                        if (k.vk == 0x20 &amp;&amp; alt &amp;&amp; !ctrl &amp;&amp; !shift) {                          // Super+Alt+Space: System menu
+                            used = true; mouseUsed = true; spaceHeld = true; ThreadPool.QueueUserWorkItem(ShowMenu); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x20 &amp;&amp; !alt &amp;&amp; !ctrl &amp;&amp; !shift &amp;&amp; !used) {                // Super+Space: Launcher
+                            used = true; mouseUsed = true; spaceHeld = true; ThreadPool.QueueUserWorkItem(ShowLauncher); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x1B &amp;&amp; !alt &amp;&amp; !ctrl &amp;&amp; !shift &amp;&amp; !used) {                // Super+Escape: power / system menu
+                            used = true; mouseUsed = true; escHeld = true; ThreadPool.QueueUserWorkItem(ShowSystemMenu); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x4B &amp;&amp; !alt &amp;&amp; !ctrl &amp;&amp; !shift &amp;&amp; !used) {                // Super+K: keybindings palette
+                            used = true; mouseUsed = true; kHeld = true; ThreadPool.QueueUserWorkItem(ShowKeybinds); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x56 &amp;&amp; ctrl &amp;&amp; !alt &amp;&amp; !shift) {                          // Super+Ctrl+V: clipboard history
+                            used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowClipboard); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x41 &amp;&amp; !alt &amp;&amp; !ctrl &amp;&amp; !shift &amp;&amp; !used) {                // Super+A: integrated QuickSettings (Wi-Fi/BT/Noti)
+                            used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowQuickSettings); return (IntPtr)1;
+                        }
+                        if (k.vk == 0x4E &amp;&amp; !alt &amp;&amp; !ctrl &amp;&amp; !shift &amp;&amp; !used) {                // Super+N: Notifications
+                            used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(BarList); return (IntPtr)1;
+                        }
+                        used = true;
                     }
-                    if (k.vk == 0x20 &amp;&amp; !used) {                                              // Super+Space: Omarchy launcher
-                        used = true; mouseUsed = true; spaceHeld = true; ThreadPool.QueueUserWorkItem(ShowLauncher); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x1B &amp;&amp; !used) {                                              // Super+Escape: power / system menu
-                        used = true; mouseUsed = true; escHeld = true; ThreadPool.QueueUserWorkItem(ShowSystemMenu); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x4B &amp;&amp; !used) {                                              // Super+K: keybindings palette
-                        used = true; mouseUsed = true; kHeld = true; ThreadPool.QueueUserWorkItem(ShowKeybinds); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x56 &amp;&amp; (GetAsyncKeyState(0x11) &amp; 0x8000) != 0) {             // Super+Ctrl+V: clipboard history
-                        used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowClipboard); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x41 &amp;&amp; !used) {                                              // Super+A: integrated QuickSettings (Wi-Fi/BT/Noti)
-                        used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(ShowQuickSettings); return (IntPtr)1;
-                    }
-                    if (k.vk == 0x4E) { used = true; mouseUsed = true; ThreadPool.QueueUserWorkItem(BarList); return (IntPtr)1; }   // Super+N
-                    used = true;
                 }
             }
         }
@@ -3220,7 +3263,7 @@ public static class DesktopShell {
                 System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Handy\Handy.exe"),
                 System.IO.Path.Combine(local, @"Programs\superwhisper\superwhisper.exe")
             };
-            bool running = Process.GetProcessesByName("Handy").Length &gt; 0 || Process.GetProcessesByName("superwhisper").Length &gt; 0;
+            bool running = HasProcess("Handy") || HasProcess("superwhisper");
             if (!running) {
                 for (int i = 0; i &lt; cands.Length; i++) {
                     if (System.IO.File.Exists(cands[i])) { StartAsUser(cands[i], ""); Thread.Sleep(450); break; }
@@ -3234,7 +3277,7 @@ public static class DesktopShell {
     static void ShowLauncher(object _) {
         Thread.Sleep(25);
         if (System.IO.File.Exists(LauncherExe)) { StartAsUser(LauncherExe, ""); return; }
-        if (Process.GetProcessesByName("Flow.Launcher").Length == 0) {
+        if (!HasProcess("Flow.Launcher")) {
             if (flowExe != null &amp;&amp; System.IO.File.Exists(flowExe)) StartAsUser(flowExe, "");
             return;
         }
@@ -3341,7 +3384,8 @@ public static class DesktopShell {
         if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c.StartsWith("Qt")) return true;
         System.Text.StringBuilder tb = new System.Text.StringBuilder(64);
         GetWindowText(h, tb, 64);
-        return tb.ToString() == "Win11MagicBar";
+        string t = tb.ToString();
+        return t == "Win11MagicBar" || t == "Win11MagicShellCanvas";
     }
 
     static void Run(string exe, string args) {
@@ -3375,7 +3419,7 @@ public static class DesktopShell {
     static void ShowClipboard(object _) {
         for (int i = 0; i &lt; 60 &amp;&amp; ((GetAsyncKeyState(0x5B) &amp; 0x8000) != 0 || (GetAsyncKeyState(0x5C) &amp; 0x8000) != 0 || (GetAsyncKeyState(0x11) &amp; 0x8000) != 0); i++) Thread.Sleep(15);
         if (System.IO.File.Exists(LauncherExe)) { StartAsUser(LauncherExe, "--clipboard"); return; }
-        if (Process.GetProcessesByName("Flow.Launcher").Length == 0) return;
+        if (!HasProcess("Flow.Launcher")) return;
         Send(Key(0x11, false), Key(0x12, false), Key(0x10, false), Key(0x56, false), Key(0x56, true), Key(0x10, true), Key(0x12, true), Key(0x11, true));
     }
 
@@ -3426,7 +3470,7 @@ public static class DesktopShell {
     static void ShowQuickSettings(object _) {
         try {
             if (System.IO.File.Exists(QuickSettingsExe)) {
-                Process.Start(new ProcessStartInfo(QuickSettingsExe) { UseShellExecute = true });
+                StartAsUser(QuickSettingsExe, "");
                 return;
             }
         } catch { }
@@ -3436,7 +3480,7 @@ public static class DesktopShell {
     static void BarList(object _) {
         try {
             if (System.IO.File.Exists(QuickSettingsExe)) {
-                Process.Start(new ProcessStartInfo(QuickSettingsExe, "--tab notifications") { UseShellExecute = true });
+                StartAsUser(QuickSettingsExe, "--tab notifications");
                 return;
             }
             string d = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BarNotify");
@@ -3887,14 +3931,16 @@ public static class BarNotify {
 
         Label head = Text("Notifications", fHead, Fg, S(200), 1);
         head.Location = new Point(S(16), S(14)); body.Controls.Add(head);
-        Label clear = Text("Clear all", fSmall, Accent, S(76), 1);
-        clear.TextAlign = ContentAlignment.MiddleCenter; clear.Cursor = Cursors.Hand;
-        clear.BackColor = Hover;
-        clear.Size = new Size(S(74), S(24));
-        clear.Location = new Point(body.Width - S(90), S(12));
-        ApplyRoundRegion(clear, S(6));
-        clear.Click += delegate { lock (ToRemove) foreach (Note n in notes) ToRemove.Add(n.Id); notes = new List&lt;Note&gt;(); Fill(); };
-        if (notes.Count &gt; 0) body.Controls.Add(clear);
+        if (notes.Count &gt; 0) {
+            Label clear = Text("Clear all", fSmall, Accent, S(76), 1);
+            clear.TextAlign = ContentAlignment.MiddleCenter; clear.Cursor = Cursors.Hand;
+            clear.BackColor = Hover;
+            clear.Size = new Size(S(74), S(24));
+            clear.Location = new Point(body.Width - S(90), S(12));
+            ApplyRoundRegion(clear, S(6));
+            clear.Click += delegate { lock (ToRemove) foreach (Note n in notes) ToRemove.Add(n.Id); notes = new List&lt;Note&gt;(); Fill(); };
+            body.Controls.Add(clear);
+        }
 
         bool on = Dnd || WindowsDnd();
         Label dnd = Text((on ? "\u25CF  " : "\u25CB  ") + "Do not disturb" + (on ? "  ·  On" : "  ·  Off") + (WindowsDnd() &amp;&amp; !Dnd ? " (Windows)" : ""),
@@ -4527,8 +4573,15 @@ try {
     $activeBar = $activeBar.Trim()
     if (-not (Test-Path $barLayoutFile)) { [IO.File]::WriteAllText($barLayoutFile, $activeBar, $utf8) }
     $barWasRunning = [bool](Get-Process 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    $shellModePath = Join-Path $themeState 'shell-mode'
+    $curShellMode = if (Test-Path $shellModePath) { (Get-Content $shellModePath -ErrorAction SilentlyContinue | Select-Object -First 1).Trim().ToLowerInvariant() } else { '' }
+    $shellWasRunning = [bool](Get-Process 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue) -or ($curShellMode -eq 'custom')
     # Build tools first so Set-Bar.ps1 and shortcut checks see the latest native executables
     try { &amp; "$S\Build-Tools.ps1" | Out-Host } catch { }
+    if ($shellWasRunning -and (Test-Path "$S\Win11 Magic Install Shell.exe") -and -not (Get-Process 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue)) {
+        &amp; "$S\Launch-AsUser.ps1" -Target "$S\Win11 Magic Install Shell.exe" -Arguments '--canvas-only'
+        Start-Sleep -Milliseconds 400
+    }
     if (Test-Path "$S\Set-Bar.ps1") {
         try { &amp; "$S\Set-Bar.ps1" $activeBar | Out-Host } catch {
             Write-Host "Set-Bar.ps1 fallback: $_" -ForegroundColor Yellow
@@ -5240,11 +5293,12 @@ class KeybindsForm : Form
         {
             if (r.IsShellBuiltIn)
             {
-                Process.Start(new ProcessStartInfo("cmd.exe", "/c " + r.Command) { UseShellExecute = false, CreateNoWindow = true });
+                Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + r.Command + "\"") { UseShellExecute = false, CreateNoWindow = true });
             }
             else
             {
-                Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command \"" + r.Command.Replace("\"", "\\\"") + "\"")
+                string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(r.Command));
+                Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + enc)
                 { UseShellExecute = false, CreateNoWindow = true });
             }
         }
@@ -5323,7 +5377,7 @@ using System.Windows.Forms;
 [ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IApplicationActivationManager
 {
-    int ActivateApplication([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
+    void ActivateApplication([In, MarshalAs(UnmanagedType.LPWStr)] string appUserModelId,
         [In, MarshalAs(UnmanagedType.LPWStr)] string arguments, [In] uint options, [Out] out uint processId);
 }
 
@@ -5938,18 +5992,15 @@ class LauncherForm : Form
         try
         {
             string tmp = uwpFile + ".tmp";
-            string ps = "-NoProfile -Command \"Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID } | Out-File -FilePath '" + tmp.Replace("'", "''") + "' -Encoding utf8\"";
-            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", ps);
+            string script = "Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID } | Out-File -FilePath '" + tmp.Replace("'", "''") + "' -Encoding utf8; if (Test-Path -LiteralPath '" + tmp.Replace("'", "''") + "') { Move-Item -LiteralPath '" + tmp.Replace("'", "''") + "' -Destination '" + uwpFile.Replace("'", "''") + "' -Force }";
+            string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            ProcessStartInfo psi = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -EncodedCommand " + enc);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.WindowStyle = ProcessWindowStyle.Hidden;
             using (Process p = Process.Start(psi))
             {
-                if (p != null &amp;&amp; p.WaitForExit(8000) &amp;&amp; File.Exists(tmp))
-                {
-                    if (File.Exists(uwpFile)) File.Delete(uwpFile);
-                    File.Move(tmp, uwpFile);
-                }
+                if (p != null) p.WaitForExit(10000);
             }
         }
         catch { }
@@ -6320,15 +6371,20 @@ class LauncherForm : Form
             else if (it.Kind == "uwp")
             {
                 BumpMru(it.Title);
+                IApplicationActivationManager aam = null;
                 try
                 {
-                    IApplicationActivationManager aam = (IApplicationActivationManager)new ApplicationActivationManager();
+                    aam = (IApplicationActivationManager)new ApplicationActivationManager();
                     uint pid;
                     aam.ActivateApplication(it.Target, null, 0, out pid);
                 }
                 catch
                 {
                     Process.Start(new ProcessStartInfo("explorer.exe", "shell:AppsFolder\\" + it.Target) { UseShellExecute = true });
+                }
+                finally
+                {
+                    if (aam != null) { try { Marshal.ReleaseComObject(aam); } catch { } }
                 }
             }
             else if (it.Kind == "file")
@@ -6353,11 +6409,12 @@ class LauncherForm : Form
             }
             else if (it.Kind == "cmd")
             {
+                string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(it.Target));
                 string wt = ExpandOr("%LOCALAPPDATA%\\Microsoft\\WindowsApps\\wt.exe", "");
                 if (wt.Length &gt; 0 &amp;&amp; File.Exists(wt))
-                    Process.Start(new ProcessStartInfo("wt.exe", "powershell.exe -NoExit -Command \"" + it.Target.Replace("\"", "\\\"") + "\"") { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo("wt.exe", "powershell.exe -NoExit -EncodedCommand " + enc) { UseShellExecute = true });
                 else
-                    Process.Start(new ProcessStartInfo("powershell.exe", "-NoExit -Command \"" + it.Target.Replace("\"", "\\\"") + "\"") { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo("powershell.exe", "-NoExit -EncodedCommand " + enc) { UseShellExecute = true });
             }
             else if (it.Kind == "web")
             {
@@ -7047,6 +7104,7 @@ sealed class BarController : ApplicationContext
     void ReloadAll()
     {
         ClosePopup();
+        cliEdge = null;
         Theme = BarTheme.Load(StateDir, ScriptsDir);
         CaptureThemeStamps();
         Edge = ResolveEdge();
@@ -7108,7 +7166,7 @@ sealed class BarController : ApplicationContext
             StringBuilder sb = new StringBuilder(256);
             int len = GetWindowText(h, sb, sb.Capacity);
             string title = len &gt; 0 ? sb.ToString().Trim() : "";
-            if (title == "Program Manager" || title == "Win11MagicBar") title = "";
+            if (title == "Program Manager" || title == "Win11MagicBar" || title == "Win11MagicShellCanvas") title = "";
             ActiveTitle = title;
         }
         catch { }
@@ -7215,22 +7273,28 @@ sealed class BarController : ApplicationContext
             for (int i = 0; i &lt; players.Length &amp;&amp; found.Length == 0; i++)
             {
                 Process[] procs = Process.GetProcessesByName(players[i]);
-                for (int j = 0; j &lt; procs.Length; j++)
+                try
                 {
-                    try
+                    for (int j = 0; j &lt; procs.Length; j++)
                     {
-                        string t = (procs[j].MainWindowTitle ?? "").Trim();
-                        if (t.Length &gt; 0 &amp;&amp; !string.Equals(t, "Spotify", StringComparison.OrdinalIgnoreCase)
-                            &amp;&amp; !string.Equals(t, "Spotify Free", StringComparison.OrdinalIgnoreCase)
-                            &amp;&amp; !string.Equals(t, "Spotify Premium", StringComparison.OrdinalIgnoreCase)
-                            &amp;&amp; !string.Equals(t, "VLC media player", StringComparison.OrdinalIgnoreCase))
+                        try
                         {
-                            found = t.Replace(" - VLC media player", "");
-                            break;
+                            string t = (procs[j].MainWindowTitle ?? "").Trim();
+                            if (t.Length &gt; 0 &amp;&amp; !string.Equals(t, "Spotify", StringComparison.OrdinalIgnoreCase)
+                                &amp;&amp; !string.Equals(t, "Spotify Free", StringComparison.OrdinalIgnoreCase)
+                                &amp;&amp; !string.Equals(t, "Spotify Premium", StringComparison.OrdinalIgnoreCase)
+                                &amp;&amp; !string.Equals(t, "VLC media player", StringComparison.OrdinalIgnoreCase))
+                            {
+                                found = t.Replace(" - VLC media player", "");
+                                break;
+                            }
                         }
+                        catch { }
                     }
-                    catch { }
-                    finally { try { procs[j].Dispose(); } catch { } }
+                }
+                finally
+                {
+                    for (int j = 0; j &lt; procs.Length; j++) { try { procs[j].Dispose(); } catch { } }
                 }
             }
             if (found.Length == 0)
@@ -7239,21 +7303,27 @@ sealed class BarController : ApplicationContext
                 for (int i = 0; i &lt; browsers.Length &amp;&amp; found.Length == 0; i++)
                 {
                     Process[] procs = Process.GetProcessesByName(browsers[i]);
-                    for (int j = 0; j &lt; procs.Length; j++)
+                    try
                     {
-                        try
+                        for (int j = 0; j &lt; procs.Length; j++)
                         {
-                            string t = (procs[j].MainWindowTitle ?? "").Trim();
-                            if (t.IndexOf("YouTube Music", StringComparison.OrdinalIgnoreCase) &gt;= 0
-                                || t.IndexOf(" - YouTube", StringComparison.OrdinalIgnoreCase) &gt;= 0
-                                || t.IndexOf("SoundCloud", StringComparison.OrdinalIgnoreCase) &gt;= 0)
+                            try
                             {
-                                found = Regex.Replace(t, @"\s*-\s*(YouTube Music|YouTube|Google Chrome|Mozilla Firefox|Brave|Microsoft Edge).*$", "", RegexOptions.IgnoreCase).Trim();
-                                if (found.Length &gt; 0) break;
+                                string t = (procs[j].MainWindowTitle ?? "").Trim();
+                                if (t.IndexOf("YouTube Music", StringComparison.OrdinalIgnoreCase) &gt;= 0
+                                    || t.IndexOf(" - YouTube", StringComparison.OrdinalIgnoreCase) &gt;= 0
+                                    || t.IndexOf("SoundCloud", StringComparison.OrdinalIgnoreCase) &gt;= 0)
+                                {
+                                    found = Regex.Replace(t, @"\s*-\s*(YouTube Music|YouTube|Google Chrome|Mozilla Firefox|Brave|Microsoft Edge).*$", "", RegexOptions.IgnoreCase).Trim();
+                                    if (found.Length &gt; 0) break;
+                                }
                             }
+                            catch { }
                         }
-                        catch { }
-                        finally { try { procs[j].Dispose(); } catch { } }
+                    }
+                    finally
+                    {
+                        for (int j = 0; j &lt; procs.Length; j++) { try { procs[j].Dispose(); } catch { } }
                     }
                 }
             }
@@ -7335,22 +7405,39 @@ sealed class BarController : ApplicationContext
                             }
                         }
 
-                        WeatherTemp = tempC + "\u00B0";
-                        WeatherIcon = PickWeatherGlyph(condText, isDay != 0);
-                        WeatherLocation = city;
-                        WeatherCondition = condText;
-                        WeatherFeels = feelsC + "\u00B0C";
-                        WeatherHumidity = hum + "%";
-                        WeatherWind = wind + " km/h";
-                        WeatherRain = rain;
-                        WeatherHiLo = hilo;
-                        lastWeatherFetch = DateTime.UtcNow;
+                        string wTemp = tempC + "\u00B0";
+                        string wIcon = PickWeatherGlyph(condText, isDay != 0);
+                        string wLoc = city;
+                        string wCond = condText;
+                        string wFeels = feelsC + "\u00B0C";
+                        string wHum = hum + "%";
+                        string wWind = wind + " km/h";
+                        string wRain = rain;
+                        string wHiLo = hilo;
+                        DateTime wTime = DateTime.UtcNow;
 
                         BarForm first = null;
                         lock (barsLock) { if (bars.Count &gt; 0) first = bars[0]; }
                         if (!exiting &amp;&amp; first != null &amp;&amp; !first.IsDisposed &amp;&amp; first.IsHandleCreated)
                         {
-                            try { first.BeginInvoke(new MethodInvoker(delegate { RedrawAll(); })); } catch { }
+                            try
+                            {
+                                first.BeginInvoke(new MethodInvoker(delegate
+                                {
+                                    WeatherTemp = wTemp;
+                                    WeatherIcon = wIcon;
+                                    WeatherLocation = wLoc;
+                                    WeatherCondition = wCond;
+                                    WeatherFeels = wFeels;
+                                    WeatherHumidity = wHum;
+                                    WeatherWind = wWind;
+                                    WeatherRain = wRain;
+                                    WeatherHiLo = wHiLo;
+                                    lastWeatherFetch = wTime;
+                                    RedrawAll();
+                                }));
+                            }
+                            catch { }
                         }
                     }
                 }
@@ -7741,7 +7828,9 @@ sealed class BarForm : Form
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string lpString);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref RECT pvParam, uint fWinIni);
+    static readonly int WM_TASKBARCREATED = (int)RegisterWindowMessage("TaskbarCreated");
 
     readonly BarController ctrl;
     readonly Screen screen;
@@ -7918,7 +8007,7 @@ sealed class BarForm : Form
     {
         if (registered &amp;&amp; IsHandleCreated)
         {
-            if (usedSpiWorkArea &amp;&amp; !HasExplorerShell())
+            if (usedSpiWorkArea)
             {
                 Rectangle b = screen.Bounds;
                 RECT full = new RECT { left = b.Left, top = b.Top, right = b.Right, bottom = b.Bottom };
@@ -7950,6 +8039,14 @@ sealed class BarForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (WM_TASKBARCREATED != 0 &amp;&amp; m.Msg == WM_TASKBARCREATED)
+        {
+            registered = false;
+            usedSpiWorkArea = false;
+            RegisterAppBar();
+            PositionAppBar();
+            return;
+        }
         if (m.Msg == CALLBACK_MSG &amp;&amp; m.WParam.ToInt32() == ABN_POSCHANGED)
         {
             PositionAppBar();
@@ -8254,10 +8351,21 @@ sealed class BarForm : Form
         // Weather readout (shares YASB_WEATHER_API_KEY / Set-Weather.ps1; hidden if no key set)
         if (ctrl.WeatherEnabled &amp;&amp; !string.IsNullOrEmpty(ctrl.WeatherTemp))
         {
-            string wt = ctrl.WeatherIcon + " " + ctrl.WeatherTemp;
-            int wtW = TextRenderer.MeasureText(g, wt, fText).Width + S(14);
+            int icoW = S(18);
+            int tmpW = TextRenderer.MeasureText(g, ctrl.WeatherTemp, fText).Width + S(4);
+            int wtW = icoW + tmpW + S(10);
             rx -= wtW;
-            DrawZone(g, t, new Rectangle(rx, 0, wtW, H), "weather", wt, fText, t.Accent, false, false, -1);
+            Rectangle wr = new Rectangle(rx, 0, wtW, H);
+            zones.Add(new HitZone { Rect = wr, Id = "weather", WorkspaceIdx = -1 });
+            if (hoveredId == "weather")
+            {
+                using (SolidBrush br = new SolidBrush(t.Hover))
+                    g.FillRectangle(br, wr.X + 1, wr.Y + 2, Math.Max(1, wr.Width - 2), Math.Max(1, wr.Height - 4));
+            }
+            TextRenderer.DrawText(g, ctrl.WeatherIcon, fIcon, new Rectangle(wr.X + S(4), wr.Y, icoW, wr.Height), t.Accent,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, ctrl.WeatherTemp, fText, new Rectangle(wr.X + S(4) + icoW, wr.Y, tmpW, wr.Height), t.Accent,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             rx -= S(4);
         }
 
@@ -8477,16 +8585,20 @@ static class PopupPlacement
 sealed class BarCalendarForm : Form
 {
     readonly BarController ctrl;
+    readonly float k;
     DateTime viewMonth;
     Label monthLbl;
     Panel gridPanel;
     readonly Font fTitle, fBody, fSmall;
+
+    int S(int px) { return (int)Math.Round(px * k); }
 
     public BarCalendarForm(BarController controller, Point anchor, Screen scr)
     {
         ctrl = controller;
         viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         BarTheme t = ctrl.Theme;
+        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -8494,7 +8606,7 @@ sealed class BarCalendarForm : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = t.Bg;
         ForeColor = t.Fg;
-        Size = new Size(276, 254);
+        Size = new Size(S(276), S(254));
         Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
         KeyPreview = true;
         DoubleBuffered = true;
@@ -8511,7 +8623,7 @@ sealed class BarCalendarForm : Form
         KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
         Deactivate += delegate { Close(); };
 
-        Button prevBtn = MakeNavBtn("\u25C0", new Point(10, 10), t);
+        Button prevBtn = MakeNavBtn("\u25C0", new Point(S(10), S(10)), t);
         prevBtn.Click += delegate { viewMonth = viewMonth.AddMonths(-1); RebuildGrid(); };
         Controls.Add(prevBtn);
 
@@ -8520,21 +8632,21 @@ sealed class BarCalendarForm : Form
         monthLbl.ForeColor = t.Fg;
         monthLbl.BackColor = Color.Transparent;
         monthLbl.TextAlign = ContentAlignment.MiddleCenter;
-        monthLbl.SetBounds(40, 10, 140, 26);
+        monthLbl.SetBounds(S(40), S(10), S(140), S(26));
         Controls.Add(monthLbl);
 
-        Button nextBtn = MakeNavBtn("\u25B6", new Point(182, 10), t);
+        Button nextBtn = MakeNavBtn("\u25B6", new Point(S(182), S(10)), t);
         nextBtn.Click += delegate { viewMonth = viewMonth.AddMonths(1); RebuildGrid(); };
         Controls.Add(nextBtn);
 
-        Button todayBtn = MakeNavBtn("Today", new Point(214, 10), t);
-        todayBtn.Width = 52;
+        Button todayBtn = MakeNavBtn("Today", new Point(S(214), S(10)), t);
+        todayBtn.Width = S(52);
         todayBtn.Click += delegate { viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1); RebuildGrid(); };
         Controls.Add(todayBtn);
 
         gridPanel = new Panel();
         gridPanel.BackColor = t.Bg;
-        gridPanel.SetBounds(10, 44, 256, 200);
+        gridPanel.SetBounds(S(10), S(44), S(256), S(200));
         Controls.Add(gridPanel);
 
         RebuildGrid();
@@ -8550,7 +8662,7 @@ sealed class BarCalendarForm : Form
         b.FlatAppearance.MouseOverBackColor = t.Hover;
         b.BackColor = t.Bg2;
         b.ForeColor = t.Fg;
-        b.SetBounds(loc.X, loc.Y, 26, 26);
+        b.SetBounds(loc.X, loc.Y, S(26), S(26));
         b.TabStop = false;
         return b;
     }
@@ -8559,11 +8671,15 @@ sealed class BarCalendarForm : Form
     {
         BarTheme t = ctrl.Theme;
         monthLbl.Text = viewMonth.ToString("MMMM yyyy");
+        gridPanel.SuspendLayout();
+        Control[] old = new Control[gridPanel.Controls.Count];
+        gridPanel.Controls.CopyTo(old, 0);
         gridPanel.Controls.Clear();
+        for (int i = 0; i &lt; old.Length; i++) old[i].Dispose();
 
         string[] hdr = new string[] { "Wk", "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
-        int cellW = 32;
-        int cellH = 26;
+        int cellW = S(32);
+        int cellH = S(26);
         for (int c = 0; c &lt; 8; c++)
         {
             Label l = new Label();
@@ -8571,7 +8687,7 @@ sealed class BarCalendarForm : Form
             l.Font = fSmall;
             l.ForeColor = (c == 0) ? t.Sub : t.Accent;
             l.TextAlign = ContentAlignment.MiddleCenter;
-            l.SetBounds(c * cellW, 0, cellW, 22);
+            l.SetBounds(c * cellW, 0, cellW, S(22));
             gridPanel.Controls.Add(l);
         }
 
@@ -8582,7 +8698,7 @@ sealed class BarCalendarForm : Form
 
         for (int row = 0; row &lt; 6; row++)
         {
-            int y = 24 + row * cellH;
+            int y = S(24) + row * cellH;
             int wk = cal.GetWeekOfYear(cur.AddDays(3), System.Globalization.CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday);
             Label wl = new Label();
             wl.Text = wk.ToString();
@@ -8602,11 +8718,12 @@ sealed class BarCalendarForm : Form
                 dl.TextAlign = ContentAlignment.MiddleCenter;
                 dl.BackColor = isToday ? t.Accent : t.Bg;
                 dl.ForeColor = isToday ? t.Bg : (inMonth ? t.Fg : t.Sub);
-                dl.SetBounds((col + 1) * cellW + 2, y + 1, cellW - 4, cellH - 2);
+                dl.SetBounds((col + 1) * cellW + S(2), y + S(1), cellW - S(4), cellH - S(2));
                 gridPanel.Controls.Add(dl);
                 cur = cur.AddDays(1);
             }
         }
+        gridPanel.ResumeLayout();
     }
 
     protected override void Dispose(bool disposing)
@@ -8618,18 +8735,29 @@ sealed class BarCalendarForm : Form
 
 sealed class BarWeatherForm : Form
 {
+    readonly Font fLoc, fBtn, fBig, fDet;
+
     public BarWeatherForm(BarController ctrl, Point anchor, Screen scr)
     {
         BarTheme t = ctrl.Theme;
+        float k;
+        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
+        Func&lt;int, int&gt; S = delegate(int px) { return (int)Math.Round(px * k); };
+
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
         BackColor = t.Bg;
         ForeColor = t.Fg;
-        Size = new Size(256, 178);
+        Size = new Size(S(256), S(178));
         Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
         KeyPreview = true;
+
+        fLoc = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        fBtn = new Font("Segoe UI", 8f, FontStyle.Bold);
+        fBig = new Font("Segoe UI", 12.5f, FontStyle.Bold);
+        fDet = new Font("Segoe UI", 8.8f, FontStyle.Regular);
 
         Paint += delegate(object s, PaintEventArgs pe)
         {
@@ -8641,28 +8769,28 @@ sealed class BarWeatherForm : Form
 
         Label loc = new Label();
         loc.Text = string.IsNullOrEmpty(ctrl.WeatherLocation) ? "Weather" : ctrl.WeatherLocation;
-        loc.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
+        loc.Font = fLoc;
         loc.ForeColor = t.Accent;
-        loc.SetBounds(14, 12, 165, 22);
+        loc.SetBounds(S(14), S(12), S(165), S(22));
         Controls.Add(loc);
 
         Button refBtn = new Button();
         refBtn.Text = "Refresh";
-        refBtn.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
+        refBtn.Font = fBtn;
         refBtn.FlatStyle = FlatStyle.Flat;
         refBtn.FlatAppearance.BorderColor = t.Border;
         refBtn.BackColor = t.Bg2;
         refBtn.ForeColor = t.Fg;
-        refBtn.SetBounds(184, 10, 60, 24);
+        refBtn.SetBounds(S(184), S(10), S(60), S(24));
         refBtn.TabStop = false;
         refBtn.Click += delegate { ctrl.TriggerWeatherFetch(true); Close(); };
         Controls.Add(refBtn);
 
         Label big = new Label();
         big.Text = ctrl.WeatherTemp + "  " + ctrl.WeatherCondition;
-        big.Font = new Font("Segoe UI", 12.5f, FontStyle.Bold);
+        big.Font = fBig;
         big.ForeColor = t.Fg;
-        big.SetBounds(14, 42, 228, 28);
+        big.SetBounds(S(14), S(42), S(228), S(28));
         Controls.Add(big);
 
         string details = "Feels like: " + ctrl.WeatherFeels
@@ -8671,18 +8799,30 @@ sealed class BarWeatherForm : Form
             + "\nHumidity: " + ctrl.WeatherHumidity + "   Wind: " + ctrl.WeatherWind;
         Label det = new Label();
         det.Text = details;
-        det.Font = new Font("Segoe UI", 8.8f, FontStyle.Regular);
+        det.Font = fDet;
         det.ForeColor = t.Sub;
-        det.SetBounds(14, 78, 228, 86);
+        det.SetBounds(S(14), S(78), S(228), S(86));
         Controls.Add(det);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { fLoc.Dispose(); fBtn.Dispose(); fBig.Dispose(); fDet.Dispose(); }
+        base.Dispose(disposing);
     }
 }
 
 sealed class BarHomeForm : Form
 {
+    readonly Font fItem;
+
     public BarHomeForm(BarController ctrl, Point anchor, Screen scr)
     {
         BarTheme t = ctrl.Theme;
+        float k;
+        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
+        Func&lt;int, int&gt; S = delegate(int px) { return (int)Math.Round(px * k); };
+
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string[,] items = new string[,]
         {
@@ -8700,10 +8840,12 @@ sealed class BarHomeForm : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = t.Bg;
         ForeColor = t.Fg;
-        int rowH = 32;
-        Size = new Size(196, items.GetLength(0) * rowH + 14);
+        int rowH = S(32);
+        int pad = S(6);
+        Size = new Size(S(204), items.GetLength(0) * rowH + S(14));
         Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
         KeyPreview = true;
+        fItem = new Font("Segoe UI", 9f, FontStyle.Regular);
 
         Paint += delegate(object s, PaintEventArgs pe)
         {
@@ -8720,13 +8862,13 @@ sealed class BarHomeForm : Form
             Button b = new Button();
             b.Text = "  " + label;
             b.TextAlign = ContentAlignment.MiddleLeft;
-            b.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            b.Font = fItem;
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = t.Hover;
             b.BackColor = t.Bg;
             b.ForeColor = (target == "MENU") ? t.Accent : t.Fg;
-            b.SetBounds(6, 7 + i * rowH, Width - 12, rowH);
+            b.SetBounds(pad, S(7) + i * rowH, Width - pad * 2, rowH);
             b.TabStop = false;
             b.Click += delegate
             {
@@ -8736,6 +8878,12 @@ sealed class BarHomeForm : Form
             };
             Controls.Add(b);
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { fItem.Dispose(); }
+        base.Dispose(disposing);
     }
 }
 </File>
@@ -8781,15 +8929,29 @@ static class QuickSettingsApp
         }
         if (startTab == "noti") startTab = "notifications";
 
+        string closeName = "Local\\Win11MagicQuickSettingsClose";
         bool fresh;
         using (Mutex m = new Mutex(true, "Local\\Win11MagicQuickSettings", out fresh))
         {
-            if (!fresh) return;
+            if (!fresh)
+            {
+                try
+                {
+                    EventWaitHandle ev = EventWaitHandle.OpenExisting(closeName);
+                    ev.Set();
+                    ev.Dispose();
+                }
+                catch { }
+                return;
+            }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
-            Application.Run(new QuickSettingsForm(dir, startTab));
+            using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
+            {
+                Application.Run(new QuickSettingsForm(dir, startTab, closeEv));
+            }
         }
     }
 }
@@ -8953,8 +9115,9 @@ sealed class QuickSettingsForm : Form
     Button pwConnectBtn;
     string pendingSsid = "";
     bool suppressDeactivate;
+    System.Windows.Forms.Timer closeWatch;
 
-    public QuickSettingsForm(string dir, string startTab)
+    public QuickSettingsForm(string dir, string startTab, EventWaitHandle closeEv)
     {
         scriptsDir = dir;
         stateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".config\desktop-theme");
@@ -8998,6 +9161,10 @@ sealed class QuickSettingsForm : Form
         KeyDown += OnKeyDownForm;
         Deactivate += delegate { if (!suppressDeactivate) CloseWithStamp(); };
         Shown += delegate { QuickSettingsApp.SetForegroundWindow(Handle); Activate(); };
+        closeWatch = new System.Windows.Forms.Timer();
+        closeWatch.Interval = 50;
+        closeWatch.Tick += delegate { if (closeEv != null &amp;&amp; closeEv.WaitOne(0)) CloseWithStamp(); };
+        closeWatch.Start();
     }
 
     int S(int px) { return (int)Math.Round(px * k); }
@@ -9087,13 +9254,34 @@ sealed class QuickSettingsForm : Form
     void ReadLocalStates()
     {
         dndOn = File.Exists(Path.Combine(notifyDir, "dnd-on"));
-        try
+    }
+
+    static List&lt;string&gt; ExtractJsonObjects(string raw)
+    {
+        List&lt;string&gt; objs = new List&lt;string&gt;();
+        if (string.IsNullOrEmpty(raw)) return objs;
+        bool inStr = false, esc = false;
+        int depth = 0, start = -1;
+        for (int i = 0; i &lt; raw.Length; i++)
         {
-            string outp = RunCapture("powercfg.exe", "/getactivescheme", 2500);
-            perfOn = outp.IndexOf("Ultimate", StringComparison.OrdinalIgnoreCase) &gt;= 0 ||
-                     outp.IndexOf("High performance", StringComparison.OrdinalIgnoreCase) &gt;= 0;
+            char c = raw[i];
+            if (inStr)
+            {
+                if (esc) { esc = false; continue; }
+                if (c == '\\') { esc = true; continue; }
+                if (c == '"') inStr = false;
+                continue;
+            }
+            if (c == '"') { inStr = true; continue; }
+            if (c == '{') { if (depth == 0) start = i + 1; depth++; }
+            else if (c == '}')
+            {
+                depth--;
+                if (depth == 0 &amp;&amp; start &gt;= 0) { objs.Add(raw.Substring(start, i - start)); start = -1; }
+                if (depth &lt; 0) depth = 0;
+            }
         }
-        catch { }
+        return objs;
     }
 
     void LoadNotifications()
@@ -9105,9 +9293,10 @@ sealed class QuickSettingsForm : Form
             if (File.Exists(nf))
             {
                 string raw = File.ReadAllText(nf, Encoding.UTF8);
-                foreach (Match m in Regex.Matches(raw, "\\{([^}]*)\\}"))
+                List&lt;string&gt; objs = ExtractJsonObjects(raw);
+                for (int i = 0; i &lt; objs.Count; i++)
                 {
-                    string b = m.Groups[1].Value;
+                    string b = objs[i];
                     NoteItem it = new NoteItem
                     {
                         Id = JsonField(b, "id"),
@@ -9134,8 +9323,22 @@ sealed class QuickSettingsForm : Form
 
     void StartBackgroundScans()
     {
+        ThreadPool.QueueUserWorkItem(delegate { ScanPowerPlan(); });
         ThreadPool.QueueUserWorkItem(delegate { ScanWifi(); });
         ThreadPool.QueueUserWorkItem(delegate { ScanBluetooth(); });
+    }
+
+    void ScanPowerPlan()
+    {
+        bool perf = false;
+        try
+        {
+            string outp = RunCapture("powercfg.exe", "/getactivescheme", 2500);
+            perf = outp.IndexOf("Ultimate", StringComparison.OrdinalIgnoreCase) &gt;= 0 ||
+                   outp.IndexOf("High performance", StringComparison.OrdinalIgnoreCase) &gt;= 0;
+        }
+        catch { }
+        SafeUi(delegate { perfOn = perf; Invalidate(); });
     }
 
     void ScanWifi()
@@ -9211,26 +9414,31 @@ sealed class QuickSettingsForm : Form
         try
         {
             string ps = "$ErrorActionPreference='SilentlyContinue'; " +
-                        "$d = Get-PnpDevice -Class Bluetooth | Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch 'Adapter|Enumerator|RFCOMM|Protocol|Radio|Transport' }; " +
+                        "$all = @(Get-PnpDevice -Class Bluetooth); " +
+                        "$rOn = [bool]($all | Where-Object { $_.Status -eq 'OK' -and $_.FriendlyName -match 'Adapter|Radio|Bluetooth|Intel|Realtek|MediaTek|Qualcomm' }); " +
+                        "Write-Output ('RADIO|' + ([int]$rOn)); " +
+                        "$d = $all | Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch 'Adapter|Enumerator|RFCOMM|Protocol|Radio|Transport|Generic Bluetooth' }; " +
                         "foreach ($x in $d) { $ok = ($x.Status -eq 'OK'); Write-Output (([int]$ok).ToString() + '|' + $x.FriendlyName) }";
-            string res = RunCapture("powershell.exe", "-NoProfile -Command \"" + ps + "\"", 5000);
+            string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(ps));
+            string res = RunCapture("powershell.exe", "-NoProfile -EncodedCommand " + enc, 5000);
             HashSet&lt;string&gt; seen = new HashSet&lt;string&gt;(StringComparer.OrdinalIgnoreCase);
             foreach (string line in res.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
                 int sep = line.IndexOf('|');
                 if (sep &lt;= 0) continue;
-                bool ok = line.Substring(0, sep).Trim() == "1";
-                string nm = line.Substring(sep + 1).Trim();
-                if (nm.Length == 0 || !seen.Add(nm)) continue;
+                string head = line.Substring(0, sep).Trim();
+                string tail = line.Substring(sep + 1).Trim();
+                if (head == "RADIO") { radioOn = (tail == "1"); continue; }
+                bool ok = head == "1";
+                if (tail.Length == 0 || !seen.Add(tail)) continue;
                 if (ok) { connCount++; radioOn = true; }
-                devs.Add(new BtDevice { Name = nm, Connected = ok });
+                devs.Add(new BtDevice { Name = tail, Connected = ok });
             }
             devs.Sort(delegate(BtDevice a, BtDevice b)
             {
                 if (a.Connected != b.Connected) return a.Connected ? -1 : 1;
                 return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
             });
-            if (devs.Count &gt; 0) radioOn = true;
         }
         catch { }
 
@@ -9261,12 +9469,17 @@ sealed class QuickSettingsForm : Form
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         psi.RedirectStandardOutput = true;
-        psi.RedirectStandardError = true;
+        psi.RedirectStandardError = false;
         using (Process p = Process.Start(psi))
         {
-            string s = p.StandardOutput.ReadToEnd();
-            p.WaitForExit(timeoutMs);
-            return s ?? "";
+            if (p == null) return "";
+            System.Threading.Tasks.Task&lt;string&gt; t = p.StandardOutput.ReadToEndAsync();
+            if (!p.WaitForExit(timeoutMs))
+            {
+                try { p.Kill(); } catch { }
+                return "";
+            }
+            return t.Wait(1000) ? (t.Result ?? "") : "";
         }
     }
 
@@ -9323,7 +9536,7 @@ sealed class QuickSettingsForm : Form
         ThreadPool.QueueUserWorkItem(delegate
         {
             string profiles = RunCapture("netsh.exe", "wlan show profiles", 3000);
-            bool saved = profiles.IndexOf(": " + net.Ssid, StringComparison.OrdinalIgnoreCase) &gt;= 0;
+            bool saved = Regex.IsMatch(profiles, @":\s*" + Regex.Escape(net.Ssid) + @"\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
             bool isOpen = (net.Auth ?? "").IndexOf("Open", StringComparison.OrdinalIgnoreCase) &gt;= 0;
             if (saved || isOpen)
             {
@@ -9360,6 +9573,7 @@ sealed class QuickSettingsForm : Form
         Invalidate();
         ThreadPool.QueueUserWorkItem(delegate
         {
+            string tmp = Path.Combine(Path.GetTempPath(), "w11m-wifi-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
                 string escSsid = XmlEsc(ssid);
@@ -9370,14 +9584,13 @@ sealed class QuickSettingsForm : Form
                     "&lt;authEncryption&gt;&lt;authentication&gt;WPA2PSK&lt;/authentication&gt;&lt;encryption&gt;AES&lt;/encryption&gt;&lt;useOneX&gt;false&lt;/useOneX&gt;&lt;/authEncryption&gt;" +
                     "&lt;sharedKey&gt;&lt;keyType&gt;passPhrase&lt;/keyType&gt;&lt;protected&gt;false&lt;/protected&gt;&lt;keyMaterial&gt;" + escPw + "&lt;/keyMaterial&gt;&lt;/sharedKey&gt;" +
                     "&lt;/security&gt;&lt;/MSM&gt;&lt;/WLANProfile&gt;";
-                string tmp = Path.Combine(Path.GetTempPath(), "w11m-wifi.xml");
                 File.WriteAllText(tmp, xml, Encoding.UTF8);
-                RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=all", 3000);
-                try { File.Delete(tmp); } catch { }
+                RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=current", 3000);
                 RunCapture("netsh.exe", "wlan connect name=\"" + ssid.Replace("\"", "") + "\"", 4000);
                 Thread.Sleep(1800);
             }
             catch { }
+            finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
             ScanWifi();
             SafeUi(delegate { statusMsg = ""; Invalidate(); });
         });
@@ -9385,6 +9598,7 @@ sealed class QuickSettingsForm : Form
 
     static void AddOpenWifiProfile(string ssid)
     {
+        string tmp = Path.Combine(Path.GetTempPath(), "w11m-wifi-open-" + Guid.NewGuid().ToString("N") + ".xml");
         try
         {
             string escSsid = XmlEsc(ssid);
@@ -9393,12 +9607,11 @@ sealed class QuickSettingsForm : Form
                 "&lt;connectionType&gt;ESS&lt;/connectionType&gt;&lt;connectionMode&gt;manual&lt;/connectionMode&gt;&lt;MSM&gt;&lt;security&gt;" +
                 "&lt;authEncryption&gt;&lt;authentication&gt;open&lt;/authentication&gt;&lt;encryption&gt;none&lt;/encryption&gt;&lt;useOneX&gt;false&lt;/useOneX&gt;&lt;/authEncryption&gt;" +
                 "&lt;/security&gt;&lt;/MSM&gt;&lt;/WLANProfile&gt;";
-            string tmp = Path.Combine(Path.GetTempPath(), "w11m-wifi-open.xml");
             File.WriteAllText(tmp, xml, Encoding.UTF8);
-            RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=all", 3000);
-            try { File.Delete(tmp); } catch { }
+            RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=current", 3000);
         }
         catch { }
+        finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
     }
 
     static string XmlEsc(string s)
@@ -9641,11 +9854,11 @@ sealed class QuickSettingsForm : Form
         int sx = strip.X + S(8);
         int cy = strip.Y + S(6);
         int bh = S(28);
-        DrawChip(g, new Rectangle(sx, cy, S(34), bh), "vol-mute", "\uf028", false); sx += S(38);
+        DrawIconChip(g, new Rectangle(sx, cy, S(34), bh), "vol-mute", "\uf028", ""); sx += S(38);
         DrawChip(g, new Rectangle(sx, cy, S(30), bh), "vol-down", "-", false); sx += S(34);
         DrawChip(g, new Rectangle(sx, cy, S(30), bh), "vol-up", "+", false); sx += S(36);
         DrawChip(g, new Rectangle(sx, cy, S(78), bh), "vol-mixer", "Audio", false); sx += S(84);
-        DrawChip(g, new Rectangle(sx, cy, strip.Right - sx - S(8), bh), "brightness", "\U000F00E0  Brightness", false);
+        DrawIconChip(g, new Rectangle(sx, cy, strip.Right - sx - S(8), bh), "brightness", "\U000F00E0", "Brightness");
         y += strip.Height + S(12);
 
         // ---- 4. Integrated Drawer Tabs: Wi-Fi | Bluetooth | Notifications
@@ -9696,6 +9909,29 @@ sealed class QuickSettingsForm : Form
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         TextRenderer.DrawText(g, sub, fSmall, new Rectangle(r.X + S(42), r.Y + S(26), r.Width - S(48), S(16)), fgSub,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+
+    void DrawIconChip(Graphics g, Rectangle r, string act, string glyph, string label)
+    {
+        AddHit(r, act, "");
+        bool hov = IsHov(act, "");
+        Color fg = hov ? th.Accent : th.Fg;
+        FillRounded(g, r, S(6), hov ? th.Hover : th.Bg, null);
+        if (string.IsNullOrEmpty(label))
+        {
+            TextRenderer.DrawText(g, glyph, fIcon, r, fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+        else
+        {
+            int iw = S(20);
+            int tw = TextRenderer.MeasureText(g, label, fSmall).Width;
+            int sx = r.X + Math.Max(S(4), (r.Width - iw - tw) / 2);
+            TextRenderer.DrawText(g, glyph, fIcon, new Rectangle(sx, r.Y, iw, r.Height), fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, label, fSmall, new Rectangle(sx + iw, r.Y, r.Right - (sx + iw) - S(4), r.Height), fg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
     }
 
     void DrawChip(Graphics g, Rectangle r, string act, string label, bool accent)
@@ -9843,6 +10079,7 @@ sealed class QuickSettingsForm : Form
     {
         if (disposing)
         {
+            if (closeWatch != null) { closeWatch.Stop(); closeWatch.Dispose(); closeWatch = null; }
             if (fTitle != null) fTitle.Dispose();
             if (fBold != null) fBold.Dispose();
             if (fText != null) fText.Dispose();
@@ -10112,7 +10349,10 @@ sealed class ShellController : ApplicationContext
                     if (string.IsNullOrEmpty(cmd)) continue;
                     string lower = cmd.ToLowerInvariant();
                     if (lower.Contains("customsetup") || lower.Contains("firstlogon.ps1")) continue;
-                    RunHidden("cmd.exe", "/c " + cmd);
+                    string runCmd = cmd.Trim();
+                    while (runCmd.StartsWith("!") || runCmd.StartsWith("*")) runCmd = runCmd.Substring(1).TrimStart();
+                    if (runCmd.Length == 0) continue;
+                    RunHidden("cmd.exe", "/c \"" + runCmd + "\"");
                 }
             }
         }
@@ -10235,7 +10475,12 @@ sealed class ShellController : ApplicationContext
 
     static bool IsProcessRunning(string name)
     {
-        try { return Process.GetProcessesByName(name).Length &gt; 0; }
+        try
+        {
+            Process[] ps = Process.GetProcessesByName(name);
+            try { return ps.Length &gt; 0; }
+            finally { for (int i = 0; i &lt; ps.Length; i++) { try { ps[i].Dispose(); } catch { } } }
+        }
         catch { return false; }
     }
 
@@ -10431,6 +10676,7 @@ sealed class DesktopCanvasForm : Form
     const int WS_EX_NOACTIVATE = 0x08000000;
     const int WM_WINDOWPOSCHANGING = 0x0046;
     const int WM_MOUSEACTIVATE = 0x0021;
+    const int WM_SYSCOMMAND = 0x0112;
     const int MA_NOACTIVATE = 3;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -10487,6 +10733,7 @@ sealed class DesktopCanvasForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == WM_SYSCOMMAND) return;
         if (m.Msg == WM_MOUSEACTIVATE)
         {
             m.Result = new IntPtr(MA_NOACTIVATE);
@@ -10527,6 +10774,9 @@ sealed class DesktopCanvasForm : Form
 
 sealed class DesktopContextMenu : Form
 {
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    Font itemFont;
+
     public DesktopContextMenu(ShellController ctrl, Point screenPt)
     {
         ShellTheme t = ctrl.Theme;
@@ -10552,8 +10802,12 @@ sealed class DesktopContextMenu : Form
         StartPosition = FormStartPosition.Manual;
         BackColor = t.Bg;
         ForeColor = t.Fg;
-        int rowH = 30;
-        Size = new Size(216, items.GetLength(0) * rowH + 12);
+
+        double s = 1.0;
+        try { uint dpi = GetDpiForWindow(Handle); if (dpi &gt;= 96) s = dpi / 96.0; } catch { }
+        int rowH = (int)(30 * s);
+        int pad = (int)(6 * s);
+        Size = new Size((int)(224 * s), items.GetLength(0) * rowH + pad * 2);
 
         Rectangle wa = Screen.FromPoint(screenPt).WorkingArea;
         int x = Math.Min(screenPt.X, wa.Right - Width - 4);
@@ -10562,13 +10816,14 @@ sealed class DesktopContextMenu : Form
         if (y &lt; wa.Top + 4) y = wa.Top + 4;
         Location = new Point(x, y);
         KeyPreview = true;
+        itemFont = new Font("Segoe UI", (float)(9.0 * s), FontStyle.Regular, GraphicsUnit.Pixel);
 
-        Paint += delegate(object s, PaintEventArgs pe)
+        Paint += delegate(object sender, PaintEventArgs pe)
         {
             using (Pen p = new Pen(t.Border, 1))
                 pe.Graphics.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
         };
-        KeyDown += delegate(object s, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
+        KeyDown += delegate(object sender, KeyEventArgs ke) { if (ke.KeyCode == Keys.Escape) Close(); };
         Deactivate += delegate { Close(); };
 
         for (int i = 0; i &lt; items.GetLength(0); i++)
@@ -10580,13 +10835,13 @@ sealed class DesktopContextMenu : Form
             Button b = new Button();
             b.Text = "  " + label;
             b.TextAlign = ContentAlignment.MiddleLeft;
-            b.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            b.Font = itemFont;
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = t.Hover;
             b.BackColor = t.Bg;
             b.ForeColor = (i == 0 || i == items.GetLength(0) - 1) ? t.Accent : t.Fg;
-            b.SetBounds(6, 6 + i * rowH, Width - 12, rowH);
+            b.SetBounds(pad, pad + i * rowH, Width - pad * 2, rowH);
             b.TabStop = false;
             b.Click += delegate
             {
@@ -10597,6 +10852,12 @@ sealed class DesktopContextMenu : Form
             };
             Controls.Add(b);
         }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing &amp;&amp; itemFont != null) { itemFont.Dispose(); itemFont = null; }
+        base.Dispose(disposing);
     }
 }
 </File>
@@ -10658,6 +10919,34 @@ function Trim-ExplorerStub {
     }
 }
 
+function Start-ProcessLimited {
+    param([Parameter(Mandatory)][string]$FilePath, [string]$Arguments = '')
+    $isAdmin = $false
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $isAdmin = (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { }
+    if (-not $isAdmin) {
+        if ($Arguments) { Start-Process -FilePath $FilePath -ArgumentList $Arguments }
+        else { Start-Process -FilePath $FilePath }
+        return
+    }
+    try {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $taskName = 'Win11MagicShellRun_' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
+        $act = if ($Arguments) { New-ScheduledTaskAction -Execute $FilePath -Argument $Arguments } else { New-ScheduledTaskAction -Execute $FilePath }
+        $pr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+        Register-ScheduledTask -TaskName $taskName -TaskPath '\Custom\' -Action $act -Principal $pr -Settings $set -Force | Out-Null
+        Start-ScheduledTask -TaskPath '\Custom\' -TaskName $taskName
+        Start-Sleep -Milliseconds 350
+        Unregister-ScheduledTask -TaskPath '\Custom\' -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        return
+    } catch { }
+    if ($Arguments) { Start-Process -FilePath $FilePath -ArgumentList $Arguments }
+    else { Start-Process -FilePath $FilePath }
+}
+
 function Reload-Desktop {
     if (-not (Signal-Event 'Local\Win11MagicBarReload')) {
         if (Test-Path "$S\Set-Bar.ps1") { &amp; "$S\Set-Bar.ps1" -Reload | Out-Null }
@@ -10710,7 +10999,7 @@ if ($Mode -eq 'minimal') {
     Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
     if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-        Start-Process 'explorer.exe'
+        Start-ProcessLimited -FilePath 'explorer.exe'
         Start-Sleep -Milliseconds 900
     }
     Trim-ExplorerStub
@@ -10733,7 +11022,8 @@ if ($Mode -eq 'custom') {
     try { Set-ItemProperty -Path $hklmWinlogon -Name 'AutoRestartShell' -Value 0 -Type DWord -ErrorAction SilentlyContinue } catch { }
 
     if (-not (Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue)) {
-        Start-Process -FilePath $shellExe
+        $shellArgs = if (Get-Process -Name 'komorebi' -ErrorAction SilentlyContinue) { '--canvas-only' } else { '' }
+        Start-ProcessLimited -FilePath $shellExe -Arguments $shellArgs
         Start-Sleep -Milliseconds 600
     } else {
         Signal-Event 'Local\Win11MagicShellReload' | Out-Null
@@ -10759,7 +11049,7 @@ Start-Sleep -Milliseconds 250
 Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
 if (-not (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-    Start-Process 'explorer.exe'
+    Start-ProcessLimited -FilePath 'explorer.exe'
     Start-Sleep -Milliseconds 800
 }
 foreach ($ex in @(Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
@@ -10789,9 +11079,12 @@ if (Get-Process -Name 'Win11 Magic Install Shell' -ErrorAction SilentlyContinue)
     try {
         $qDir = Join-Path $env:LOCALAPPDATA 'Win11MagicShell\launch'
         New-Item -ItemType Directory -Force -Path $qDir | Out-Null
-        $req = Join-Path $qDir ("{0}.req" -f [Guid]::NewGuid().ToString('N'))
+        $id = [Guid]::NewGuid().ToString('N')
+        $tmp = Join-Path $qDir "$id.tmp"
+        $req = Join-Path $qDir "$id.req"
         $content = if ($Arguments) { "$Target`r`n$Arguments`r`n" } else { "$Target`r`n" }
-        [IO.File]::WriteAllText($req, $content, $utf8NoBom)
+        [IO.File]::WriteAllText($tmp, $content, $utf8NoBom)
+        Move-Item -LiteralPath $tmp -Destination $req -Force
         try {
             $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicShellLaunch')
             [void]$ev.Set()
@@ -10808,10 +11101,35 @@ if (-not $isAdmin) {
     exit 0
 }
 
-# Elevated &amp; Explorer is running (Classic Explorer mode)
-if (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue) {
-    if ($Arguments) { Start-Process -FilePath $Target -ArgumentList $Arguments }
-    else { Start-Process 'explorer.exe' -ArgumentList "`"$Target`"" }
+# Elevated: run unelevated via a one-shot Limited scheduled task (works for exes, .lnk, URIs, and args without elevation!)
+$isExe = $Target -match '\.(exe|com|bat|cmd)$' -and (Test-Path -LiteralPath $Target)
+try {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $taskName = 'Win11MagicLaunch_' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    if ($isExe) {
+        $act = if ($Arguments) { New-ScheduledTaskAction -Execute $Target -Argument $Arguments } else { New-ScheduledTaskAction -Execute $Target }
+    } else {
+        # For .lnk, folders, or URIs (ms-settings:, https:, etc.), invoke via unelevated powershell Start-Process
+        $psCmd = if ($Arguments) {
+            "Start-Process -FilePath '$($Target.Replace("'", "''"))' -ArgumentList '$($Arguments.Replace("'", "''"))'"
+        } else {
+            "Start-Process -FilePath '$($Target.Replace("'", "''"))'"
+        }
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($psCmd))
+        $act = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand $enc"
+    }
+    $pr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    Register-ScheduledTask -TaskName $taskName -TaskPath '\Custom\' -Action $act -Principal $pr -Settings $set -Force | Out-Null
+    Start-ScheduledTask -TaskPath '\Custom\' -TaskName $taskName
+    Start-Sleep -Milliseconds 300
+    Unregister-ScheduledTask -TaskPath '\Custom\' -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    exit 0
+} catch { }
+
+# Fallback if Task Scheduler is unavailable
+if (-not $Arguments -and (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+    Start-Process 'explorer.exe' -ArgumentList "`"$Target`""
     exit 0
 }
 
@@ -10830,6 +11148,10 @@ if ($expanded -match '^[a-zA-Z][a-zA-Z0-9+.-]*:' -and $expanded -notmatch '^[a-z
     else { Start-Process $expanded }
     exit 0
 }
+
+# Prevent trailing backslash from escaping closing double quote in CLI arguments (e.g. "C:\")
+if ($expanded -match '^[a-zA-Z]:\\$') { $expanded = $expanded + '.' }
+elseif ($expanded.Length -gt 3) { $expanded = $expanded.TrimEnd('\') }
 
 # Folder -&gt; prefer Files app (zero explorer.exe)
 $filesExe = Join-Path $env:LOCALAPPDATA 'Files\Files.App.Launcher.exe'
@@ -11031,14 +11353,16 @@ function Ensure-NativeBarBuilt {
     return $exe
 }
 
-function Start-NativeBar([string]$edge) {
+function Start-NativeBar([string]$edge, [switch]$Fallback) {
     $exe = Ensure-NativeBarBuilt
     if (-not (Test-Path -LiteralPath $exe)) {
         Write-Host "Win11 Magic Install Bar.exe not found at $exe" -ForegroundColor Red
         return
     }
-    Update-BarShortcut $exe "--edge $edge"
-    Start-Unelevated $exe "--edge $edge" $yasbLnk
+    # For native-* layouts, omit --edge so Bar.exe reads bar-layout directly (preserving drag-to-edge across restarts)
+    $barArgs = if ($Fallback) { "--edge $edge" } else { '' }
+    Update-BarShortcut $exe $barArgs
+    Start-Unelevated $exe $barArgs $yasbLnk
 }
 
 function Apply-BarLayout([string]$name) {
@@ -11120,7 +11444,7 @@ function Apply-BarLayout([string]$name) {
         Write-Host "yasb.exe not found yet; falling back to native-$fallbackEdge (preserving $name for when YASB finishes installing)." -ForegroundColor Yellow
         Stop-NativeBar
         Start-Sleep -Milliseconds 200
-        Start-NativeBar $fallbackEdge
+        Start-NativeBar $fallbackEdge -Fallback
         Invoke-Retile
         Write-Host "Bar temporarily running on native-$fallbackEdge"
         return
@@ -11140,7 +11464,8 @@ if ($List) {
 
 if ($Toggle) {
     $cur = Get-CurrentLayout
-    if ($cur.StartsWith('native-')) {
+    $nativeRunning = [bool](Get-Process -Name 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    if ($cur.StartsWith('native-') -or $nativeRunning) {
         $hDir = Split-Path -Parent $hiddenFlag
         if (-not (Test-Path -LiteralPath $hDir)) { New-Item -ItemType Directory -Force -Path $hDir | Out-Null }
         if (Test-Path -LiteralPath $hiddenFlag) {
@@ -11168,9 +11493,11 @@ if ($Toggle) {
 
 if ($Reload) {
     $cur = Get-CurrentLayout
-    if ($cur.StartsWith('native-')) {
+    $nativeRunning = [bool](Get-Process -Name 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    if ($cur.StartsWith('native-') -or $nativeRunning) {
         if (-not (Signal-NamedEvent 'Local\Win11MagicBarReload')) {
-            Start-NativeBar ($cur.Substring(7))
+            $edge = if ($cur.StartsWith('native-')) { $cur.Substring(7) } elseif ($cur.EndsWith('-bottom')) { 'bottom' } else { 'top' }
+            Start-NativeBar $edge -Fallback:(-not $cur.StartsWith('native-'))
         }
     } else {
         $yasbc = Get-YasbcExe
@@ -11197,27 +11524,36 @@ if ($RelaunchDesktop) {
     if ($kc) {
         try { &amp; $kc stop | Out-Null } catch { }
         Start-Sleep -Milliseconds 350
-        Start-Process -FilePath $kc -ArgumentList 'start' -WindowStyle Hidden
+        Start-Unelevated 'conhost.exe' "--headless `"$kc`" start" (Join-Path $autoDir 'komorebi.lnk')
         Start-Sleep -Milliseconds 600
     }
 
     $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
-    if ($whkd) { Start-Process -FilePath $whkd -WindowStyle Hidden }
+    if (-not $whkd -and (Test-Path "$env:ProgramFiles\whkd\bin\whkd.exe")) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
+    if ($whkd) { Start-Unelevated 'conhost.exe' "--headless `"$whkd`"" (Join-Path $autoDir 'whkd.lnk') }
 
-    # Restart Notify-Bar.ps1 and Desktop-Shell.ps1
+    # Restart Notify-Bar.ps1 (unelevated) and Desktop-Shell.ps1 (elevated via scheduled task)
     $notifyPs = Join-Path $here 'Notify-Bar.ps1'
     if (Test-Path -LiteralPath $notifyPs) {
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*Notify-Bar.ps1*' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$notifyPs`""
+        Start-Unelevated 'conhost.exe' "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$notifyPs`"" (Join-Path $autoDir 'notify.lnk')
     }
     $shellPs = Join-Path $here 'Desktop-Shell.ps1'
     if (Test-Path -LiteralPath $shellPs) {
         Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*Desktop-Shell.ps1*' } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$shellPs`""
+        Start-Sleep -Milliseconds 150
+        $ranTask = $false
+        try {
+            &amp; schtasks.exe /Run /TN "\Custom\DesktopShell" 2&gt;$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $ranTask = $true }
+        } catch { }
+        if (-not $ranTask) {
+            Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File `"$shellPs`""
+        }
     }
 
     Apply-BarLayout $cur
@@ -12883,8 +13219,9 @@ if (Extra 'spotify') {
             Step 'Theming Spotify'
             $theme = (Get-Content "$env:USERPROFILE\.config\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
             if ($theme) { $theme = "$theme".Trim() }
+            if (-not $theme -and $Prof -and $Prof.theme) { $theme = "$($Prof.theme)".Trim() }
             if (-not $theme) { $theme = 'nord' }
-            &amp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$scripts\Set-Theme.ps1" $theme
+            &amp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$scripts\Set-Theme.ps1" $theme -KeepWallpaper
             &amp; $spice backup apply 2&gt;&amp;1 | Out-Host
             if ($LASTEXITCODE -ne 0) { &amp; $spice apply 2&gt;&amp;1 | Out-Host }
             Get-Process Spotify -ErrorAction SilentlyContinue | Stop-Process -Force    # apply restarts it; it opens after the restart instead
@@ -12896,6 +13233,7 @@ if (Extra 'spotify') {
     }
 }
 
+try { Set-Content (Join-Path $env:LOCALAPPDATA 'userphase.done') (Get-Date -Format s) -ErrorAction SilentlyContinue } catch { }
 Write-Host "`nApp setup finished." -ForegroundColor Green
 Stop-Transcript | Out-Null
 </File>
@@ -13809,6 +14147,7 @@ class SetupForm : Form
             {
                 BeginInvoke((MethodInvoker)delegate
                 {
+                    if (wf == null || IsDisposed) return;
                     wfBusy = false;
                     if (err != null) { wfMsg.ForeColor = Warn; wfMsg.Text = err; }
                     else { wfJoined = DateTime.Now; wfJoinName = n.Ssid; wfPass.Text = ""; }
@@ -13820,10 +14159,12 @@ class SetupForm : Form
         t.Start();
     }
 
-    // Called on every progress read: the list shows only while setup is waiting for the internet
+    // Called on every progress read: the list shows while setup is waiting for the internet (temporarily hides password box)
     void UpdateWifi()
     {
-        bool want = prog != null &amp;&amp; prog.State == "offline" &amp;&amp; pw == null;
+        bool want = prog != null &amp;&amp; prog.State == "offline";
+        if (want &amp;&amp; pw != null &amp;&amp; pw.Visible) { pw.Visible = false; }
+        else if (!want &amp;&amp; pw != null &amp;&amp; !pw.Visible) { pw.Visible = true; }
         if (want &amp;&amp; wf == null)
         {
             float s = GetDpi() / 96f;
@@ -14017,7 +14358,7 @@ class SetupForm : Form
         // current step + detail
         string step, detail;
         if (prog == null) { step = "Starting setup"; detail = "One moment\u2026"; }
-        else if (done) { step = "Everything is set up"; detail = "Your PC restarts automatically in a moment."; }
+        else if (done) { step = "Everything is set up"; detail = "Launching your desktop in a moment."; }
         else { step = prog.Steps.Count &gt; 0 ? prog.Steps[prog.Steps.Count - 1] : "Starting setup"; detail = prog.Detail; }
 
         // active status badge dot beside current step
@@ -14081,7 +14422,7 @@ class SetupForm : Form
 
         // footer
         float fy = H - 30 * s;
-        string foot = done ? "Done. Your desktop is ready." : "Your PC restarts by itself when done. Press Esc to view desktop.";
+        string foot = done ? "Done. Your desktop is ready." : "Desktop opens automatically when done. Press Esc to view desktop.";
         Txt(g, foot, fSmall, Dim, pad, fy, bw * 0.72f);
         if (prog != null &amp;&amp; prog.Problems &gt; 0)
         {
@@ -14179,7 +14520,12 @@ foreach ($n in $names) {
 # isn't passed on through conhost or komorebic), and puts them back to normal a minute later.
 $cmd = 'C:\Windows\Setup\Scripts\Start-Desktop.cmd'
 $desk = 'komorebi', 'whkd', 'yasb', 'notify', 'flow'
-$lines = @('@echo off', 'set "A=%LOCALAPPDATA%\CustomDesktop\Autostart"')
+$lines = @(
+    '@echo off',
+    'rem In Zero-Explorer custom shell mode, Shell.exe owns desktop startup (prevents duplicate whkd/bar)',
+    'if exist "%USERPROFILE%\.config\desktop-theme\shell-mode" findstr /i /x "custom" "%USERPROFILE%\.config\desktop-theme\shell-mode" &gt;nul 2&gt;&amp;1 &amp;&amp; exit /b 0',
+    'set "A=%LOCALAPPDATA%\CustomDesktop\Autostart"'
+)
 $lines += ($desk | ForEach-Object { "if exist `"%A%\$_.lnk`" start `"`" `"%A%\$_.lnk`"" })
 $boost = 'C:\Windows\Setup\Scripts\Boost-Desktop.ps1'
 $lines += "start `"`" /b conhost.exe --headless powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$boost`""
@@ -14258,13 +14604,15 @@ if ($Restart) {
     $barLayout = (Get-Content (Join-Path $env:USERPROFILE '.config\desktop-theme\bar-layout') -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($barLayout) { $barLayout = $barLayout.Trim().ToLowerInvariant() }
     if (-not $barLayout) { $barLayout = 'shibumi-top' }
-    if ($barLayout -like 'native-*') {
+    $nativeRunning = [bool](Get-Process -Name 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue)
+    if ($barLayout -like 'native-*' -or $nativeRunning) {
         try {
             $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicBarReload')
             [void]$ev.Set()
             $ev.Dispose()
         } catch { }
-    } else {
+    }
+    if ($barLayout -notlike 'native-*') {
         # YASB reads the key when it starts, so start it again (through its own shortcut: never elevated)
         Get-Process yasb -ErrorAction SilentlyContinue | Stop-Process -Force
         Start-Sleep -Milliseconds 500
@@ -14322,8 +14670,11 @@ foreach ($t in $targets) {
     $jobs += [pscustomobject]@{ Target = $t; Exe = $exe; Tmp = $tmp; Proc = $p }
 }
 foreach ($j in $jobs) {
-    $outText = $j.Proc.StandardOutput.ReadToEnd() + "`n" + $j.Proc.StandardError.ReadToEnd()
+    $errTask = $j.Proc.StandardError.ReadToEndAsync()
+    $stdOut = $j.Proc.StandardOutput.ReadToEnd()
     $j.Proc.WaitForExit()
+    $stdErr = if ($errTask.Wait(5000)) { $errTask.Result } else { '' }
+    $outText = $stdOut + "`n" + $stdErr
     $code = $j.Proc.ExitCode
     $j.Proc.Dispose()
     $t = $j.Target; $exe = $j.Exe; $tmp = $j.Tmp
@@ -14376,6 +14727,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
@@ -14384,6 +14736,7 @@ static class MenuApp
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 
     [STAThread]
     static void Main(string[] args)
@@ -14843,7 +15196,18 @@ class MenuForm : Form
             if (it.File == "keys:")
             {
                 Thread.Sleep(120);
-                SendKeys.SendWait(it.Args);
+                if (it.Args == "#.")
+                {
+                    const uint Up = 2;
+                    MenuApp.keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+                    MenuApp.keybd_event(0xBE, 0, 0, UIntPtr.Zero);
+                    MenuApp.keybd_event(0xBE, 0, Up, UIntPtr.Zero);
+                    MenuApp.keybd_event(0x5B, 0, Up, UIntPtr.Zero);
+                }
+                else
+                {
+                    SendKeys.SendWait(it.Args);
+                }
             }
             else if (it.File == "internal:toggle-wall-match")
             {
@@ -14861,11 +15225,12 @@ class MenuForm : Form
             {
                 string cmd = it.File.Substring(7).Trim();
                 if (!string.IsNullOrEmpty(it.Args)) cmd = cmd + " " + it.Args;
+                string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(cmd));
                 string wt = Environment.ExpandEnvironmentVariables("%LOCALAPPDATA%\\Microsoft\\WindowsApps\\wt.exe");
                 if (File.Exists(wt))
-                    Process.Start(new ProcessStartInfo("wt.exe", "powershell.exe -NoProfile -Command \"" + cmd.Replace("\"", "\\\"") + "\"") { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo("wt.exe", "powershell.exe -NoProfile -EncodedCommand " + enc) { UseShellExecute = true });
                 else
-                    Process.Start(new ProcessStartInfo("conhost.exe", "powershell.exe -NoProfile -Command \"" + cmd.Replace("\"", "\\\"") + "\"") { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo("conhost.exe", "powershell.exe -NoProfile -EncodedCommand " + enc) { UseShellExecute = true });
             }
             else
             {
@@ -15210,15 +15575,29 @@ static class ThemeApp
     {
         // The click on the icon that closed the dropdown (it lost focus) must not open it again straight away
         try { if (File.Exists(Stamp) &amp;&amp; (DateTime.UtcNow - File.GetLastWriteTimeUtc(Stamp)).TotalMilliseconds &lt; 450) return; } catch { }
+        string closeName = "Local\\Win11CustomThemesClose";
         bool fresh;
         using (var m = new Mutex(true, "Local\\Win11CustomThemes", out fresh))
         {
-            if (!fresh) return;
+            if (!fresh)
+            {
+                try
+                {
+                    EventWaitHandle ev = EventWaitHandle.OpenExisting(closeName);
+                    ev.Set();
+                    ev.Dispose();
+                }
+                catch { }
+                return;
+            }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
-            Application.Run(new ThemeForm(Path.Combine(dir, "themes.json"), dir, args.Length &gt; 0 &amp;&amp; args[0] == "--center"));
+            using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
+            {
+                Application.Run(new ThemeForm(Path.Combine(dir, "themes.json"), dir, args.Length &gt; 0 &amp;&amp; args[0] == "--center", closeEv));
+            }
         }
     }
 }
@@ -15238,6 +15617,7 @@ class ThemeForm : Form
     int index = -1;
     Font fText, fIcon;
     float s;
+    System.Windows.Forms.Timer closeWatch;
 
     int Pad { get { return (int)(8 * s); } }
     int RowH { get { return (int)(36 * s); } }
@@ -15253,7 +15633,7 @@ class ThemeForm : Form
         return fallback;
     }
 
-    public ThemeForm(string themesFile, string scriptsDir, bool center)
+    public ThemeForm(string themesFile, string scriptsDir, bool center, EventWaitHandle closeEv)
     {
         scripts = scriptsDir;
         try
@@ -15370,8 +15750,13 @@ class ThemeForm : Form
         MouseClick += delegate (object o, MouseEventArgs e) { int r = RowAt(e.Y); if (r &gt;= 0) { index = r; Pick(); } };
         MouseWheel += delegate (object o, MouseEventArgs e) { MoveSel(e.Delta &gt; 0 ? -1 : 1); };
         Shown += delegate { Activate(); try { ThemeApp.SetForegroundWindow(Handle); } catch { } };
+        closeWatch = new System.Windows.Forms.Timer();
+        closeWatch.Interval = 50;
+        closeWatch.Tick += delegate { if (closeEv != null &amp;&amp; closeEv.WaitOne(0)) CloseMenu(); };
+        closeWatch.Start();
         FormClosed += delegate
         {
+            if (closeWatch != null) { closeWatch.Stop(); closeWatch.Dispose(); closeWatch = null; }
             if (fText != null) { fText.Dispose(); fText = null; }
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
         };
@@ -15656,7 +16041,7 @@ $later = Get-Content "$S\later.json" -Raw -ErrorAction SilentlyContinue | Conver
 if (-not $later) { Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue; Stop-Transcript | Out-Null; exit }
 Start-Sleep -Seconds 3      # let the desktop settle first
 # Provisioned Store bloat + optional legacy Windows features removed asynchronously in background
-Start-Job -ScriptBlock {
+$bloatJob = Start-Job -ScriptBlock {
     $bloat = @(
         'Clipchamp.Clipchamp', 'Microsoft.549981C3F5F10', 'Microsoft.BingNews', 'Microsoft.BingSearch',
         'Microsoft.BingWeather', 'Microsoft.Copilot', 'Microsoft.Edge.GameAssist', 'Microsoft.GamingApp',
@@ -15681,7 +16066,7 @@ Start-Job -ScriptBlock {
         Remove-WindowsCapability -Online -Name $cap -ErrorAction SilentlyContinue | Out-Null
     }
     Disable-WindowsOptionalFeature -Online -FeatureName 'Recall' -NoRestart -ErrorAction SilentlyContinue | Out-Null
-} | Out-Null
+}
 $online = $false
 for ($i = 0; $i -lt 120 -and -not $online; $i++) {
     $online = [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' })
@@ -15695,16 +16080,21 @@ $intelGpu = [bool]$later.Intel
 # Windows updates (as SYSTEM, in the background; they install but never restart the PC)
 if ($later.Updates -and $online) {
     try {
-        $wuAct = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $S\Update-Now.ps1"
-        $wuPr = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-        $wuSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-        Register-ScheduledTask -TaskName 'CustomWindowsUpdate' -Action $wuAct -Principal $wuPr -Settings $wuSet -Force | Out-Null
-        Start-ScheduledTask -TaskName 'CustomWindowsUpdate'
+        $wuExisting = Get-ScheduledTask -TaskName 'CustomWindowsUpdate' -ErrorAction SilentlyContinue
+        if (-not $wuExisting -or $wuExisting.State -ne 'Running') {
+            $wuAct = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $S\Update-Now.ps1"
+            $wuPr = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+            $wuSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            Register-ScheduledTask -TaskName 'CustomWindowsUpdate' -Action $wuAct -Principal $wuPr -Settings $wuSet -Force | Out-Null
+            Start-ScheduledTask -TaskName 'CustomWindowsUpdate'
+        }
     } catch { $failed.Add("Windows Update: $_") }
 }
 
 # Discord (Sunbird) and Spotify + Spicetify, if they didn't finish before the restart
-if ($later.User -and (Get-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue)) {
+$userDone = Test-Path (Join-Path $env:LOCALAPPDATA 'userphase.done')
+$userTask = Get-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
+if ($later.User -and -not $userDone -and $userTask -and $userTask.State -ne 'Running') {
     Start-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
 }
 
@@ -15799,6 +16189,7 @@ if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-S
 $okCodes = @(0, -1978335189, -1978335135, -1978335215, 3010, 1641)
 if ($winget -and $online -and $later.Apps) {
     $queue = [System.Collections.Generic.Queue[object]]::new()
+    $busyRetry = [System.Collections.Generic.List[object]]::new()
     foreach ($a in @($later.Apps)) { $queue.Enqueue([pscustomobject]@{ Id = $a.Id; Name = $a.Name; Try = 1 }) }
     $running = @{}
     while ($queue.Count -gt 0 -or $running.Count -gt 0) {
@@ -15817,24 +16208,44 @@ if ($winget -and $online -and $later.Apps) {
             }
             $job = $running[$p]; $running.Remove($p)
             if ($okCodes -contains $p.ExitCode) { Write-Host "done   $($job.Name)" }
-            elseif ($p.ExitCode -in 1618, -1978334974 -and $job.Try -lt 10) { $job.Try++; $queue.Enqueue($job) }
+            elseif ($p.ExitCode -in 1618, -1978334974) { $busyRetry.Add($job) }
             elseif ($job.Try -lt 3) { $job.Try++; $queue.Enqueue($job) }
             else { $failed.Add("$($job.Name) [winget id $($job.Id), code $($p.ExitCode)]") }
         }
+    }
+    # Sequential fallback for MSI-busy (1618 / -1978334974) packages so Windows Installer mutex never collides
+    foreach ($job in $busyRetry) {
+        $src = if ($job.Id -match '^[0-9A-Z]{12}$') { 'msstore' } else { 'winget' }
+        $doneOk = $false; $lastCode = 1618
+        for ($t = 1; $t -le 5; $t++) {
+            Start-Sleep -Seconds 3
+            $p = Start-Process $winget -PassThru -WindowStyle Hidden -ArgumentList "install --id $($job.Id) --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+            if (-not $p.WaitForExit(900000)) {
+                try { &amp; taskkill.exe /PID $p.Id /T /F | Out-Null } catch { }
+                $lastCode = -1; break
+            }
+            $lastCode = $p.ExitCode
+            if ($okCodes -contains $lastCode) { Write-Host "done   $($job.Name) (sequential retry $t)"; $doneOk = $true; break }
+            if ($lastCode -notin 1618, -1978334974 -and $t -ge 2) { break }
+        }
+        if (-not $doneOk) { $failed.Add("$($job.Name) [winget id $($job.Id), code $lastCode]") }
     }
 }
 
 # Configure deferred desktop apps (Files default, Twinkle Tray brightness, ShareX/Everything, pwsh Terminal, Git, Yazi)
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+$wshPost = $null
+try { $wshPost = New-Object -ComObject WScript.Shell } catch { }
 try {
-    $wshPost = New-Object -ComObject WScript.Shell
     $tt = @("$env:LOCALAPPDATA\Programs\twinkle-tray\Twinkle Tray.exe", "$env:ProgramFiles\Twinkle Tray\Twinkle Tray.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($tt) {
+    if ($tt -and $wshPost) {
         New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
         $l = $wshPost.CreateShortcut('C:\ProgramData\CustomDesktop\Brightness.lnk')
         $l.TargetPath = $tt; $l.Arguments = '--All --Offset=0 --Panel'; $l.WindowStyle = 7; $l.Save()
         if (-not (Get-Process 'Twinkle Tray' -ErrorAction SilentlyContinue)) { &amp; "$S\Launch-AsUser.ps1" -Target $tt }
     }
+} catch { }
+try {
     $wtFile = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json'
     if (Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe") {
         New-Item -ItemType Directory -Force -Path (Split-Path $wtFile) | Out-Null
@@ -15842,6 +16253,8 @@ try {
         $wt | Add-Member -NotePropertyName defaultProfile -NotePropertyValue '{574e775e-4f2a-5b96-ac1e-a2962a402336}' -Force
         [IO.File]::WriteAllText($wtFile, ($wt | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
     }
+} catch { }
+try {
     $gitExe = @((Get-Command git.exe -ErrorAction SilentlyContinue).Source, "$env:ProgramFiles\Git\cmd\git.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
     if ($gitExe) {
         &amp; $gitExe config --global init.defaultBranch main
@@ -15850,6 +16263,8 @@ try {
         &amp; $gitExe config --global rerere.enabled true
         &amp; $gitExe config --global core.sshCommand 'C:/Windows/System32/OpenSSH/ssh.exe'
     }
+} catch { }
+try {
     $launcherDir = Join-Path $env:LOCALAPPDATA 'Files'
     $launcher = Join-Path $launcherDir 'Files.App.Launcher.exe'
     if (-not (Test-Path $launcher)) {
@@ -15863,14 +16278,22 @@ try {
             $k = "HKCU:\SOFTWARE\Classes\Folder\shell\$verb\command"
             New-Item $k -Force | Out-Null; New-ItemProperty $k -Name '(default)' -Value $fcmd -PropertyType ExpandString -Force | Out-Null; New-ItemProperty $k -Name 'DelegateExecute' -Value '' -PropertyType String -Force | Out-Null
         }
+        $winE = 'HKCU:\SOFTWARE\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command'
+        New-Item $winE -Force | Out-Null
+        New-ItemProperty $winE -Name '(default)' -Value '"%LOCALAPPDATA%\Files\Files.App.Launcher.exe"' -PropertyType ExpandString -Force | Out-Null
+        New-ItemProperty $winE -Name 'DelegateExecute' -Value '' -PropertyType String -Force | Out-Null
     }
+} catch { }
+try {
     $fileExe = "$env:ProgramFiles\Git\usr\bin\file.exe"
     if (Test-Path $fileExe) { [Environment]::SetEnvironmentVariable('YAZI_FILE_ONE', $fileExe, 'User') }
     $pz7 = "$env:ProgramFiles\PeaZip\res\bin\7z"
     if (Test-Path "$pz7\7z.exe") {
-        $up = [Environment]::GetEnvironmentVariable('Path', 'User')
-        if ($up -notlike "*$pz7*") { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ";$pz7"), 'User') }
+        $up = [string][Environment]::GetEnvironmentVariable('Path', 'User')
+        if ($up -notlike "*$pz7*") { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ";$pz7").TrimStart(';'), 'User') }
     }
+} catch { }
+try {
     $ya = (Get-Command ya.exe -ErrorAction SilentlyContinue).Source
     $yaziCfg = Join-Path $env:APPDATA 'yazi\config'
     if ($ya -and -not (Test-Path (Join-Path $yaziCfg 'flavors\nord.yazi'))) {
@@ -15880,16 +16303,18 @@ try {
             Set-Content (Join-Path $yaziCfg 'theme.toml') "[flavor]`ndark = `"nord`"`nlight = `"nord`"`n" -Encoding ASCII
         }
     }
+} catch { }
+try {
     $flowExe = @("$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe", "$env:ProgramFiles\FlowLauncher\Flow.Launcher.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($flowExe) {
+    if ($flowExe -and $wshPost) {
         $flowAutostart = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart'
         New-Item -ItemType Directory -Force -Path $flowAutostart | Out-Null
         $fl = $wshPost.CreateShortcut((Join-Path $flowAutostart 'flow.lnk'))
         $fl.TargetPath = $flowExe; $fl.Arguments = ''; $fl.WindowStyle = 7; $fl.Save()
     }
-    if (Test-Path "$S\Setup-Extras.ps1") { &amp; "$S\Setup-Extras.ps1" | Out-Null }
-    if (Test-Path "$S\Set-Autostart.ps1") { &amp; "$S\Set-Autostart.ps1" | Out-Null }
 } catch { }
+try { if (Test-Path "$S\Setup-Extras.ps1") { &amp; "$S\Setup-Extras.ps1" | Out-Null } } catch { }
+try { if (Test-Path "$S\Set-Autostart.ps1") { &amp; "$S\Set-Autostart.ps1" | Out-Null } } catch { }
 
 # SignalRGB theme sync: if enabled, push the active theme palette once SignalRGB is installed
 $srgbMarker = Join-Path $env:USERPROFILE '.config\desktop-theme\signalrgb-sync'
@@ -16040,6 +16465,11 @@ $rp = Start-Job -ScriptBlock {
 if (-not (Wait-Job $rp -Timeout 300)) { Stop-Job $rp; $failed.Add('Restore point: Windows took too long, skipped (make one later: Start &gt; "Create a restore point")') }
 elseif ($rp.State -eq 'Failed') { $failed.Add("Restore point: $($rp.ChildJobs[0].JobStateInfo.Reason.Message)") }
 Remove-Job $rp -Force -ErrorAction SilentlyContinue
+
+if ($bloatJob) {
+    Wait-Job $bloatJob -Timeout 600 | Out-Null
+    Remove-Job $bloatJob -Force -ErrorAction SilentlyContinue
+}
 
 if ($online) {
     # Done for good: never runs again

@@ -1,6 +1,7 @@
 # EdgeGuard.ps1 - runs elevated at every sign-in (scheduled task \Custom\EdgeGuard).
 # If a Windows update has put Microsoft Edge back, uninstall it again. WebView2 is left alone.
 $ErrorActionPreference = 'SilentlyContinue'
+if (-not (Test-Path 'C:\Windows\Setup\Scripts\firstlogon.done')) { exit }
 $log = 'C:\Windows\Setup\Scripts\EdgeGuard.log'
 $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
 if (Test-Path $edge) {
