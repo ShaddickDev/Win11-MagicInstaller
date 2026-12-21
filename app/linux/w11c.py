@@ -66,7 +66,8 @@ THEMES = [
 
 # Shell modes (matched by Set-Shell.ps1 and firstlogon.ps1)
 SHELL_MODES = [
-    ("custom", "Lean Custom Shell (recommended)", "Replaces explorer.exe for near-zero overhead; switch back anytime"),
+    ("minimal", "Stripped Explorer (recommended)", "Bare ~20 MB stub (no taskbar/icons/Widgets/Search); 100% gaming, Game Bar & anti-cheat safe"),
+    ("custom", "Zero-Explorer Shell", "Unloads explorer.exe completely for Win11 Magic Install Shell.exe (~10 MB RAM)"),
     ("explorer", "Classic Windows Explorer", "Standard Windows shell with taskbar hidden"),
 ]
 

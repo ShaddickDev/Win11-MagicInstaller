@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0 — Stripped Explorer Mode (Gaming-Safe Default)
+
+- **Stripped Explorer (`minimal` — new default in onboarding & `Set-Shell.ps1`):** keeps bare `explorer.exe` alive only as an invisible ~20 MB OS compatibility stub (`BelowNormal` priority, working set trimmed, desktop icons & taskbar animations/thumbnails/previews/Jump Lists disabled, and `Widgets`, `WidgetService`, `SearchHost`, `StartMenuExperienceHost`, `CrossDeviceResume`, `PhoneExperienceHost` continuously suppressed by `Desktop-Shell.ps1`), keeping kernel anti-cheats, Xbox Game Bar, `Win+.` emoji, tray apps, and installers 100% intact.
+- **All 3 shell modes selectable anytime** in Onboarding Step 4, `Super+Alt+Space → System`, or `Set-Shell.ps1 -Mode minimal|custom|explorer|toggle`.
+
 ## 2.3.0 — Complete Explorer-Free Functionality Across Every App
 
 - **Zero accidental `explorer.exe` spawns:** added an unelevated IPC launch queue (`%LOCALAPPDATA%\Win11MagicShell\launch\*.req` + `Local\Win11MagicShellLaunch`) and `RunOnce` execution directly inside `Shell.cs` (`Win11 Magic Install Shell.exe`), backed by shared `Launch-AsUser.ps1` and `Open-Path.ps1` helpers.

@@ -1391,7 +1391,7 @@ class Win(Gtk.ApplicationWindow):
         for num, (t, s_txt) in enumerate([
                 ("Target PC & drive", "This PC or Another PC — auto-scans internal drives and favours NVMe"),
                 ("Account & region", "Pre-filled local account, PC name, language, and time zone"),
-                ("Desktop, shell & theme", "Lean Custom Shell (replaces Explorer), Native Bar, starting theme, RGB sync & dictation"),
+                ("Desktop, shell & theme", "Stripped Explorer (gaming-safe), Native Bar, starting theme, RGB sync & dictation"),
                 ("Apps & build", "One-click apps + hardware gear detection, builds USB in ~2–3 minutes")], 1):
             n = lbl(str(num), "num", xalign=0.5)
             n.set_valign(Gtk.Align.START)
@@ -1586,13 +1586,17 @@ class Win(Gtk.ApplicationWindow):
                       "Choose your shell mode, starting theme, and bar style. Everything can be changed live anytime with Super+Alt+Space.")
 
         b.append(lbl("Desktop shell mode", "field-label"))
-        use_custom = (p.get("shellMode") or "custom") != "explorer"
-        sh_custom = self.choice("Lean Custom Shell (recommended)", "Replaces explorer.exe for near-zero RAM/CPU overhead; switch back in 1 click anytime.", use_custom)
-        sh_exp = self.choice("Classic Windows Explorer", "Keeps standard Windows Explorer running with taskbar hidden.", not use_custom)
-        sh_exp.set_group(sh_custom)
-        sg = Gtk.Grid(column_spacing=12, column_homogeneous=True)
-        sg.attach(sh_custom, 0, 0, 1, 1)
-        sg.attach(sh_exp, 1, 0, 1, 1)
+        cur_sh = (p.get("shellMode") or "minimal").lower()
+        if cur_sh not in ("minimal", "custom", "explorer"):
+            cur_sh = "minimal"
+        sh_min = self.choice("Stripped Explorer (recommended)", "Bare ~20 MB OS stub (no taskbar, desktop icons, Widgets, SearchHost or Start bloat). 100% gaming, Game Bar & anti-cheat compatible.", cur_sh == "minimal")
+        sh_custom = self.choice("Zero-Explorer Custom Shell", "Unloads explorer.exe completely (~10 MB RAM). Switch back in 1 click anytime.", cur_sh == "custom")
+        sh_exp = self.choice("Classic Windows Explorer", "Standard Windows Explorer shell with taskbar hidden.", cur_sh == "explorer")
+        sh_custom.set_group(sh_min)
+        sh_exp.set_group(sh_min)
+        sg = vbox(8, sh_min, hbox(12, sh_custom, sh_exp))
+        sh_custom.set_hexpand(True)
+        sh_exp.set_hexpand(True)
         b.append(sg)
 
         dg = Gtk.Grid(column_spacing=14, row_spacing=6, column_homogeneous=True)
@@ -1626,7 +1630,8 @@ class Win(Gtk.ApplicationWindow):
         b.append(g)
 
         def nxt():
-            self.wz_save(shellMode="custom" if sh_custom.get_active() else "explorer",
+            sh_mode = "minimal" if sh_min.get_active() else ("custom" if sh_custom.get_active() else "explorer")
+            self.wz_save(shellMode=sh_mode,
                          theme=theme_keys[theme_dd.get_selected()],
                          barLayout=bar_keys[bar_dd.get_selected()],
                          signalRgbSync=srgb.get_active(),
@@ -1696,7 +1701,8 @@ class Win(Gtk.ApplicationWindow):
         theme_titles = {k: t for k, t in w11c.THEMES}
         bar_cur = p.get("barLayout") or "native-top"
         theme_cur = p.get("theme") or "nord"
-        shell_cur = "Lean Shell" if (p.get("shellMode") or "custom") != "explorer" else "Classic Explorer"
+        sh_raw = (p.get("shellMode") or "minimal").lower()
+        shell_cur = {"minimal": "Stripped Explorer (gaming-safe)", "custom": "Zero-Explorer Shell", "explorer": "Classic Explorer"}.get(sh_raw, "Stripped Explorer (gaming-safe)")
         desk_bits = [shell_cur, theme_titles.get(theme_cur, theme_cur), bar_titles.get(bar_cur, bar_cur)]
         if p.get("signalRgbSync"):
             desk_bits.append("SignalRGB sync")

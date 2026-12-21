@@ -1216,15 +1216,19 @@ if ($failed.Count -gt 0) {
 Set-Content $doneMarker (Get-Date -Format s)
 Save-Progress 'done'
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
-# Launch Lean Custom Shell (default) or Classic Explorer desktop stack live immediately (zero extra reboot!)
-$shellMode = ([string](Prof 'shellMode' 'custom')).Trim().ToLowerInvariant()
-if ($shellMode -ne 'explorer' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
+# Launch chosen shell mode live immediately (default: minimal Stripped Explorer — gaming/anti-cheat safe, ~20 MB stub)
+$shellMode = ([string](Prof 'shellMode' 'minimal')).Trim().ToLowerInvariant()
+if (-not $shellMode) { $shellMode = 'minimal' }
+if ($shellMode -eq 'custom' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
     try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode custom | Out-Host } catch { }
 } else {
     try { Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue } catch { }
     foreach ($n in 'komorebi', 'whkd', 'notify', 'yasb') {
         $lnk = Join-Path $startup "$n.lnk"
-        if (Test-Path $lnk) { try { Start-Process explorer.exe -ArgumentList "`"$lnk`"" } catch { } }
+        if (Test-Path $lnk) { try { & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target $lnk } catch { } }
+    }
+    if ($shellMode -ne 'explorer' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
+        try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode minimal | Out-Host } catch { }
     }
     try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
 }

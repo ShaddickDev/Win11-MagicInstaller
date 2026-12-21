@@ -95,7 +95,8 @@
 󰶐	Turn off screen	psterm:Add-Type -Namespace Screen -Name Off -MemberDefinition '[DllImport("user32.dll")] public static extern int SendMessage(int h, int m, int w, int l);'; [Screen.Off]::SendMessage(0xffff, 0x0112, 0xF170, 2)	
 󰤄	Sleep	rundll32.exe	powrprof.dll,SetSuspendState 0,1,0
 󰑓	Relaunch desktop	ps:Set-Bar.ps1	-RelaunchDesktop
-󱓞	Lean Custom Shell (no Explorer)	ps:Set-Shell.ps1	-Mode custom
+󱓞	Stripped Explorer (gaming-safe, recommended)	ps:Set-Shell.ps1	-Mode minimal
+󰍹	Zero-Explorer Custom Shell	ps:Set-Shell.ps1	-Mode custom
 󰉋	Classic Windows Explorer shell	ps:Set-Shell.ps1	-Mode explorer
 󰍃	Sign out	shutdown.exe	/l
 󰜉	Restart	shutdown.exe	/r /t 0

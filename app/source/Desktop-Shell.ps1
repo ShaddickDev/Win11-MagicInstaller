@@ -70,6 +70,7 @@ public static class DesktopShell {
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool CreateProcessWithTokenW(IntPtr token, uint logonFlags, string app, string cmd, uint createFlags, IntPtr env, string curDir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct STARTUPINFO {
         public int cb;
@@ -634,11 +635,38 @@ public static class DesktopShell {
         } catch { }
     }
 
+    static int trimTickCount;
+    static readonly string shellModePath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".config\desktop-theme\shell-mode");
+    static readonly string[] BloatHosts = { "Widgets", "WidgetService", "SearchHost", "StartMenuExperienceHost", "CrossDeviceResume", "PhoneExperienceHost" };
+
+    static void TrimMinimalExplorer() {
+        trimTickCount++;
+        if ((trimTickCount % 25) != 1) return; // every ~25s: zero game overhead
+        try {
+            string mode = System.IO.File.Exists(shellModePath) ? System.IO.File.ReadAllText(shellModePath).Trim().ToLowerInvariant() : "minimal";
+            if (mode != "minimal" && mode != "minimal-explorer") return;
+            foreach (string name in BloatHosts) {
+                Process[] ps = Process.GetProcessesByName(name);
+                for (int i = 0; i < ps.Length; i++) {
+                    try { ps[i].Kill(); } catch { }
+                    finally { try { ps[i].Dispose(); } catch { } }
+                }
+            }
+            Process[] exs = Process.GetProcessesByName("explorer");
+            for (int i = 0; i < exs.Length; i++) {
+                try { exs[i].PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                try { SetProcessWorkingSetSize(exs[i].Handle, (IntPtr)(-1), (IntPtr)(-1)); } catch { }
+                finally { try { exs[i].Dispose(); } catch { } }
+            }
+        } catch { }
+    }
+
     static void Tick(object s, EventArgs e) {
         ResetStuckState();
         WallpaperCheck();
         RefreshBarLayout();
         PollClipboard();
+        TrimMinimalExplorer();
         // Stay first in line for the keyboard: re-hook whenever whkd (re)starts
         Process[] p = Process.GetProcessesByName("whkd");
         int pid = 0;
