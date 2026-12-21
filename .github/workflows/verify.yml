@@ -91,3 +91,6 @@ jobs:
       - name: Run autowipe.cmd on real cmd.exe with fake disk tools
         shell: powershell
         run: scripts\test-autowipe.ps1
+      - name: Run its four disk layouts through real diskpart on a virtual disk
+        shell: powershell
+        run: scripts\test-autowipe-disk.ps1

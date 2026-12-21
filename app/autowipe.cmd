@@ -208,6 +208,8 @@ rem new layout to create. Every drive gets the same new layout; the result decid
 echo select disk %TARGET%
 echo online disk noerr
 echo list partition
+echo attributes disk
+echo detail disk
 )> X:\aw-state.txt
 diskpart /s X:\aw-state.txt > X:\aw-dp.txt 2>&1
 type X:\aw-dp.txt >> "%LOG%"
@@ -216,179 +218,129 @@ type X:\aw-dp.txt | find "###" >nul && set "DSTATE=has partitions - they are rep
 type X:\aw-dp.txt | find /i "no partitions" >nul && set "DSTATE=blank - no partitions, a new layout is created"
 echo Disk %TARGET% before install: %DSTATE% >> "%LOG%"
 
-rem Disable TRIM/Deallocate inside WinPE during formatting: prevents "Incorrect function." at 0% on NVMe SSDs (24H2/26100 bug)
+rem Some drives refuse the TRIM that a quick format sends. This turns off TRIM where the setting is honoured
+rem (documented for NTFS and ReFS only); format's own /NoTrim is used in the fallbacks below.
 fsutil behavior set DisableDeleteNotify 1 >> "%LOG%" 2>&1
 
 call :step "STEP 1 - cleaning the drive"
 set "ERASED=yes"
 echo.> X:\aw-erased
-rem Phase 1A: clear readonly/offline and clean disk (with settle + retry for fast NVMe / VDS locks)
-(
-echo select disk %TARGET%
-echo online disk noerr
-echo attributes disk clear readonly noerr
-echo clean
-echo rescan
-)> X:\aw-clean.txt
-set "CL_OK="
-for %%T in (1 2 3) do if not defined CL_OK (
-    echo --- diskpart clean attempt %%T --- >> "%LOG%"
-    diskpart /s X:\aw-clean.txt > X:\aw-dp.txt 2>&1 && set "CL_OK=1"
-    type X:\aw-dp.txt >> "%LOG%"
-    if not defined CL_OK (
-        echo   clean attempt %%T failed, retrying after settle... >> "%LOG%"
-        ping -n 3 127.0.0.1 >nul
-    )
-)
-rem a blank drive has nothing to clean, so go on and let the partitioning decide
-if not defined CL_OK if "%DSTATE:~0,5%"=="blank" ( echo   clean failed on a blank drive, going on to partition it >> "%LOG%" & set "CL_OK=1" )
-if not defined CL_OK ( set "EC=W11M-E301" & goto fail_disk )
-ping -n 3 127.0.0.1 >nul
+rem ---- Four ways to lay out and format the drive; the first that works is used. Each is ONE diskpart script: Microsoft
+rem says to put every step in one script, and to leave 15 seconds before the next or it can fail (diskpart scripts docs).
+rem A blank drive has nothing to clean, so clean is left out until this script has put partitions on it.
+set "CLEAN=clean"
+if "%DSTATE:~0,5%"=="blank" set "CLEAN=rem blank drive, nothing to clean"
+set "TRIED=" & set "CLEANED=" & set "PARTED=" & set "EFI_OK=" & set "WIN_OK=" & set "EFI_EVER=" & set "WIN_EVER=" & set "SETID="
 
-call :step "STEP 1 - creating the partitions"
-rem Phase 1B: Strategy 1 - create 512 MB Primary (NOT hidden EFI yet), format FAT32 first, THEN set EFI System Partition GUID
-echo --- Strategy 1: Primary-then-EFI at default offset --- >> "%LOG%"
+rem Layout 1: Microsoft's documented order. Each partition is formatted before it gets a letter, so nothing can open it first.
 (
 echo select disk %TARGET%
-echo online disk noerr
 echo attributes disk clear readonly noerr
+echo %CLEAN%
+echo convert gpt noerr
+echo create partition efi size=512
+echo format quick fs=fat32 label="System"
+echo assign letter=%SL%
+echo create partition msr size=16
+echo create partition primary
+echo format quick fs=ntfs label="Windows"
+echo assign letter=%WL%
+)> X:\aw-lay1.txt
+call :layout X:\aw-lay1.txt "Layout 1: EFI, MSR, Windows in one go"
+if defined LY goto formatted
+
+rem Layout 2: the boot partition is an ordinary one while it is formatted, and becomes the EFI partition afterwards
+call :step "STEP 1 - second layout"
+(
+echo select disk %TARGET%
+echo attributes disk clear readonly noerr
+echo %CLEAN%
 echo convert gpt noerr
 echo create partition primary size=512
+echo format quick fs=fat32 label="System" override
+echo set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override
+echo assign letter=%SL%
+echo create partition msr size=16
+echo create partition primary
+echo format quick fs=ntfs label="Windows" override
+echo assign letter=%WL%
+)> X:\aw-lay2.txt
+call :layout X:\aw-lay2.txt "Layout 2: ordinary partition first, EFI type afterwards"
+if defined LY goto formatted
+
+rem Layout 3: starts 64 MB in, past a possibly bad first area, and uses format.com, which can skip TRIM and do a full format
+call :step "STEP 1 - third layout"
+(
+echo select disk %TARGET%
+echo attributes disk clear readonly noerr
+echo %CLEAN%
+echo convert gpt noerr
+echo create partition primary size=512 offset=65536
 echo assign letter=%SL%
 echo create partition msr size=16
 echo create partition primary
 echo assign letter=%WL%
-echo rescan
-)> X:\aw-part.txt
-set "PT_OK="
-for %%T in (1 2) do if not defined PT_OK (
-    echo --- diskpart partition attempt %%T --- >> "%LOG%"
-    diskpart /s X:\aw-part.txt > X:\aw-dp.txt 2>&1 && set "PT_OK=1"
-    type X:\aw-dp.txt >> "%LOG%"
-    if not defined PT_OK (
-        echo   partition attempt %%T failed, cleaning and retrying... >> "%LOG%"
-        diskpart /s X:\aw-clean.txt >> "%LOG%" 2>&1
-        ping -n 3 127.0.0.1 >nul
-    )
-)
-if not defined PT_OK ( set "EC=W11M-E311" & goto fail_disk )
-ping -n 3 127.0.0.1 >nul
+)> X:\aw-lay3.txt
+call :layout X:\aw-lay3.txt "Layout 3: 64 MB in, format.com"
+if defined LY call :format_both
+if defined EFI_OK if defined WIN_OK ( set "SETID=1" & goto formatted )
 
-call :step "STEP 1 - formatting the EFI partition"
-set "EFI_OK="
-set "EFI_PART=1"
-set "WIN_PART=3"
-echo --- formatting EFI %SL%: (Strategy 1) --- >> "%LOG%"
-format %SL%: /FS:FAT32 /Q /V:System /Y > X:\aw-fmt.txt 2>&1 && set "EFI_OK=1"
-type X:\aw-fmt.txt >> "%LOG%"
-if not defined EFI_OK (
-    (echo select volume %SL%& echo format quick fs=fat32 label="System" override)> X:\aw-fefi.txt
-    diskpart /s X:\aw-fefi.txt >> "%LOG%" 2>&1 && set "EFI_OK=1"
-)
-
-rem Strategy 2: if early NAND / Track 0 failed, shift partitions 64 MB forward (offset=65536 KB)
-if not defined EFI_OK (
-    echo --- Strategy 1 failed; trying Strategy 2: offset=65536 KB, skipping the first 64 MB --- >> "%LOG%"
-    diskpart /s X:\aw-clean.txt >> "%LOG%" 2>&1
-    ping -n 3 127.0.0.1 >nul
-    (
-    echo select disk %TARGET%
-    echo convert gpt noerr
-    echo create partition primary size=512 offset=65536
-    echo assign letter=%SL%
-    echo create partition msr size=16
-    echo create partition primary
-    echo assign letter=%WL%
-    echo rescan
-    )> X:\aw-part2.txt
-    diskpart /s X:\aw-part2.txt >> "%LOG%" 2>&1
-    ping -n 3 127.0.0.1 >nul
-    format %SL%: /FS:FAT32 /Q /V:System /Y > X:\aw-fmt.txt 2>&1 && set "EFI_OK=1"
-    type X:\aw-fmt.txt >> "%LOG%"
-)
-
-rem Strategy 3: test NTFS first and place 512 MB EFI at the END of the drive (valid per UEFI spec!)
-set "WIN_OK="
-if not defined EFI_OK (
-    echo --- Strategy 2 failed; trying Strategy 3: NTFS first + EFI at end of drive --- >> "%LOG%"
-    diskpart /s X:\aw-clean.txt >> "%LOG%" 2>&1
-    ping -n 3 127.0.0.1 >nul
-    (
-    echo select disk %TARGET%
-    echo convert gpt noerr
-    echo create partition msr size=16
-    echo create partition primary
-    echo shrink desired=520
-    echo assign letter=%WL%
-    echo create partition primary size=512
-    echo assign letter=%SL%
-    echo rescan
-    )> X:\aw-part3.txt
-    diskpart /s X:\aw-part3.txt >> "%LOG%" 2>&1
-    ping -n 3 127.0.0.1 >nul
-    set "EFI_PART=3"
-    set "WIN_PART=2"
-    echo --- Strategy 3: testing NTFS on %WL%: --- >> "%LOG%"
-    format %WL%: /FS:NTFS /Q /V:Windows /Y > X:\aw-fmt.txt 2>&1 && set "WIN_OK=1"
-    type X:\aw-fmt.txt >> "%LOG%"
-    echo --- Strategy 3: testing FAT32 on end-of-disk EFI %SL%: --- >> "%LOG%"
-    format %SL%: /FS:FAT32 /Q /V:System /Y > X:\aw-fmt.txt 2>&1 && set "EFI_OK=1"
-    type X:\aw-fmt.txt >> "%LOG%"
-)
-
-if not defined EFI_OK (
-    echo --- ALL 3 strategies failed on disk %TARGET%; logging sectorinfo + NTFS diagnostic --- >> "%LOG%"
-    fsutil fsinfo sectorinfo %WL%: >> "%LOG%" 2>&1
-    copy /y X:\aw-fmt.txt X:\aw-fmt-efi.txt >nul
-    if not defined WIN_OK (
-        echo --- diagnostic NTFS test on %WL%: --- >> "%LOG%"
-        format %WL%: /FS:NTFS /Q /V:Windows /Y > X:\aw-fmt.txt 2>&1
-        type X:\aw-fmt.txt >> "%LOG%"
-    )
-    diskpart /s X:\aw-vlist.txt > X:\aw-dp.txt 2>&1
-    type X:\aw-dp.txt >> "%LOG%"
-    copy /y X:\aw-fmt-efi.txt X:\aw-fmt.txt >nul
-    set "EC=W11M-E312"
-    type X:\aw-dp.txt | find /i "   %SL%   " >nul && set "EC=W11M-E313"
-    goto fail
-)
-
-rem Convert formatted FAT32 partition into proper UEFI System Partition GUID (c12a7328-f81f-11d2-ba4b-00a0c93ec93b)
-echo --- setting EFI System Partition GUID on partition %EFI_PART% --- >> "%LOG%"
+rem Layout 4: Windows first, the EFI partition at the end of the drive (allowed by the UEFI specification)
+call :step "STEP 1 - fourth layout"
 (
 echo select disk %TARGET%
-echo select partition %EFI_PART%
-echo set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override
-echo assign letter=%SL% noerr
-echo rescan
-)> X:\aw-efiguid.txt
-diskpart /s X:\aw-efiguid.txt >> "%LOG%" 2>&1
+echo attributes disk clear readonly noerr
+echo %CLEAN%
+echo convert gpt noerr
+echo create partition msr size=16
+echo create partition primary
+echo shrink desired=520
+echo assign letter=%WL%
+echo create partition primary size=512
+echo assign letter=%SL%
+)> X:\aw-lay4.txt
+call :layout X:\aw-lay4.txt "Layout 4: EFI at the end of the drive, format.com"
+if defined LY call :format_both
+if defined EFI_OK if defined WIN_OK ( set "SETID=1" & goto formatted )
 
-rem Phase 1D: format Windows NTFS (%WL%:) if not already formatted in Strategy 3
-if not defined WIN_OK (
-    call :step "STEP 1 - formatting the Windows partition"
-    echo --- formatting Windows %WL%: --- >> "%LOG%"
-    format %WL%: /FS:NTFS /Q /V:Windows /Y > X:\aw-fmt.txt 2>&1 && set "WIN_OK=1"
-    type X:\aw-fmt.txt >> "%LOG%"
-    if not defined WIN_OK (
-        echo   quick NTFS failed, trying 4K cluster NTFS... >> "%LOG%"
-        format %WL%: /FS:NTFS /Q /A:4096 /V:Windows /Y > X:\aw-fmt.txt 2>&1 && set "WIN_OK=1"
-        type X:\aw-fmt.txt >> "%LOG%"
-    )
-    if not defined WIN_OK (
-        echo   format.com failed, trying diskpart format quick ntfs override... >> "%LOG%"
-        (echo select volume %WL%& echo format quick fs=ntfs label="Windows" override)> X:\aw-fwin.txt
-        diskpart /s X:\aw-fwin.txt >> "%LOG%" 2>&1 && set "WIN_OK=1"
-    )
+rem ---- nothing worked: write down what the drive says about itself, then find the code
+echo --- all layouts failed on disk %TARGET% --- >> "%LOG%"
+fsutil behavior query DisableDeleteNotify >> "%LOG%" 2>&1
+fsutil fsinfo sectorinfo %WL%: >> "%LOG%" 2>&1
+reg query HKLM\SYSTEM\CurrentControlSet\Services\stornvme\Enum >> "%LOG%" 2>&1
+reg query HKLM\SYSTEM\CurrentControlSet\Services\iaStorVD\Enum >> "%LOG%" 2>&1
+if not defined PARTED (
+    set "EC=W11M-E311"
+    if not defined CLEANED if not "%DSTATE:~0,5%"=="blank" set "EC=W11M-E301"
+    goto fail_disk
 )
-if not defined WIN_OK ( set "EC=W11M-E314" & goto fail )
+set "EC=W11M-E316"
+if defined WIN_EVER set "EC=W11M-E313"
+if defined EFI_EVER set "EC=W11M-E314"
+diskpart /s X:\aw-vlist.txt > X:\aw-dp.txt 2>&1
+type X:\aw-dp.txt >> "%LOG%"
+if defined LY ( type X:\aw-dp.txt | find /i "   %SL%   " >nul || set "EC=W11M-E312" )
+goto fail
 
+:formatted
+if not defined SETID goto wait_letters
+rem Convert formatted FAT32 partition into proper UEFI System Partition GUID (c12a7328-f81f-11d2-ba4b-00a0c93ec93b)
+rem By letter, never by partition number: convert gpt can add a reserved partition of its own, which shifts the numbers.
+echo --- setting EFI System Partition GUID on %SL%: --- >> "%LOG%"
+ping -n 16 127.0.0.1 >nul
+(
+echo select volume %SL%
+echo set id=c12a7328-f81f-11d2-ba4b-00a0c93ec93b override
+)> X:\aw-efiguid.txt
+diskpart /s X:\aw-efiguid.txt >> "%LOG%" 2>&1 || echo   setting the EFI type failed, going on >> "%LOG%"
+
+:wait_letters
 rem Wait up to 6s for WinPE to expose newly formatted %WL%:\ and %SL%:\ volumes
 for %%W in (1 2 3) do if not exist %WL%:\ ping -n 2 127.0.0.1 >nul
 if not exist %WL%:\ (
-    echo   %WL%:\ not visible after format, retrying assign... >> "%LOG%"
-    (echo select disk %TARGET%& echo select partition %WIN_PART%& echo assign letter=%WL% noerr& echo select partition %EFI_PART%& echo assign letter=%SL% noerr)> X:\aw-assign.txt
-    diskpart /s X:\aw-assign.txt >> "%LOG%" 2>&1
+    echo   %WL%:\ not visible after format, rescanning... >> "%LOG%"
+    echo rescan> X:\aw-rescan.txt
+    diskpart /s X:\aw-rescan.txt >> "%LOG%" 2>&1
     ping -n 3 127.0.0.1 >nul
 )
 set "EC=W11M-E315"
@@ -593,6 +545,44 @@ echo SCRIPT STOPPED UNEXPECTEDLY. FAILED at %FAILSTEP%. >> "%LOG%"
 type X:\aw-stderr.txt >> "%LOG%"
 goto fail_show
 
+rem ---- run one layout script (%1), described by %2. LY is set when every line of it worked.
+:layout
+if defined TRIED ( echo   waiting 15 seconds before the next diskpart script >> "%LOG%" & ping -n 16 127.0.0.1 >nul )
+set "TRIED=1" & set "LY=" & set "EFI_OK=" & set "WIN_OK="
+echo --- %~2 --- >> "%LOG%"
+diskpart /s %1 > X:\aw-dp.txt 2>&1 && set "LY=1"
+type X:\aw-dp.txt >> "%LOG%"
+if not defined LY echo   this layout failed >> "%LOG%"
+type X:\aw-dp.txt | find /i "succeeded in cleaning" >nul && set "CLEANED=1"
+type X:\aw-dp.txt | find /i "succeeded in creating" >nul && ( set "PARTED=1" & set "CLEAN=clean" )
+type X:\aw-dp.txt | find /i "successfully formatted" >nul && set "EFI_EVER=1"
+exit /b 0
+
+rem ---- format both partitions with format.com, trying Windows even if the boot partition fails: whether the drive
+rem takes NTFS shows if the drive or only the FAT32 format is the problem
+:format_both
+call :fmt EFI_OK %SL% FAT32 System "/Q /X /NoTrim"
+if not defined EFI_OK call :fmt EFI_OK %SL% FAT32 System "/Q /X"
+if not defined EFI_OK call :fmt EFI_OK %SL% FAT32 System "/X"
+if not defined EFI_OK copy /y X:\aw-fmt.txt X:\aw-fmt-efi.txt >nul
+call :fmt WIN_OK %WL% NTFS Windows "/Q /X /NoTrim"
+if not defined WIN_OK call :fmt WIN_OK %WL% NTFS Windows "/Q /X"
+if not defined WIN_OK call :fmt WIN_OK %WL% NTFS Windows "/Q /X /A:4096"
+if defined EFI_OK set "EFI_EVER=1"
+if defined WIN_OK set "WIN_EVER=1"
+if not defined EFI_OK copy /y X:\aw-fmt-efi.txt X:\aw-fmt.txt >nul
+exit /b 0
+
+rem ---- %1 = variable to set when it works, %2 = letter, %3 = file system, %4 = label, %5 = switches
+:fmt
+echo --- format %2: /FS:%3 %~5 --- >> "%LOG%"
+format %2: /FS:%3 /V:%4 /Y %~5 > X:\aw-fmt.txt 2>&1
+set "FE=!errorlevel!"
+type X:\aw-fmt.txt >> "%LOG%"
+echo   format ended with code !FE! >> "%LOG%"
+if "!FE!"=="0" set "%1=1"
+exit /b 0
+
 rem ---- remember the step, here and for the first cmd.exe
 :step
 set "FAILSTEP=%~1"
@@ -626,9 +616,10 @@ if "%EC%"=="W11M-E303" set "EMSG=The drive reported a hardware or connection err
 if "%EC%"=="W11M-E304" set "EMSG=The drive disappeared during the install." & set "EFIX=Turn the PC fully off, reseat the drive and update the BIOS."
 if "%EC%"=="W11M-E311" set "EMSG=The new partitions could not be created on the drive." & set "EFIX=Turn the PC fully off and on, then try again. If it repeats, try another drive."
 if "%EC%"=="W11M-E312" set "EMSG=The partitions never showed up as volumes, so they could not be formatted." & set "EFIX=Turn the PC fully off and on, then try again."
-if "%EC%"=="W11M-E313" set "EMSG=The drive refused to format the EFI boot partition in all 3 layouts." & set "EFIX=Update the SSD firmware and BIOS, or try another drive."
+if "%EC%"=="W11M-E313" set "EMSG=The boot partition could not be formatted in any of 4 layouts, though the Windows partition could." & set "EFIX=Turn the PC fully off and on, then try again. If it repeats, update the SSD firmware."
 if "%EC%"=="W11M-E314" set "EMSG=The drive refused to format the Windows partition." & set "EFIX=Update the SSD firmware and BIOS, or try another drive."
 if "%EC%"=="W11M-E315" set "EMSG=The partitions were formatted but could not be opened." & set "EFIX=Turn the PC fully off and on, then try again."
+if "%EC%"=="W11M-E316" set "EMSG=The drive refused every format." & set "EFIX=Turn off Intel VMD/RAID in the BIOS, update the SSD firmware and turn the PC fully off and on. If it repeats, the drive is probably failing."
 if "%EC%"=="W11M-E401" set "EMSG=Copying Windows onto the drive failed." & set "EFIX=Try again. If it repeats, rebuild the stick."
 if "%EC%"=="W11M-E402" set "EMSG=The Windows image on the stick is damaged." & set "EFIX=Rebuild the stick, on another USB stick if it repeats."
 if "%EC%"=="W11M-E403" set "EMSG=The drive ran out of space while copying Windows." & set "EFIX=Choose a drive of 64 GB or more."

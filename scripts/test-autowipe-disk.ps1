@@ -1,0 +1,67 @@
+# Runs the four disk layouts in app\autowipe.cmd through the real diskpart and format, on a new virtual disk file.
+# Needs administrator rights and the letters S: and W: free. CI only: it stops anywhere else unless you pass -Force.
+param([switch]$Force)
+$ErrorActionPreference = 'Stop'
+if (-not $env:GITHUB_ACTIONS -and -not $Force) { throw 'This runs real diskpart commands (on a virtual disk). Pass -Force to run it here.' }
+foreach ($d in 'S', 'W') { if (Test-Path "${d}:\") { throw "Drive letter ${d}: is in use; the test needs it." } }
+$src = [IO.File]::ReadAllText("$PSScriptRoot\..\app\autowipe.cmd")
+$vhd = "$env:TEMP\autowipe-test-$PID.vhdx"
+$txt = "$env:TEMP\autowipe-test-$PID.txt"
+
+function Invoke-Diskpart([string]$Text) {
+    [IO.File]::WriteAllText($txt, $Text)
+    $script:out = (diskpart /s $txt | Where-Object { $_ }) -join "`n"
+    $script:code = $LASTEXITCODE
+}
+# the lines a "( echo ... )> X:\file" block writes, with the letters and disk filled in
+function Get-Block([string]$File, [string]$Clean) {
+    $m = [regex]::Match($src, "(?s)\r\n\(\r\n((?:echo [^\r\n]*\r\n)+)\)> X:\\$([regex]::Escape($File))")
+    if (-not $m.Success) { throw "autowipe.cmd has no block that writes $File" }
+    ($m.Groups[1].Value -replace '(?m)^echo ', '').Replace('%TARGET%', "$n").Replace('%SL%', 'S').Replace('%WL%', 'W').Replace('%CLEAN%', $Clean)
+}
+function Format-Drive([string]$Letter, [string]$Arguments) {
+    cmd /c "format ${Letter}: $Arguments <nul >`"$txt.out`" 2>&1"
+    if ($LASTEXITCODE) { $script:why += "format ${Letter}: $Arguments ended with $LASTEXITCODE" }
+}
+
+$failed = 0
+Invoke-Diskpart "create vdisk file=`"$vhd`" maximum=65536 type=expandable`r`nattach vdisk`r`n"
+try {
+    if ($code) { throw "no virtual disk: $out" }
+    Start-Sleep 3
+    $disk = Get-DiskImage $vhd | Get-Disk
+    if (-not $disk -or $disk.Size -ne 65536MB) { throw 'the virtual disk was not found' }
+    $n = $disk.Number
+    foreach ($i in 1..4) {
+        $why = @()
+        Invoke-Diskpart (Get-Block "aw-lay$i.txt" $(if ($i -eq 1) { 'rem blank drive, nothing to clean' } else { 'clean' }))
+        if ($code) { $why += "diskpart ended with $code" }
+        if ($i -ge 3) {
+            Format-Drive S '/FS:FAT32 /V:System /Y /Q /X /NoTrim'
+            Format-Drive W '/FS:NTFS /V:Windows /Y /Q /X /NoTrim'
+            Invoke-Diskpart (Get-Block 'aw-efiguid.txt' '')
+            if ($code) { $why += "setting the EFI type ended with $code" }
+        }
+        Start-Sleep 2
+        $parts = @(Get-Partition -DiskNumber $n)
+        $efi = @($parts | Where-Object GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}')
+        $win = @($parts | Where-Object GptType -eq '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}')
+        if ($efi.Count -ne 1 -or $efi[0].Size -ne 512MB) { $why += 'there is not exactly one 512 MB EFI partition' }
+        if ($win.Count -ne 1 -or $win[0].DriveLetter -ne 'W') { $why += 'W: is not the only ordinary partition' }
+        foreach ($f in @('S', 'FAT32'), @('W', 'NTFS')) {
+            $info = if (Test-Path "$($f[0]):\") { (New-Object IO.DriveInfo $f[0]).DriveFormat } else { 'missing' }
+            if ($info -ne $f[1]) { $why += "$($f[0]): is $info, not $($f[1])" }
+        }
+        if ($why) {
+            $failed++
+            Write-Host "FAIL  layout ${i}: $($why -join '; ')`n$out" -ForegroundColor Red
+            $parts | Format-Table PartitionNumber, DriveLetter, Offset, Size, GptType -AutoSize | Out-String -Width 160 | Write-Host
+        } else { Write-Host "ok    layout $i" }
+    }
+} finally {
+    Invoke-Diskpart "select vdisk file=`"$vhd`"`r`ndetach vdisk`r`n"
+    Remove-Item $vhd, $txt, "$txt.out" -Force -ErrorAction SilentlyContinue
+}
+if ($failed) { exit 1 }
+Write-Host 'All four layouts work with the real diskpart.' -ForegroundColor Green
+exit 0

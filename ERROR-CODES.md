@@ -45,9 +45,10 @@ The codes are set in `app/autowipe.cmd` (`:explain`).
 | `W11M-E304` | The drive disappeared during the install. | Turn the PC fully off, reseat the drive and update the BIOS. |
 | `W11M-E311` | The new partitions could not be created on the drive. | Turn the PC fully off and on, then try again. If it repeats, try another drive. |
 | `W11M-E312` | The partitions never showed up as volumes, so they could not be formatted. | Turn the PC fully off and on, then try again. |
-| `W11M-E313` | The drive refused to format the EFI boot partition in all 3 layouts. | Update the SSD firmware and BIOS, or try another drive. |
+| `W11M-E313` | The boot partition could not be formatted in any of 4 layouts, though the Windows partition could. | Turn the PC fully off and on, then try again. If it repeats, update the SSD firmware. |
 | `W11M-E314` | The drive refused to format the Windows partition. | Update the SSD firmware and BIOS, or try another drive. |
 | `W11M-E315` | The partitions were formatted but could not be opened. | Turn the PC fully off and on, then try again. |
+| `W11M-E316` | The drive refused every format. | Turn off Intel VMD/RAID in the BIOS, update the SSD firmware and turn the PC fully off and on. If it repeats, the drive is probably failing. |
 
 ## Copying Windows
 

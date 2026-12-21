@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.9.6 — Partitioning in Microsoft's Documented Order
+
+- **Rebuilt STEP 1 (`app/autowipe.cmd`)** after `W11M-E313` on a real NVMe drive:
+  - Layout 1 is now Microsoft's order in a single `diskpart` script, with each partition formatted before it gets a letter.
+  - Three fallbacks follow: EFI type set after formatting, 64 MB offset, and EFI at the end of the drive. The last two use `format` with `/X`, `/NoTrim` and a full (not quick) format.
+  - `diskpart` scripts are 15 seconds apart, as Microsoft asks; they were about 2 seconds apart.
+  - A layout whose `clean` or `create` failed is no longer formatted and counted as a format failure.
+- **Fixed the EFI type going to the wrong partition:** it was set by partition number, but `convert gpt` can add a reserved partition that shifts the numbers. It is now set by drive letter.
+- **New test `scripts/test-autowipe-disk.ps1`:** runs all four layouts through real `diskpart` and `format` on a virtual disk in CI.
+- **New code `W11M-E316`:** the drive refused every format. `W11M-E313` now means only the boot partition was refused.
+- The report also has the drive's attributes, the storage driver in use and every `format` exit code.
+
 ## 2.9.5 — Fix "The install script stopped unexpectedly" & Error Codes
 
 - **Fixed the crash that stopped every v2.9.4 install right after the drive was erased (`app/autowipe.cmd`):** an unquoted `)` in three log lines ended an `if ( )` block early, so `cmd.exe` stopped the whole script.

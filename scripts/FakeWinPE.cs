@@ -29,8 +29,8 @@ static class FakeWinPE
             case "dism": return Dism(all);
             case "diskpart": return Diskpart(File.ReadAllLines(a[1]));
             case "format":
-                if (all.Contains("FAT32") && (Has("efifail") || (Has("efifail1") && Count("fat") == 1))) { Say("Incorrect function."); return 1; }
-                if (all.Contains("NTFS") && Has("ntfsfail")) { Say("Incorrect function."); return 1; }
+                if (all.Contains("FAT32") && (Has("efifail") || (Has("needfull") && all.Contains("/Q")) || (Has("neednotrim") && !all.Contains("/NoTrim")))) { Say("Incorrect function."); return 4; }
+                if (all.Contains("NTFS") && Has("ntfsfail")) { Say("Incorrect function."); return 4; }
                 Say("Format complete."); return 0;
             case "bcdboot":
                 if (Has("bcdfail")) { Say("Failure when attempting to copy boot files."); return 1; }
@@ -94,13 +94,15 @@ static class FakeWinPE
             {
                 string bad = Has("cleanfail") ? "The request could not be completed." : Has("readonly") ? "The media is write protected."
                     : Has("cleanio") ? "The request could not be performed because of an I/O device error." : Has("gone") ? "A device which does not exist was specified." : null;
-                if (bad != null) { Say("DiskPart has encountered an error: " + bad + "\r\nSee the System Event Log for more information."); return 1; }
+                if (bad != null) { Say("\r\nDiskPart has encountered an error: " + bad + "\r\nSee the System Event Log for more information."); return 1; }
                 File.Delete(parts); Drop("S"); Drop("W");
+                Say("\r\nDiskPart succeeded in cleaning the disk.");
             }
             else if (l.StartsWith("create partition"))
             {
                 if (Has("partfail")) { Say("\r\nVirtual Disk Service error:\r\nThere is not enough usable space for this operation.\r\n"); return 1; }
                 File.WriteAllText(parts, "");
+                Say("\r\nDiskPart succeeded in creating the specified partition.");
             }
             else if (l.StartsWith("assign letter=") && !Has("noletters"))
             {
@@ -114,7 +116,13 @@ static class FakeWinPE
                 Say("  Volume ###  Ltr  Label        Fs     Type        Size     Status     Info");
                 foreach (string d in new[] { "S", "W" }) if (File.Exists(Path.Combine(Root, "letter" + d))) Say("  Volume 0     " + d + "                RAW    Partition    512 MB  Healthy");
             }
-            else if (l.StartsWith("format") && Has(l.Contains("fat32") ? "efifail" : "ntfsfail")) { Say("The volume size is too big."); return 1; }
+            else if (l.StartsWith("format"))
+            {
+                bool fat = l.Contains("fat32");
+                if (Has(fat ? "efifail" : "ntfsfail") || (fat && (Has("needfull") || Has("neednotrim") || (Has("efifail1") && Count("fat") == 1))))
+                { Say("\r\nVirtual Disk Service error:\r\nIncorrect function."); return 1; }
+                Say("\r\nDiskPart successfully formatted the volume.");
+            }
         }
         return 0;
     }

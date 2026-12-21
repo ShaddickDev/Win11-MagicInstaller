@@ -54,18 +54,20 @@ $src = [IO.File]::ReadAllText($Script)
 $early = "$tmp\early.cmd"; $late = "$tmp\late.cmd"
 $bad = "if defined U ( echo a (b) c )`r`n"
 [IO.File]::WriteAllText($early, $src.Replace("rem ---- find the Windows image", $bad + "rem ---- find the Windows image"))
-[IO.File]::WriteAllText($late, $src.Replace("rem Phase 1B: Strategy 1", $bad + "rem Phase 1B: Strategy 1"))
+[IO.File]::WriteAllText($late, $src.Replace("rem Layout 2:", $bad + "rem Layout 2:"))
 
 $auto = 'MODE=AUTO_NVME'
 $picked = @('MODEL=Samsung SSD 980', 'BUS=NVMe', 'SIZEGB=476')
 $cases = @(
     @{ N = 'drive with old partitions'; Want = 'DONE'; Log = 'has partitions' }
     @{ N = 'blank drive'; F = 'blank'; Want = 'DONE'; Log = 'blank - no partitions' }
-    @{ N = 'blank drive, clean refused'; F = 'blank,cleanfail'; Want = 'DONE'; Log = 'going on to partition' }
-    @{ N = 'EFI format needs layout 2'; F = 'blank,efifail1'; Want = 'DONE' }
+    @{ N = 'blank drive, clean refused'; F = 'blank,cleanfail'; Want = 'DONE'; Log = 'Layout 1' }
+    @{ N = 'EFI format needs layout 2'; F = 'blank,efifail1'; Want = 'DONE'; Log = 'Layout 2' }
+    @{ N = 'EFI format needs NoTrim'; F = 'neednotrim'; Want = 'DONE'; Log = 'Layout 3' }
+    @{ N = 'EFI format needs a full format'; F = 'needfull'; Want = 'DONE'; Log = 'Layout 3' }
     @{ N = 'drive picked in the app'; T = $picked; Want = 'DONE' }
     @{ N = 'crash before erasing'; C = $early; Want = 'W11M-E000'; NoErase = 1; Report = 'unexpected at this time' }
-    @{ N = 'crash after erasing'; C = $late; Want = 'W11M-E001'; Report = 'unexpected at this time' }
+    @{ N = 'crash after erasing'; C = $late; F = 'efifail1'; Want = 'W11M-E001'; Report = 'unexpected at this time' }
     @{ N = 'legacy BIOS'; F = 'bios'; Want = 'W11M-E101'; NoErase = 1 }
     @{ N = 'no image'; NoImage = 1; Want = 'W11M-E102'; NoErase = 1 }
     @{ N = 'no Pro'; F = 'nopro'; Want = 'W11M-E103'; NoErase = 1 }
@@ -84,6 +86,7 @@ $cases = @(
     @{ N = 'no letters'; F = 'blank,efifail,noletters'; Want = 'W11M-E312' }
     @{ N = 'EFI format refused'; F = 'blank,efifail'; Want = 'W11M-E313'; Report = 'Last tool message: Incorrect function' }
     @{ N = 'NTFS format refused'; F = 'blank,ntfsfail'; Want = 'W11M-E314'; Report = 'Last tool message: Incorrect function' }
+    @{ N = 'every format refused'; F = 'efifail,ntfsfail'; Want = 'W11M-E316'; Report = 'Last tool message: Incorrect function' }
     @{ N = 'volumes never open'; F = 'blank,notvisible'; Want = 'W11M-E315' }
     @{ N = 'DISM other'; F = 'dismother'; Want = 'W11M-E401' }
     @{ N = 'image damaged'; F = 'dismcorrupt'; Want = 'W11M-E402'; Report = 'Last tool message: Error: 1392 The file or directory is corrupted' }
@@ -101,7 +104,7 @@ foreach ($c in $cases) {
     if ($c.Also -and -not $r.Status.Contains($c.Also)) { $why += "no '$($c.Also)' in the status" }
     if ($c.Log -and -not $r.Log.Contains($c.Log)) { $why += "no '$($c.Log)' in the log" }
     if ($c.Report -and -not $r.Report.Contains($c.Report)) { $why += "no '$($c.Report)' in the report" }
-    if ($c.NoErase -and $r.Calls -match 'aw-clean') { $why += 'the drive was erased' }
+    if ($c.NoErase -and $r.Calls -match 'aw-lay') { $why += 'the drive was erased' }
     if ($c.Want -like 'W11M*') {
         if (-not $r.Report.Contains("Code: $($c.Want)")) { $why += 'the stick has no report with the code' }
         if (-not $r.StickLog) { $why += 'the log was not copied to the stick' }
