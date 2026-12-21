@@ -51,10 +51,18 @@ for /f "tokens=1,* delims=:" %%a in ('dism /English /Get-WimInfo /WimFile:"%IMG%
 )
 if not defined IDX ( echo Windows 11 Pro not found in %IMG%: skipping. >> "%LOG%" & copy /y "%LOG%" "%USBLOG%" >nul 2>&1 & >>"%ST%" echo SKIP Windows 11 Pro isn't in the stick's image. Rebuild the stick in the Win11 Magic Install app. Nothing was erased.& exit /b 0 )
 
-rem ---- free drive letters for the new partitions
+rem ---- free drive letters for the new partitions (check BOTH filesystem AND diskpart list volume so RAW/unmounted volumes never collide)
+echo list volume> X:\aw-vlist.txt
+diskpart /s X:\aw-vlist.txt > X:\aw-vols.txt 2>&1
 set "SL=" & set "WL="
-for %%L in (S R Q P O N) do if not defined SL if not exist %%L:\ set "SL=%%L"
-for %%L in (W V T M L K) do if not defined WL if not exist %%L:\ set "WL=%%L"
+for %%L in (S R Q P O N Z Y) do if not defined SL if /i not "%%L:"=="%U%" if not exist %%L:\ (
+    type X:\aw-vols.txt | find /i "   %%L   " >nul || set "SL=%%L"
+)
+for %%L in (W V T M L K J I) do if not defined WL if /i not "%%L:"=="%U%" if /i not "%%L"=="%SL%" if not exist %%L:\ (
+    type X:\aw-vols.txt | find /i "   %%L   " >nul || set "WL=%%L"
+)
+if not defined SL set "SL=S"
+if not defined WL set "WL=W"
 
 rem ---- every drive, with its details (diskpart's own words: model, Type, Boot Disk)
 echo list disk> X:\aw-list.txt
@@ -161,22 +169,65 @@ if /i not "%ANSWER:~0,1%"=="Y" ( echo Stopped the automatic install [%ANSWER%]: 
 :go
 
 echo Wiping disk %TARGET%, Pro index %IDX%, letters %SL% %WL% >> "%LOG%"
+set "FAILSTEP=STEP 1 (diskpart)"
+>>"%ST%" echo STEP 1
+
+rem Phase 1A: clear readonly/offline and clean disk (with settle + retry for fast NVMe / VDS locks)
 (
 echo select disk %TARGET%
+echo online disk noerr
+echo attributes disk clear readonly noerr
 echo clean
-echo convert gpt
-echo create partition efi size=260
+echo rescan
+)> X:\aw-clean.txt
+set "CL_OK="
+for %%T in (1 2 3) do if not defined CL_OK (
+    echo --- diskpart clean attempt %%T --- >> "%LOG%"
+    diskpart /s X:\aw-clean.txt >> "%LOG%" 2>&1 && set "CL_OK=1"
+    if not defined CL_OK (
+        echo   clean attempt %%T failed, retrying after settle... >> "%LOG%"
+        ping -n 3 127.0.0.1 >nul
+    )
+)
+if not defined CL_OK goto fail
+ping -n 3 127.0.0.1 >nul
+
+rem Phase 1B: GPT + 512 MB EFI (required for 4Kn/4096-byte sector NVMe drives where 260 MB fails FAT32 format!) + MSR + Windows NTFS
+(
+echo select disk %TARGET%
+echo online disk noerr
+echo attributes disk clear readonly noerr
+echo convert gpt noerr
+echo create partition efi size=512
 echo format quick fs=fat32 label="System"
 echo assign letter=%SL%
 echo create partition msr size=16
 echo create partition primary
 echo format quick fs=ntfs label="Windows"
 echo assign letter=%WL%
+echo rescan
 )> X:\aw-part.txt
-set "FAILSTEP=STEP 1 (diskpart)"
->>"%ST%" echo STEP 1
-diskpart /s X:\aw-part.txt >> "%LOG%" || goto fail
+set "PT_OK="
+for %%T in (1 2) do if not defined PT_OK (
+    echo --- diskpart partition attempt %%T --- >> "%LOG%"
+    diskpart /s X:\aw-part.txt >> "%LOG%" 2>&1 && set "PT_OK=1"
+    if not defined PT_OK (
+        echo   partition attempt %%T failed, cleaning and retrying... >> "%LOG%"
+        diskpart /s X:\aw-clean.txt >> "%LOG%" 2>&1
+        ping -n 3 127.0.0.1 >nul
+    )
+)
+if not defined PT_OK goto fail
+rem Wait up to 6s for WinPE to expose newly assigned %WL%:\ and %SL%:\ volumes
+for %%W in (1 2 3) do if not exist %WL%:\ ping -n 2 127.0.0.1 >nul
+if not exist %WL%:\ (
+    echo   %WL%:\ not visible after partition, retrying assign... >> "%LOG%"
+    (echo select disk %TARGET%& echo select partition 3& echo assign letter=%WL%& echo select partition 1& echo assign letter=%SL%)> X:\aw-assign.txt
+    diskpart /s X:\aw-assign.txt >> "%LOG%" 2>&1
+    ping -n 3 127.0.0.1 >nul
+)
 if not exist %WL%:\ goto fail
+if not exist %SL%:\ goto fail
 
 set "FAILSTEP=STEP 2 (DISM Apply-Image)"
 >>"%ST%" echo STEP 2
@@ -305,8 +356,12 @@ goto go
 
 :fail
 echo FAILED at %FAILSTEP%. >> "%LOG%"
+set "ERRDETAIL="
+for /f "delims=" %%e in ('type "%LOG%" ^| find /i "error"') do set "ERRDETAIL=%%e"
+if not defined ERRDETAIL for /f "delims=" %%e in ('type "%LOG%" ^| find /i "Virtual Disk Service"') do set "ERRDETAIL=%%e"
 copy /y "%LOG%" "%USBLOG%" >nul 2>&1
->>"%ST%" echo FAIL Something went wrong at %FAILSTEP% after the drive was erased, so Windows needs installing again: choose Try again. Full log saved to X:\autowipe.log and %USBLOG% (Shift+F10 opens a command prompt).
+if defined ERRDETAIL >>"%ST%" echo FAIL Something went wrong at %FAILSTEP% [!ERRDETAIL!] after the drive was erased, so Windows needs installing again: choose Try again. Full log saved to X:\autowipe.log and %USBLOG% (Shift+F10 opens a command prompt).
+if not defined ERRDETAIL >>"%ST%" echo FAIL Something went wrong at %FAILSTEP% after the drive was erased, so Windows needs installing again: choose Try again. Full log saved to X:\autowipe.log and %USBLOG% (Shift+F10 opens a command prompt).
 type "%LOG%"
 exit /b 0
 

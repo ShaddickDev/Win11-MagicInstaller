@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.9.2 — Fix WinPE STEP 1 (`diskpart`) Failure on 4Kn NVMe & Fast Drives
+
+- **Hardened `app/autowipe.cmd` Step 1 (`diskpart`):**
+  - Increased EFI System Partition from `260 MB` → **`512 MB`** (fixes FAT32 format failure *"The volume size is too small"* on 4Kn / 4096-byte sector NVMe SSDs).
+  - Split `clean` and `convert gpt` + partitioning into two phases with `online disk noerr`, `attributes disk clear readonly noerr`, VDS settle pause, and automatic retries.
+  - Checked `diskpart list volume` before choosing `%SL%`/`%WL%` so RAW/unmounted volumes can never collide on drive letters, and added 6s settle + assign fallback for newly formatted volumes.
+  - Captured `diskpart` stderr (`2>&1`) into `X:\autowipe.log` / `autowipe-last.log` and surfaced the exact error line right on the failure screen.
+
 ## 2.9.1 — Grey Out Built-In USB Kit & Auto-Configured Apps in Winget Store
 
 - **Greyed-out built-in badges across both Linux (`gui.py`) and Windows (`AppStore.cs`):** Apps already baked into the USB kit (`Google Chrome`, `Git`, `Everything`, `Files`, `PowerShell 7`, `Starship`, `UniGetUI`, `PeaZip`, `Yazi`, etc.) and any app toggled ON in **Auto-configured apps** (`OBS Studio`, `Steam`, `Discord`, `Spotify`, `Prism Launcher`, `YubiKey`, `Proton VPN`) appear dimmed and non-clickable with a `Built-in` / `In Auto apps` badge in the curated card grid and live winget search, and are automatically skipped by 1-click preset packs and JSON imports.
