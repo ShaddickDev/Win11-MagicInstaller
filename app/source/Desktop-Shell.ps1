@@ -708,7 +708,8 @@ public static class DesktopShell {
         finally { foreach (Process pr in kp) pr.Dispose(); }
         try { Mutex bm; barOwns = Mutex.TryOpenExisting("Local\\BarNotifyActive", out bm); if (bm != null) bm.Dispose(); } catch { barOwns = false; }
         // Keep the Windows taskbar off
-        IntPtr tray = FindWindow("Shell_TrayWnd", null);
+        IntPtr tray = IntPtr.Zero;   // not the native bar's stand-in (Bar.cs, TrayHost), which has a title
+        while ((tray = FindWindowEx(IntPtr.Zero, tray, "Shell_TrayWnd", null)) != IntPtr.Zero && tray == FindWindow("Shell_TrayWnd", "Win11MagicTray")) { }
         if (tray != IntPtr.Zero) {
             if (tray != lastTray) {
                 APPBARDATA d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(d); d.hWnd = tray; d.lParam = (IntPtr)1;   // auto-hide: frees the space

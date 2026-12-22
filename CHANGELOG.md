@@ -13,6 +13,19 @@
 - **No lock-out:** nothing is redirected when the Files app is missing, another program holds the shortcut, the dock isn't running or a game is full screen. Ctrl+Esc still opens the Start menu.
 - **Clicking the screenshot pop-up (`Capture.cs`)** opens the Files app.
 
+## 2.9.21 — The Bar Does Everything Explorer's Taskbar Did
+
+- **Tray icons on the native bar (`Bar.cs`):** Discord, Steam, OneDrive and the rest, with their own clicks and menus. The arrow shows the ones that don't fit. Explorer keeps getting them too, so nothing is lost when the bar closes.
+- **Exactly centred:** every icon and text is placed by its visible pixels, not by its font's line height.
+- **No more flicker:** menus, the dock, Alt+Tab, workspace and theme changes no longer make the bar blink, jump or lose its title.
+- **No empty strip above the bar** after it restarts: it always sits right at the edge of the monitor.
+- **Tooltips** on every icon, and scrolling on the volume changes it straight away.
+- **The panel behind the icons (`QuickSettings.cs`)** has sliders for volume and brightness, and a Sound page to pick the output and set the volume of each program.
+- **Bluetooth headphones connect and disconnect** from the list, which shows what is really connected.
+- **Wi-Fi says when joining failed**, supports WPA3, and explains it when Windows hides the networks because Location is off.
+- **Clicking another icon** while the panel is open switches the page instead of closing it.
+- **New test:** `scripts/test-quick-settings.ps1` opens every page of the panel on Windows. The bar's test covers centring, tray icons and flicker.
+
 ## 2.9.20 — Themes Change in Well Under a Second
 
 - **Theme and wallpaper changes show almost at once (`ThemeSwitch.cs`):** the bar, borders, dock, wallpaper and Windows colours change first. On Windows test machines the bar took 1.7 to 5.9 seconds before and 0.1 to 0.8 now, with the same colours.
@@ -51,6 +64,7 @@
 - **Hidden windows come back** if the window manager is ever killed. Updates wait for it to close properly and retry until the new version is in place.
 - **`state.json`** also lists every monitor and window, and shortcuts that another program holds.
 - **New test:** `scripts/test-tiling.ps1` tiles, drags and switches real windows on Windows.
+
 ## 2.9.15 — A Dock, a New Alt+Tab and Desktop Widgets
 
 - **Dock (`Dock.cs`):** pinned and open apps, music controls and the launcher, floating at the bottom of every screen. It hides when a window covers it and comes back when the mouse rests on the bottom edge. Right-click an app to pin it, and the start button for the dock's settings.
