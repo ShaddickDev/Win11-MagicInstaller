@@ -1253,7 +1253,9 @@ function Update-ThisPc {
     }
     $r = if ((Test-Path $done) -and (Get-Item $done).LastWriteTime -ge $started) { (Get-Content $done -Raw).Trim() } else { 'no result (see C:\Windows\Setup\Scripts\update-desktop.log)' }
     Log "Quick update: $r"
-    if ($r -eq 'ok') { 'This PC is updated: keys, bar, borders and settings are the new ones.' } else { "Updated, with $r" }
+    if ($r -eq 'ok') { 'This PC is updated: keys, bar, borders and settings are the new ones.' }
+    elseif ($r -like 'not updated*') { "This PC was $r" }
+    else { "Updated, with $r" }
 }
 
 # ---------------------------------------------------------------- API mode, for Win11 Custom.exe

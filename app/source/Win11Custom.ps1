@@ -459,12 +459,25 @@ function Update-FromZip {
     }
     $source = Get-ChildItem -LiteralPath $src -Recurse -Filter 'Apply-Update.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $source) { return "$($pick.Name) is an older build without the quick update. Use Run setup again." }
+    # An older build than the one on this PC: only when you say so
+    $extra = ''; $new = $null; $have = $null
+    $cmdFile = Join-Path (Split-Path -Parent $source.DirectoryName) 'autowipe.cmd'
+    if ((Test-Path -LiteralPath $cmdFile) -and [IO.File]::ReadAllText($cmdFile) -match '(?m)^set "AWVER=(\d+(\.\d+){1,3})"') { $new = [version]$Matches[1] }
+    if ($new -and (Test-Path "$S\version.txt") -and [version]::TryParse(([IO.File]::ReadAllText("$S\version.txt")).Trim(), [ref]$have) -and $new -lt $have) {
+        $rows = @((Blank), (Row @((Seg "  $($pick.Name) is older than what this PC has." "$B1$cHi"), (Seg '' $B0))), (Blank),
+            (Row @((Seg "  It is version $new. This PC has $have." $cFg))),
+            (Row @((Seg '  Going back removes the fixes made since then.' $cWarn))))
+        if (-not (Ask 'Put an older version on this PC' $rows "Yes, go back to $new")) { return 'Nothing changed.' }
+        if (Select-String -LiteralPath $source.FullName -Pattern 'AllowOlder' -SimpleMatch -Quiet) { $extra = ' -AllowOlder' }
+    }
     $started = Get-Date
     $script:busyText = 'Updating this PC (about 20 seconds)...'
-    if (-not (Run-Hidden $source.FullName "-Source `"$($source.DirectoryName)`"" -Admin)) { return 'The update needs the admin prompt. Nothing changed.' }
+    if (-not (Run-Hidden $source.FullName "-Source `"$($source.DirectoryName)`"$extra" -Admin)) { return 'The update needs the admin prompt. Nothing changed.' }
     $done = "$S\update-desktop.done"
     $r = if ((Test-Path $done) -and (Get-Item $done).LastWriteTime -ge $started) { (Get-Content $done -Raw).Trim() } else { 'no result (see update-desktop.log)' }
-    if ($r -eq 'ok') { 'Updated: keys, bar, borders and settings are the new ones.' } else { "Updated, with $r" }
+    if ($r -eq 'ok') { 'Updated: keys, bar, borders and settings are the new ones.' }
+    elseif ($r -like 'not updated*') { "This PC was $r" }
+    else { "Updated, with $r" }
 }
 
 function Run-SetupAgain {

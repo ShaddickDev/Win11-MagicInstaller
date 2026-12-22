@@ -4650,15 +4650,53 @@ foreach ($r in $targets) { [void](Await ($r.SetStateAsync([Windows.Devices.Radio
 # the privacy/speed settings, and restarts the desktop helpers. Apps are not reinstalled and nothing restarts
 # the PC. (For a full re-run of setup, use "Run setup again".)
 #   &lt;folder&gt; is the build's app\source folder, or the extracted win11-magic-install folder, or a win11-magic-install zip.
-param([Parameter(Mandatory)][string]$Source)
+# A build older than the one on this PC is refused, and nothing changes. -AllowOlder puts it on anyway.
+param([Parameter(Mandatory)][string]$Source, [switch]$AllowOlder)
 $ErrorActionPreference = 'Continue'
 $S = 'C:\Windows\Setup\Scripts'; $F = 'C:\Windows\Setup\Files'
 $log = Join-Path $S 'update-desktop.log'
 $result = Join-Path $S 'update-desktop.done'
+
+# One update at a time: two at once leave a mix of both. The lock is an open file, which Windows closes by itself when
+# the update that holds it ends in any way, so a crashed one never blocks the next.
+function Lock-Update([string]$file) {
+    try { [IO.File]::Open($file, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { $null }
+}
+# Copies up to 2.9.18 don't take the lock, so look for one that is running too. After 15 minutes it counts as stuck.
+function Find-OtherUpdate($processes, [int]$me, [datetime]$now) {
+    $mine = @(); $id = $me     # this process, and the ones that started it
+    while ($id -and $mine -notcontains $id) { $mine += $id; $id = [int]($processes | Where-Object { $_.ProcessId -eq $id } | Select-Object -First 1).ParentProcessId }
+    $processes | Where-Object { $_.Name -in 'powershell.exe', 'pwsh.exe' -and $_.CommandLine -match 'Apply-Update\.ps1' -and $mine -notcontains $_.ProcessId -and
+        $_.CreationDate -and ($now - $_.CreationDate).TotalMinutes -lt 15 } | Select-Object -First 1
+}
+$lock = Lock-Update (Join-Path $S 'update.lock')
+$other = if ($lock) { try { Find-OtherUpdate @(Get-CimInstance Win32_Process -ErrorAction Stop) $PID (Get-Date) } catch { } }
+if (-not $lock -or $other) {
+    if ($lock) { $lock.Dispose() }
+    $text = 'not updated: another update is running on this PC. Nothing was changed. Wait a minute until it has finished, then try again.'
+    Write-Host $text; Set-Content $result $text
+    exit 1
+}
+
 Remove-Item $result -Force -ErrorAction SilentlyContinue
 Start-Transcript -Path $log -Force | Out-Null
 $problems = New-Object System.Collections.Generic.List[string]
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+$versionFile = Join-Path $S 'version.txt'     # written by autowipe.cmd on a new install, and below
+$refused = ''
+# The version of a build, from the autowipe.cmd next to its source folder; $null when there is none
+function Get-BuildVersion([string]$sourceDir) {
+    $f = Join-Path (Split-Path -Parent $sourceDir) 'autowipe.cmd'
+    if ((Test-Path -LiteralPath $f) -and [IO.File]::ReadAllText($f) -match '(?m)^set "AWVER=(\d+(\.\d+){1,3})"') { [version]$Matches[1] }
+}
+# Why this build may not go on this PC, or nothing when it may
+function Get-OlderReason($new, [string]$installedFile) {
+    if (-not $new -or -not (Test-Path -LiteralPath $installedFile)) { return }
+    $have = $null
+    if (-not [version]::TryParse(([IO.File]::ReadAllText($installedFile)).Trim(), [ref]$have)) { return }
+    if ($new -lt $have) { "not updated: this copy is version $new, and this PC already has the newer $have. Nothing was changed. To go back to $new on purpose, run Apply-Update.ps1 with -AllowOlder." }
+}
 
 try {
     # ---------------------------------------------------------------- find the build
@@ -4671,7 +4709,10 @@ try {
     $src = Get-ChildItem -LiteralPath $Source -Recurse -Filter 'firstlogon.ps1' -ErrorAction SilentlyContinue |
         Where-Object { $_.Directory.Name -eq 'source' } | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
     if (-not $src) { throw "No build found in $Source (expected app\source\firstlogon.ps1)" }
-    Write-Host "Updating from $src"
+    $newVersion = Get-BuildVersion $src
+    Write-Host "Updating from $src (version $newVersion)"
+    $refused = if (-not $AllowOlder) { Get-OlderReason $newVersion $versionFile }
+    if ($refused) { throw $refused }
 
     # ---------------------------------------------------------------- scripts and stored settings
     New-Item -ItemType Directory -Force -Path $S, "$F\komorebi", "$F\whkd", "$F\yasb" | Out-Null
@@ -4745,6 +4786,10 @@ try {
     }
     try { &amp; "$S\Set-Weather.ps1" | Out-Host } catch { }   # weather shown only when a key is set
     Write-Host 'Desktop settings copied.'
+    if ($newVersion) { [IO.File]::WriteAllText($versionFile, "$newVersion", $utf8) }
+    else { Remove-Item -LiteralPath $versionFile -Force -ErrorAction SilentlyContinue }     # unknown now
+    # OBS: the start-up error older versions caused, and the graphics card for recording once its driver is in
+    if (Test-Path "$S\Setup-OBS.ps1") { try { &amp; "$S\Setup-OBS.ps1" -Upgrade | Out-Host } catch { $problems.Add("OBS: $_") } }
 
     # Your theme again (recolours the new komorebi/bar files). Your wallpaper and Spotify are left alone.
     $theme = (Get-Content "$cfg\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -4888,10 +4933,11 @@ try {
     }
 } catch { $problems.Add("$_") }
 
-$text = if ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }
+$text = if ($refused) { $refused } elseif ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }
 Write-Host $text
 Stop-Transcript | Out-Null
 Set-Content $result $text
+$lock.Dispose()
 </File>
     <File path="C:\Windows\Setup\Scripts\Game-Mode.ps1"># Game-Mode.ps1 on|off - started by Desktop-Shell when a full-screen game (or full-screen app) starts and stops.
 #   on : pauses komorebi tiling and hides the bar, so nothing redraws or steals focus while you play
@@ -19965,12 +20011,25 @@ function Update-FromZip {
     }
     $source = Get-ChildItem -LiteralPath $src -Recurse -Filter 'Apply-Update.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $source) { return "$($pick.Name) is an older build without the quick update. Use Run setup again." }
+    # An older build than the one on this PC: only when you say so
+    $extra = ''; $new = $null; $have = $null
+    $cmdFile = Join-Path (Split-Path -Parent $source.DirectoryName) 'autowipe.cmd'
+    if ((Test-Path -LiteralPath $cmdFile) -and [IO.File]::ReadAllText($cmdFile) -match '(?m)^set "AWVER=(\d+(\.\d+){1,3})"') { $new = [version]$Matches[1] }
+    if ($new -and (Test-Path "$S\version.txt") -and [version]::TryParse(([IO.File]::ReadAllText("$S\version.txt")).Trim(), [ref]$have) -and $new -lt $have) {
+        $rows = @((Blank), (Row @((Seg "  $($pick.Name) is older than what this PC has." "$B1$cHi"), (Seg '' $B0))), (Blank),
+            (Row @((Seg "  It is version $new. This PC has $have." $cFg))),
+            (Row @((Seg '  Going back removes the fixes made since then.' $cWarn))))
+        if (-not (Ask 'Put an older version on this PC' $rows "Yes, go back to $new")) { return 'Nothing changed.' }
+        if (Select-String -LiteralPath $source.FullName -Pattern 'AllowOlder' -SimpleMatch -Quiet) { $extra = ' -AllowOlder' }
+    }
     $started = Get-Date
     $script:busyText = 'Updating this PC (about 20 seconds)...'
-    if (-not (Run-Hidden $source.FullName "-Source `"$($source.DirectoryName)`"" -Admin)) { return 'The update needs the admin prompt. Nothing changed.' }
+    if (-not (Run-Hidden $source.FullName "-Source `"$($source.DirectoryName)`"$extra" -Admin)) { return 'The update needs the admin prompt. Nothing changed.' }
     $done = "$S\update-desktop.done"
     $r = if ((Test-Path $done) -and (Get-Item $done).LastWriteTime -ge $started) { (Get-Content $done -Raw).Trim() } else { 'no result (see update-desktop.log)' }
-    if ($r -eq 'ok') { 'Updated: keys, bar, borders and settings are the new ones.' } else { "Updated, with $r" }
+    if ($r -eq 'ok') { 'Updated: keys, bar, borders and settings are the new ones.' }
+    elseif ($r -like 'not updated*') { "This PC was $r" }
+    else { "Updated, with $r" }
 }
 
 function Run-SetupAgain {
@@ -22694,7 +22753,8 @@ $failed | ForEach-Object { "PROBLEM: $_" }
 # configures crash-proof MKV + auto-remux to MP4, 60s Replay Buffer (512 MB cap), 48 kHz audio + RNNoise mic
 # suppression, and a clean 3-scene starter collection (Gaming / Desktop / BRB).
 # Applied once via marker so user tweaks in OBS are preserved afterwards (pass -Force to re-apply).
-# -Upgrade: only swaps CPU encoding for the graphics card's, when its driver arrived after the first run and OBS is untouched.
+# -Upgrade: for a PC that already has these settings. Repairs the start-up error of older versions, and swaps CPU encoding
+# for the graphics card's when its driver arrived after the first run. Scenes and everything you changed stay as they are.
 param([switch]$Force, [switch]$Upgrade)
 $ErrorActionPreference = 'Continue'
 
@@ -22705,11 +22765,55 @@ $obsExe = @(
 
 $obsDir = Join-Path $env:APPDATA 'obs-studio'
 $marker = Join-Path $obsDir '.win11magic-obs-defaults'
+$cpuStream = '{"bitrate":6000,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CBR"}'
+$cpuRec    = '{"crf":20,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CRF"}'
+
+# Up to 2.9.18 this script wrote global.ini as OBS 30's. OBS 31 and later then want to turn it into user.ini, find the
+# user.ini written here and stop with "Unable to migrate global configuration" at every start. This says that it's done.
+# Nothing else in the file changes, and a copy of it is kept. Returns $true when it changed something.
+function Repair-ObsGlobalIni([string]$dir) {
+    $g = Join-Path $dir 'global.ini'
+    if (-not (Test-Path -LiteralPath $g) -or -not (Test-Path -LiteralPath (Join-Path $dir 'user.ini'))) { return $false }
+    $bytes = [IO.File]::ReadAllBytes($g)
+    $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF     # OBS writes one
+    $text = [IO.File]::ReadAllText($g)
+    $general = [regex]::Match($text, '(?ms)^\[General\][ \t]*\r?\n(?&lt;body&gt;.*?)(?=^\[|\z)')
+    if (-not $general.Success) { return $false }
+    $body = $general.Groups['body']
+    $last = [regex]::Match($body.Value, '(?m)^LastVersion=(\d+)')
+    if (-not $last.Success -or [int64]$last.Groups[1].Value -ge 520093696) { return $false }      # 31.0.0
+    if ($body.Value -match '(?mi)^Pre31Migrated=(true|1)\s*$') { return $false }
+    $rest = [regex]::Replace($body.Value, '(?mi)^Pre31Migrated=.*(\r?\n|\z)', '')
+    Copy-Item -LiteralPath $g -Destination "$g.before-repair" -Force -ErrorAction Stop
+    $text = $text.Substring(0, $body.Index) + "Pre31Migrated=true`r`n" + $rest + $text.Substring($body.Index + $body.Length)
+    [IO.File]::WriteAllText($g, $text, (New-Object System.Text.UTF8Encoding($bom)))
+    $true
+}
+# Is the profile still using the CPU encoding this script chose? Settings you saved in OBS look different, and stay.
+function Test-CpuProfile([string]$dir) {
+    $ini = Join-Path $dir 'basic.ini'; $st = Join-Path $dir 'streamEncoder.json'; $re = Join-Path $dir 'recordEncoder.json'
+    foreach ($f in $ini, $st, $re) { if (-not (Test-Path -LiteralPath $f)) { return $false } }
+    $text = [IO.File]::ReadAllText($ini)
+    $text -match '(?m)^Encoder=obs_x264\s*$' -and $text -match '(?m)^RecEncoder=obs_x264\s*$' -and
+        [IO.File]::ReadAllText($st).Trim() -eq $cpuStream -and [IO.File]::ReadAllText($re).Trim() -eq $cpuRec
+}
+# The best graphics card for encoding, from the names Windows gives. A real Intel Arc card comes before the small AMD
+# graphics inside a Ryzen: OBS draws on the card the monitor is on, and the encoder has to be on the same one.
+function Get-GpuVendor([string[]]$names) {
+    $all = ($names -join ' ').ToUpperInvariant()
+    if ($all -match 'NVIDIA|GEFORCE|RTX|GTX|QUADRO') { return 'nvidia' }
+    if ($all -match '\bARC\b' -and $all -notmatch 'RADEON(\(TM\))? (RX|PRO)') { return 'intel' }
+    if ($all -match 'AMD|RADEON') { return 'amd' }
+    if ($all -match 'INTEL|\bARC\b|IRIS|UHD') { return 'intel' }
+    'cpu'
+}
+
 if ($Upgrade) {
-    $ini = Join-Path $obsDir 'basic\profiles\MagicStream\basic.ini'
-    if (-not (Test-Path $marker) -or -not (Test-Path $ini) -or (Get-Content $marker -Raw) -notmatch 'GPU=cpu') { exit 0 }
-    if ((Get-Item $ini).LastWriteTime -gt (Get-Item $marker).LastWriteTime.AddSeconds(5)) { exit 0 }     # changed since: yours now
-    if (Get-Process obs64 -ErrorAction SilentlyContinue) { exit 0 }
+    if (-not (Test-Path $marker)) { exit 0 }
+    # OBS writes its settings back when it closes, so a repair made while it's open would be lost
+    if (Get-Process obs64 -ErrorAction SilentlyContinue) { Write-Host '  OBS is open: its settings are checked at the next update'; exit 0 }
+    if (Repair-ObsGlobalIni $obsDir) { Write-Host '  OBS: repaired the "Unable to migrate global configuration" error (the old file is global.ini.before-repair)' }
+    if ((Get-Content $marker -Raw) -notmatch 'GPU=cpu' -or -not (Test-CpuProfile (Join-Path $obsDir 'basic\profiles\MagicStream'))) { exit 0 }
 }
 elseif (-not $Force -and (Test-Path $marker)) { exit 0 }
 
@@ -22722,11 +22826,7 @@ New-Item -ItemType Directory -Force -Path $recDir | Out-Null
 # Detect discrete / best hardware encoder GPU
 $gpuVendor = 'cpu'
 try {
-    $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.AdapterCompatibility)" })
-    $allGpu = ($gpus -join ' ').ToUpperInvariant()
-    if ($allGpu -match 'NVIDIA|GEFORCE|RTX|GTX|QUADRO') { $gpuVendor = 'nvidia' }
-    elseif ($allGpu -match 'AMD|RADEON') { $gpuVendor = 'amd' }
-    elseif ($allGpu -match 'INTEL|ARC|IRIS|UHD') { $gpuVendor = 'intel' }
+    $gpuVendor = Get-GpuVendor @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.AdapterCompatibility)" })
 } catch { }
 
 if ($Upgrade -and $gpuVendor -eq 'cpu') { exit 0 }
@@ -22753,9 +22853,24 @@ switch ($gpuVendor) {
     default {
         $streamEnc = 'obs_x264'
         $recEnc    = 'obs_x264'
-        $streamJson = '{"bitrate":6000,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CBR"}'
-        $recJson    = '{"crf":20,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CRF"}'
+        $streamJson = $cpuStream
+        $recJson    = $cpuRec
     }
+}
+
+if ($Upgrade) {
+    # Only the encoder changes: the profile's other settings and the scenes may be yours by now
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $profDir = Join-Path $obsDir 'basic\profiles\MagicStream'; $ini = Join-Path $profDir 'basic.ini'
+    $text = [IO.File]::ReadAllText($ini)
+    $text = [regex]::Replace($text, '(?m)^Encoder=obs_x264(?=\s*$)', "Encoder=$streamEnc")
+    $text = [regex]::Replace($text, '(?m)^RecEncoder=obs_x264(?=\s*$)', "RecEncoder=$recEnc")
+    [IO.File]::WriteAllText((Join-Path $profDir 'streamEncoder.json'), $streamJson + "`r`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $profDir 'recordEncoder.json'), $recJson + "`r`n", $utf8)
+    [IO.File]::WriteAllText($ini, $text, $utf8)
+    Set-Content $marker ((Get-Content $marker -Raw).Trim() -replace 'GPU=cpu', "GPU=$gpuVendor")
+    Write-Host "  OBS records and streams with the graphics card now ($recEnc)"
+    exit 0
 }
 
 # Detect primary monitor resolution for Base Canvas -&gt; 1080p60 Output
@@ -22788,7 +22903,8 @@ $globalIni = @"
 FirstRun=true
 EnableAutoUpdates=false
 PreReleases=false
-LastVersion=503316480
+LastVersion=520093696
+Pre31Migrated=true
 ConfirmOnExit=false
 
 [BasicWindow]

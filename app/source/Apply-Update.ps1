@@ -3,15 +3,53 @@
 # the privacy/speed settings, and restarts the desktop helpers. Apps are not reinstalled and nothing restarts
 # the PC. (For a full re-run of setup, use "Run setup again".)
 #   <folder> is the build's app\source folder, or the extracted win11-magic-install folder, or a win11-magic-install zip.
-param([Parameter(Mandatory)][string]$Source)
+# A build older than the one on this PC is refused, and nothing changes. -AllowOlder puts it on anyway.
+param([Parameter(Mandatory)][string]$Source, [switch]$AllowOlder)
 $ErrorActionPreference = 'Continue'
 $S = 'C:\Windows\Setup\Scripts'; $F = 'C:\Windows\Setup\Files'
 $log = Join-Path $S 'update-desktop.log'
 $result = Join-Path $S 'update-desktop.done'
+
+# One update at a time: two at once leave a mix of both. The lock is an open file, which Windows closes by itself when
+# the update that holds it ends in any way, so a crashed one never blocks the next.
+function Lock-Update([string]$file) {
+    try { [IO.File]::Open($file, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { $null }
+}
+# Copies up to 2.9.18 don't take the lock, so look for one that is running too. After 15 minutes it counts as stuck.
+function Find-OtherUpdate($processes, [int]$me, [datetime]$now) {
+    $mine = @(); $id = $me     # this process, and the ones that started it
+    while ($id -and $mine -notcontains $id) { $mine += $id; $id = [int]($processes | Where-Object { $_.ProcessId -eq $id } | Select-Object -First 1).ParentProcessId }
+    $processes | Where-Object { $_.Name -in 'powershell.exe', 'pwsh.exe' -and $_.CommandLine -match 'Apply-Update\.ps1' -and $mine -notcontains $_.ProcessId -and
+        $_.CreationDate -and ($now - $_.CreationDate).TotalMinutes -lt 15 } | Select-Object -First 1
+}
+$lock = Lock-Update (Join-Path $S 'update.lock')
+$other = if ($lock) { try { Find-OtherUpdate @(Get-CimInstance Win32_Process -ErrorAction Stop) $PID (Get-Date) } catch { } }
+if (-not $lock -or $other) {
+    if ($lock) { $lock.Dispose() }
+    $text = 'not updated: another update is running on this PC. Nothing was changed. Wait a minute until it has finished, then try again.'
+    Write-Host $text; Set-Content $result $text
+    exit 1
+}
+
 Remove-Item $result -Force -ErrorAction SilentlyContinue
 Start-Transcript -Path $log -Force | Out-Null
 $problems = New-Object System.Collections.Generic.List[string]
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+$versionFile = Join-Path $S 'version.txt'     # written by autowipe.cmd on a new install, and below
+$refused = ''
+# The version of a build, from the autowipe.cmd next to its source folder; $null when there is none
+function Get-BuildVersion([string]$sourceDir) {
+    $f = Join-Path (Split-Path -Parent $sourceDir) 'autowipe.cmd'
+    if ((Test-Path -LiteralPath $f) -and [IO.File]::ReadAllText($f) -match '(?m)^set "AWVER=(\d+(\.\d+){1,3})"') { [version]$Matches[1] }
+}
+# Why this build may not go on this PC, or nothing when it may
+function Get-OlderReason($new, [string]$installedFile) {
+    if (-not $new -or -not (Test-Path -LiteralPath $installedFile)) { return }
+    $have = $null
+    if (-not [version]::TryParse(([IO.File]::ReadAllText($installedFile)).Trim(), [ref]$have)) { return }
+    if ($new -lt $have) { "not updated: this copy is version $new, and this PC already has the newer $have. Nothing was changed. To go back to $new on purpose, run Apply-Update.ps1 with -AllowOlder." }
+}
 
 try {
     # ---------------------------------------------------------------- find the build
@@ -24,7 +62,10 @@ try {
     $src = Get-ChildItem -LiteralPath $Source -Recurse -Filter 'firstlogon.ps1' -ErrorAction SilentlyContinue |
         Where-Object { $_.Directory.Name -eq 'source' } | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
     if (-not $src) { throw "No build found in $Source (expected app\source\firstlogon.ps1)" }
-    Write-Host "Updating from $src"
+    $newVersion = Get-BuildVersion $src
+    Write-Host "Updating from $src (version $newVersion)"
+    $refused = if (-not $AllowOlder) { Get-OlderReason $newVersion $versionFile }
+    if ($refused) { throw $refused }
 
     # ---------------------------------------------------------------- scripts and stored settings
     New-Item -ItemType Directory -Force -Path $S, "$F\komorebi", "$F\whkd", "$F\yasb" | Out-Null
@@ -98,6 +139,10 @@ try {
     }
     try { & "$S\Set-Weather.ps1" | Out-Host } catch { }   # weather shown only when a key is set
     Write-Host 'Desktop settings copied.'
+    if ($newVersion) { [IO.File]::WriteAllText($versionFile, "$newVersion", $utf8) }
+    else { Remove-Item -LiteralPath $versionFile -Force -ErrorAction SilentlyContinue }     # unknown now
+    # OBS: the start-up error older versions caused, and the graphics card for recording once its driver is in
+    if (Test-Path "$S\Setup-OBS.ps1") { try { & "$S\Setup-OBS.ps1" -Upgrade | Out-Host } catch { $problems.Add("OBS: $_") } }
 
     # Your theme again (recolours the new komorebi/bar files). Your wallpaper and Spotify are left alone.
     $theme = (Get-Content "$cfg\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -241,7 +286,8 @@ try {
     }
 } catch { $problems.Add("$_") }
 
-$text = if ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }
+$text = if ($refused) { $refused } elseif ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }
 Write-Host $text
 Stop-Transcript | Out-Null
 Set-Content $result $text
+$lock.Dispose()

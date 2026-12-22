@@ -109,6 +109,7 @@ static class FakeWinPE
             }
             else if (l.StartsWith("assign letter=") && !Has("noletters"))
             {
+                if (Has("letterbusy") && Count("busy") == 1) { Say("\r\nVirtual Disk Service error:\r\nThe specified drive letter is not free to be assigned."); return -2147211940; }
                 string d = l.Substring(14, 1), dir = Path.Combine(Root, "vol" + d);
                 Directory.CreateDirectory(dir);
                 if (!Has("notvisible") && !Directory.Exists(d + ":\\")) DefineDosDevice(0, d + ":", dir);
