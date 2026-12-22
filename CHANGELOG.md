@@ -1,9 +1,22 @@
 # Changelog
 
-## NEXT — Better Screenshots
+## 2.9.25 — Better Screenshots
 
 - **Screenshot tool (`Capture.cs`):** drag a selection to move it, or its edges to resize it. Double-click inside it to copy. Text is typed right on the picture, and there is a Save button beside Copy.
 - **Monitors with different scaling** are captured at their full resolution. The toolbar and magnifier follow the scaling of the main monitor, and the toolbar stays on the monitor of the selection.
+- **"Restart the tiling desktop and bar"** in the settings app brings the bar back with our own window manager too. Before, it closed the bar and left it closed.
+- **Control Panel no longer disappears for a moment** while the dock finds out whether a window can go to the Files app (`Dock.cs`).
+
+## 2.9.24 — Things Open at Once
+
+- **The launcher, the menus and the quick settings stay loaded (`Ready.cs`):** a small program keeps them ready in the background, so a shortcut or click no longer starts a program first. On Windows test machines their window is there after about 0.02 seconds instead of 0.11, and fully drawn after 0.06 to 0.08 instead of 0.14 to 0.24. It uses about 35 to 60 MB of memory and no processor time while nothing is open. If it isn't running, everything opens as before.
+- **Folders and Settings pages open without PowerShell:** Super+E and the menu's folder and settings items waited for PowerShell to start, 1.4 to 1.8 seconds on a real PC. They now open directly.
+- **The dock opens Store apps directly** instead of through a second Explorer.
+- **The launcher shows its list first** and fills in the icons right after.
+- **Explorer runs at normal priority again:** it was slowed down and its memory was emptied again and again, which made it, and everything it started, slow to respond.
+- **What an update or setup starts for you runs at normal priority too**, instead of the low one of scheduled tasks.
+- **Programs that start anti-cheat games are treated as games**, so they're never tiled.
+- **New test:** `scripts/test-open-speed.ps1` presses the real shortcuts on Windows, times them, and fails when a menu doesn't come at once or doesn't get the keyboard.
 
 ## 2.9.23 — A Dock You Can Change, and One Shortcut for Explorer
 

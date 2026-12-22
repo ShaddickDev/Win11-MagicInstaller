@@ -19,7 +19,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, COPYDATASTRUCT,
 };
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Registry::{
@@ -35,12 +35,12 @@ use windows_sys::Win32::UI::Shell::{
     SHAppBarMessage, SHQueryUserNotificationState, ShellExecuteW, APPBARDATA,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow,
+    AllowSetForegroundWindow, EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow,
     GetGUIThreadInfo, GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, GA_ROOT, GUITHREADINFO,
+    SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, GA_ROOT, GUITHREADINFO,
     GUI_INMOVESIZE, GWL_EXSTYLE,
-    GWL_STYLE, GW_OWNER, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, WM_CLOSE, WS_CAPTION,
+    GWL_STYLE, GW_OWNER, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, WM_CLOSE, WM_COPYDATA, WS_CAPTION,
     WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
@@ -55,6 +55,7 @@ const DWMWA_CLOAKED: u32 = 14;
 const DWMWA_BORDER_COLOR: u32 = 34;
 pub const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
 
+const ASFW_ANY: u32 = u32::MAX;
 const SW_HIDE: i32 = 0;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const SW_SHOW: i32 = 5;
@@ -615,7 +616,7 @@ pub fn trim_own_working_set() {
 }
 
 /// Trims Stripped Explorer (`minimal` mode): kills XAML shell bloat (NEVER touches GameBar or anti-cheats)
-/// and trims explorer.exe's working set.
+/// and leaves explorer.exe itself alone: emptying its memory made the next thing it opened slower.
 pub fn trim_minimal_explorer(cache: &mut ProcNameCache) {
     // Only run if shell-mode is minimal (or unset)
     let home = std::env::var("USERPROFILE").unwrap_or_default();
@@ -655,14 +656,6 @@ pub fn trim_minimal_explorer(cache: &mut ProcNameCache) {
             if h.is_valid() {
                 unsafe {
                     TerminateProcess(h.0, 0);
-                }
-            }
-        } else if exe == "explorer.exe" {
-            // PROCESS_SET_QUOTA = 0x0100
-            let h = SafeHandle(unsafe { OpenProcess(0x0100, FALSE, pid) });
-            if h.is_valid() {
-                unsafe {
-                    SetProcessWorkingSetSize(h.0, usize::MAX, usize::MAX);
                 }
             }
         }
@@ -743,6 +736,41 @@ pub fn shell_open(target: &str, args: &str) {
             null(),
             SW_SHOW,
         );
+    }
+}
+
+/// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running.
+pub fn ready_open(exe: &str, args: &str) -> bool {
+    let title = to_wide("Win11MagicReady");
+    let text: Vec<u16> = format!("{exe}\t{args}").encode_utf16().collect();
+    let data = COPYDATASTRUCT {
+        dwData: 0,
+        cbData: (text.len() * 2) as u32,
+        lpData: text.as_ptr() as *mut _,
+    };
+    let mut done = 0usize;
+    unsafe {
+        let h = FindWindowExW(null_mut(), null_mut(), null(), title.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        AllowSetForegroundWindow(ASFW_ANY);
+        SendMessageTimeoutW(h, WM_COPYDATA, 0, &data as *const _ as LPARAM, SMTO_ABORTIFHUNG, 500, &mut done) != 0
+            && done == 1
+    }
+}
+
+/// Opens a folder in Files, or in the terminal while Files isn't installed.
+pub fn open_folder(path: &str) {
+    let quoted = format!("\"{}\"", path.trim_end_matches('\\'));
+    let files = std::env::var("LOCALAPPDATA").map(|l| Path::new(&l).join(r"Files\Files.App.Launcher.exe"));
+    match files {
+        Ok(f) if f.exists() => shell_open(&f.to_string_lossy(), &quoted),
+        _ => {
+            let yazi = std::env::var_os("PATH")
+                .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("yazi.exe").exists()));
+            shell_open("wt.exe", &format!("-d {quoted}{}", if yazi { " yazi" } else { "" }));
+        }
     }
 }
 

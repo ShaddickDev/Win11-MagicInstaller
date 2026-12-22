@@ -260,7 +260,7 @@ try {
             $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $S\Desktop-Shell.ps1"
             $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
             $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
-            $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+            $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority 4
             $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
             Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
         } catch { }
@@ -268,6 +268,8 @@ try {
     }
     $dockExe = "$S\Win11 Magic Install Dock.exe"
     if (Test-Path $dockExe) { & "$S\Launch-AsUser.ps1" -Target $dockExe }    # already running: it reloads
+    $readyExe = "$S\Win11 Magic Install Ready.exe"
+    if (Test-Path $readyExe) { & "$S\Launch-AsUser.ps1" -Target $readyExe }    # keeps the launcher and menus loaded
     # Clipboard history, Everything file search, ShareX screenshots (installs what's missing)
     try { foreach ($p in @(& "$S\Setup-Extras.ps1")) { if ($p -like 'PROBLEM: *') { $problems.Add($p.Substring(9)) } } } catch { $problems.Add("Extras: $_") }
     $nativeActive = ($activeBar -like 'native-*')

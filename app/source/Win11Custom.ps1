@@ -380,39 +380,33 @@ function Pick-Bar {
 
 # ---------------------------------------------------------------- other tools
 function Restart-Desktop {
-    $script:busyText = 'Restarting komorebi, whkd and the bar...'
+    $script:busyText = 'Restarting the window manager, keys and bar...'
     Busy
-    $kc = Get-Command komorebic.exe -ErrorAction SilentlyContinue
-    if ($kc) { & $kc.Source stop --whkd 2>$null | Out-Null }
-    Get-Process komorebi, whkd, yasb -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'Win11 Magic Install Bar' } | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
-    # komorebi won't read a settings file that starts with a BOM (older theme switcher wrote one): strip it
-    $kj = Join-Path ([Environment]::GetEnvironmentVariable('KOMOREBI_CONFIG_HOME', 'User')) 'komorebi.json'
-    try {
-        $raw = [IO.File]::ReadAllBytes($kj)
-        if ($raw.Length -gt 3 -and $raw[0] -eq 0xEF -and $raw[1] -eq 0xBB -and $raw[2] -eq 0xBF) { [IO.File]::WriteAllBytes($kj, [byte[]]$raw[3..($raw.Length - 1)]) }
-    } catch { }
-    $startup = (Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart')
-    if (-not (Test-Path (Join-Path $startup 'komorebi.lnk'))) { $startup = [Environment]::GetFolderPath('Startup') }   # older installs
-    # komorebi without --whkd; whkd on its own, so the keys work even if komorebi doesn't
-    $kl = Join-Path $startup 'komorebi.lnk'
-    if (Test-Path $kl) {
-        $wsh = New-Object -ComObject WScript.Shell; $lnk = $wsh.CreateShortcut($kl)
-        if ($lnk.Arguments -match '--whkd') { $lnk.Arguments = $lnk.Arguments -replace '\s*--whkd', ''; $lnk.Save() }
-        $wl = Join-Path $startup 'whkd.lnk'
-        $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
-        if (-not (Test-Path $wl) -and $whkd) { $l2 = $wsh.CreateShortcut($wl); $l2.TargetPath = 'conhost.exe'; $l2.Arguments = "--headless `"$whkd`""; $l2.WindowStyle = 7; $l2.Save() }
+    $wmExe = Join-Path $S 'Win11 Magic Install WM.exe'
+    $engFile = Join-Path $ThemeDir 'wm-engine'
+    $engine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
+    $useRustWm = (Test-Path -LiteralPath $wmExe) -and $engine -ne 'komorebi'
+    if (-not $useRustWm) {
+        # komorebi won't read a settings file that starts with a BOM (older theme switcher wrote one): strip it
+        $kj = "$([Environment]::GetEnvironmentVariable('KOMOREBI_CONFIG_HOME', 'User'))\komorebi.json"
+        try {
+            $raw = [IO.File]::ReadAllBytes($kj)
+            if ($raw.Length -gt 3 -and $raw[0] -eq 0xEF -and $raw[1] -eq 0xBB -and $raw[2] -eq 0xBF) { [IO.File]::WriteAllBytes($kj, [byte[]]$raw[3..($raw.Length - 1)]) }
+        } catch { }
     }
-    foreach ($n in 'komorebi', 'whkd', 'yasb') {
-        $l = Join-Path $startup "$n.lnk"
-        if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l; Busy; Start-Sleep -Seconds 2 }   # unelevated, zero explorer.exe
+    if (-not (Run-Hidden "$S\Set-Bar.ps1" '-RelaunchDesktop')) { return 'The desktop could not be restarted. Try signing out and in.' }
+    $want = [ordered]@{}
+    if ($useRustWm) { $want['window manager'] = 'Win11 Magic Install WM' } else { $want['window manager'] = 'komorebi'; $want['shortcuts'] = 'whkd' }
+    if (-not (Test-Path (Join-Path $env:LOCALAPPDATA 'CustomDesktop\bar-hidden'))) {
+        $want['bar'] = if ((Get-BarLayout) -like 'native-*') { 'Win11 Magic Install Bar' } else { 'yasb' }
     }
-    Start-Sleep -Seconds 2
-    $k = [bool](Get-Process komorebi -ErrorAction SilentlyContinue); $h = [bool](Get-Process whkd -ErrorAction SilentlyContinue)
-    if ($k -and $h) { 'Tiling desktop and keys restarted.' }
-    elseif ($h) { 'Keys are back, but komorebi did not start. See %TEMP%\komorebi_plaintext.log.*' }
-    else { 'komorebi / whkd did not start. Try signing out and in.' }
+    $missing = @()
+    for ($i = 0; $i -lt 25; $i++) {
+        $missing = @($want.Keys | Where-Object { -not (Get-Process -Name $want[$_] -ErrorAction SilentlyContinue) })
+        if (-not $missing) { break }
+        Busy; Start-Sleep -Milliseconds 200
+    }
+    if ($missing) { "Did not start: $($missing -join ', '). Try signing out and in." } else { 'Desktop restarted.' }
 }
 function Show-WindowsUpdate {
     $log = "$S\update.log"; $done = "$S\update.done"

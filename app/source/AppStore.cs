@@ -45,7 +45,7 @@ static class AppStoreProgram
             }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             Application.Run(new AppStoreForm(dir));
         }
