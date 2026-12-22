@@ -2,7 +2,7 @@
 
 ## 2.9.24 — Things Open at Once
 
-- **The launcher, the menus and the quick settings stay loaded (`Ready.cs`):** a small program keeps them ready in the background, so a shortcut or click no longer starts a program first. On Windows test machines their window is there after about 0.02 seconds instead of 0.11, and fully drawn after 0.06 to 0.08 instead of 0.14 to 0.24. It uses about 35 MB of memory and no processor time while nothing is open. If it isn't running, everything opens as before.
+- **The launcher, the menus and the quick settings stay loaded (`Ready.cs`):** a small program keeps them ready in the background, so a shortcut or click no longer starts a program first. On Windows test machines their window is there after about 0.02 seconds instead of 0.11, and fully drawn after 0.06 to 0.08 instead of 0.14 to 0.24. It uses about 35 to 60 MB of memory and no processor time while nothing is open. If it isn't running, everything opens as before.
 - **Folders and Settings pages open without PowerShell:** Super+E and the menu's folder and settings items waited for PowerShell to start, 1.4 to 1.8 seconds on a real PC. They now open directly.
 - **The dock opens Store apps directly** instead of through a second Explorer.
 - **The launcher shows its list first** and fills in the icons right after.
