@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.9.15 — A Dock, a New Alt+Tab and Desktop Widgets
+
+- **Dock (`Dock.cs`):** pinned and open apps, music controls and the launcher, floating at the bottom of every screen. It hides when a window covers it and comes back when the mouse rests on the bottom edge. Right-click an app to pin it, and the start button for the dock's settings.
+- **Alt+Tab:** a switcher in your theme's colours, with live previews and the last used window first. After an update it starts at the next sign-in.
+- **Desktop widgets:** a clock, CPU and RAM on the wallpaper, under every window.
+- **Made for gaming:** while a game is full screen, all of this hides and Alt+Tab is Windows' own. There are no keyboard or mouse hooks, and Explorer is no longer trimmed during a game (`Desktop-Shell.ps1`).
+- **Switches:** System menu > Style > Dock, Alt+Tab & widgets.
+- **New test:** `scripts/test-dock.ps1` uses the dock, Alt+Tab and widgets on Windows.
+
 ## 2.9.14 — Quick Updates and Shortcuts That Fit the Built-in Window Manager
 
 - **Shortcuts list (`Keybinds.cs`):** picking a tiling shortcut sends it to the built-in window manager when that's the one running. It used to call komorebi, and nothing happened. Shortcuts that window manager doesn't have are hidden, and tools open directly instead of through cmd. `--print` no longer crashes without a console window.

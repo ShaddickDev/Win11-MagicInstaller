@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Continue'
 $auto = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart'
 New-Item -ItemType Directory -Force -Path $auto | Out-Null
 $startup = [Environment]::GetFolderPath('Startup')
-$names = 'wm', 'yasb', 'komorebi', 'whkd', 'notify', 'flow', 'everything', 'sharex', 'handy'
+$names = 'wm', 'yasb', 'dock', 'komorebi', 'whkd', 'notify', 'flow', 'everything', 'sharex', 'handy'
 # Shortcuts this script owns (the others are made by setup itself)
 $wsh = New-Object -ComObject WScript.Shell
 function Link([string]$name, [string]$target, [string]$arguments) {
@@ -22,6 +22,9 @@ if ($wmEngine -eq 'rust' -and (Test-Path $wmExe)) {
 } else {
     Remove-Item (Join-Path $auto 'wm.lnk') -Force -ErrorAction SilentlyContinue
 }
+# The dock, Alt+Tab switcher and desktop widgets (it closes itself when all three are switched off)
+$dockExe = 'C:\Windows\Setup\Scripts\Win11 Magic Install Dock.exe'
+if (Test-Path $dockExe) { Link 'dock' $dockExe '' }
 # No automatic workspaces for apps: you move them yourself (Super+Shift+1-0). Remove the rule from an earlier build.
 Remove-Item (Join-Path $auto 'rules.lnk'), 'C:\Windows\Setup\Scripts\Set-WorkspaceRules.ps1' -Force -ErrorAction SilentlyContinue
 # Everything (instant file search for the launcher), in the background
@@ -48,7 +51,7 @@ foreach ($n in $names) {
 # seconds. A small hidden helper raises each desktop process to high priority the moment it appears (priority
 # isn't passed on through conhost or komorebic), and puts them back to normal a minute later.
 $cmd = 'C:\Windows\Setup\Scripts\Start-Desktop.cmd'
-$desk = 'wm', 'komorebi', 'whkd', 'yasb', 'notify', 'flow'
+$desk = 'wm', 'komorebi', 'whkd', 'yasb', 'dock', 'notify', 'flow'
 $lines = @(
     '@echo off',
     'rem In Zero-Explorer custom shell mode, Shell.exe owns desktop startup (prevents duplicate whkd/bar)',

@@ -40,7 +40,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile all 11 C# 5 desktop tools with .NET Framework 4.x csc.exe
+      - name: Compile all 12 C# 5 desktop tools with .NET Framework 4.x csc.exe
         shell: pwsh
         run: |
           $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -54,6 +54,7 @@ jobs:
             @{ Src = 'Launcher.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Keybinds.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Bar.cs';           Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'Dock.cs';          Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'QuickSettings.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Shell.cs';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'AppStore.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
@@ -67,7 +68,7 @@ jobs:
             & $csc /nologo /codepage:65001 /target:winexe /optimize+ "/out:$exe" @refs $src
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile $($t.Src)" }
           }
-          Write-Host "All 11 C# 5 tools compiled cleanly!"
+          Write-Host "All 12 C# 5 tools compiled cleanly!"
 
   verify-windows-setup:
     runs-on: windows-latest
@@ -107,6 +108,28 @@ jobs:
         if: always()
         shell: cmd
         run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts\test-capture.ps1
+
+  verify-windows-dock:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the icon font
+        shell: pwsh
+        run: |
+          curl.exe -sSL --retry 3 -o "$env:TEMP\jb.zip" https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip
+          tar.exe -xf "$env:TEMP\jb.zip" -C C:\Windows\Fonts JetBrainsMonoNerdFont-Regular.ttf
+          New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' 'JetBrainsMono NF (TrueType)' -Value JetBrainsMonoNerdFont-Regular.ttf -Force | Out-Null
+          Add-Type -Name F -Namespace N -MemberDefinition '[DllImport("gdi32.dll", CharSet = CharSet.Unicode)] public static extern int AddFontResource(string f);'
+          [N.F]::AddFontResource('C:\Windows\Fonts\JetBrainsMonoNerdFont-Regular.ttf')
+      - name: Use the dock, Alt+Tab and the desktop widgets
+        shell: cmd
+        run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts\test-dock.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dock-pictures
+          path: dock-pictures
+          if-no-files-found: ignore
 
   verify-windows-rust:
     runs-on: windows-latest

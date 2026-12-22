@@ -199,6 +199,8 @@ try {
         } catch { }
         Start-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue
     }
+    $dockExe = "$S\Win11 Magic Install Dock.exe"
+    if (Test-Path $dockExe) { & "$S\Launch-AsUser.ps1" -Target $dockExe }    # already running: it reloads
     # Clipboard history, Everything file search, ShareX screenshots (installs what's missing)
     try { foreach ($p in @(& "$S\Setup-Extras.ps1")) { if ($p -like 'PROBLEM: *') { $problems.Add($p.Substring(9)) } } } catch { $problems.Add("Extras: $_") }
     $nativeActive = ($activeBar -like 'native-*')

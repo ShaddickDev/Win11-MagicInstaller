@@ -45,6 +45,7 @@
 󰔎	Match colours to wallpaper	internal:toggle-wall-match	
 󰌵	SignalRGB theme sync	ps:Sync-SignalRGB.ps1	-Toggle
 󱔓	Bar layout & screen edge	menu:bar	
+󰍜	Dock, Alt+Tab & widgets	menu:dock	
 󰘸	Toggle bar (Super+Shift+Space)	ps:Set-Bar.ps1	-Toggle
 󰡸	Toggle window transparency (Super+Backspace)	ps:Toggle-Transparency.ps1	
 󰕰	Next tiling layout	ps:Set-WM.ps1	-Cmd "cycle-layout next"
@@ -61,6 +62,14 @@
 󰍹	Minimal native bar: Left edge	ps:Set-Bar.ps1	native-left
 󰍹	Minimal native bar: Right edge	ps:Set-Bar.ps1	native-right
 󰈉	Hide / show active bar	ps:Set-Bar.ps1	-Toggle
+
+[dock:Dock, Alt+Tab & Widgets]
+󰍜	Dock on/off	$SCRIPTS\Win11 Magic Install Dock.exe	--toggle dock
+󰖯	Our Alt+Tab on/off	$SCRIPTS\Win11 Magic Install Dock.exe	--toggle switcher
+󰥔	Desktop widgets on/off	$SCRIPTS\Win11 Magic Install Dock.exe	--toggle widgets
+󰘖	Hide the dock when a window covers it	$SCRIPTS\Win11 Magic Install Dock.exe	--hide smart
+󰈉	Always hide the dock (mouse to the bottom edge shows it)	$SCRIPTS\Win11 Magic Install Dock.exe	--hide always
+󰈈	Never hide the dock	$SCRIPTS\Win11 Magic Install Dock.exe	--hide never
 
 [setup:Setup]
 󰖩	Wi-Fi on/off	C:\ProgramData\CustomDesktop\WiFi.lnk	

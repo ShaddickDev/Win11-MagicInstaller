@@ -456,6 +456,8 @@ sealed class ShellController : ApplicationContext
             }
         }
 
+        RunTool("Win11 Magic Install Dock.exe", "");    // already running: it only reloads
+
         // 3. Legacy tiling WM (komorebi) + keybinds (whkd) only when not using Rust Safe WM
         if (!rustWm)
         {

@@ -41,6 +41,7 @@ const STATIC_EMBEDS: &[(&str, &str)] = &[
     (r"C:\Windows\Setup\Scripts\Keybinds.cs", "Keybinds.cs"),
     (r"C:\Windows\Setup\Scripts\Launcher.cs", "Launcher.cs"),
     (r"C:\Windows\Setup\Scripts\Bar.cs", "Bar.cs"),
+    (r"C:\Windows\Setup\Scripts\Dock.cs", "Dock.cs"),
     (r"C:\Windows\Setup\Scripts\QuickSettings.cs", "QuickSettings.cs"),
     (r"C:\Windows\Setup\Scripts\Shell.cs", "Shell.cs"),
     (r"C:\Windows\Setup\Scripts\AppStore.cs", "AppStore.cs"),

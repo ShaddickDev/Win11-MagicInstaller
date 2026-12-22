@@ -666,6 +666,7 @@ public static class DesktopShell {
     static readonly string[] BloatHosts = { "Widgets", "WidgetService", "SearchHost", "StartMenuExperienceHost", "CrossDeviceResume", "PhoneExperienceHost" };
 
     static void TrimMinimalExplorer() {
+        if (gameOn) return;   // a game is running: leave Explorer alone, it needs it for Alt+Tab, Game Bar and overlays
         trimTickCount++;
         if ((trimTickCount % 25) != 1) return; // every ~25s: zero game overhead
         try {

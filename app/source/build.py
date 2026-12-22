@@ -39,6 +39,7 @@ EMBED = {
     r"C:\Windows\Setup\Scripts\Keybinds.cs": SRC / "Keybinds.cs",
     r"C:\Windows\Setup\Scripts\Launcher.cs": SRC / "Launcher.cs",
     r"C:\Windows\Setup\Scripts\Bar.cs": SRC / "Bar.cs",
+    r"C:\Windows\Setup\Scripts\Dock.cs": SRC / "Dock.cs",
     r"C:\Windows\Setup\Scripts\QuickSettings.cs": SRC / "QuickSettings.cs",
     r"C:\Windows\Setup\Scripts\Shell.cs": SRC / "Shell.cs",
     r"C:\Windows\Setup\Scripts\AppStore.cs": SRC / "AppStore.cs",

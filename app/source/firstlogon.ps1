@@ -961,6 +961,9 @@ $shellMode = ([string](Prof 'shellMode' 'minimal')).Trim().ToLowerInvariant()
 if (-not $shellMode) { $shellMode = 'minimal' }
 if ($shellMode -notin 'explorer', 'custom') { New-ItemProperty $adv -Name 'HideIcons' -Value 1 -PropertyType DWord -Force | Out-Null }
 
+# Explorer leaves Alt+Tab to our switcher (Dock.cs explains). Also only read when Explorer starts.
+New-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' -Name 'AltTabSettings' -Value 1 -PropertyType DWord -Force | Out-Null
+
 # Apply it all now instead of waiting for a restart:
 # restart Explorer (taskbar hides), then start komorebi + whkd and YASB as you (not elevated, via Explorer)
 Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
@@ -981,7 +984,7 @@ if ($useRustWm) {
     New-Item -ItemType Directory -Force -Path $wmStateDir | Out-Null
     [IO.File]::WriteAllText((Join-Path $wmStateDir 'wm-engine'), 'rust', (New-Object System.Text.UTF8Encoding($false)))
     try { Disable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
-    foreach ($n in 'yasb', 'wm', 'flow', 'notify', 'everything', 'sharex') {
+    foreach ($n in 'yasb', 'wm', 'dock', 'flow', 'notify', 'everything', 'sharex') {
         if ($n -eq 'yasb' -and $activeBar -like 'native-*') { continue }
         if ($n -eq 'yasb' -and (Get-Process yasb -ErrorAction SilentlyContinue)) { continue }
         $l = Join-Path $startup "$n.lnk"
@@ -991,7 +994,7 @@ if ($useRustWm) {
         & 'C:\Windows\Setup\Scripts\Launch-AsUser.ps1' -Target 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
     }
 } else {
-    foreach ($n in 'yasb', 'komorebi', 'whkd', 'flow', 'notify', 'everything', 'sharex') {
+    foreach ($n in 'yasb', 'komorebi', 'whkd', 'dock', 'flow', 'notify', 'everything', 'sharex') {
         if ($n -eq 'yasb' -and $activeBar -like 'native-*') { continue }
         if ($n -eq 'yasb' -and (Get-Process yasb -ErrorAction SilentlyContinue)) { continue }
         $l = Join-Path $startup "$n.lnk"
