@@ -1,5 +1,10 @@
 # Changelog
 
+## NEXT — Better Screenshots
+
+- **Screenshot tool (`Capture.cs`):** drag a selection to move it, or its edges to resize it. Double-click inside it to copy. Text is typed right on the picture, and there is a Save button beside Copy.
+- **Monitors with different scaling** are captured at their full resolution. The toolbar and magnifier follow the scaling of the main monitor, and the toolbar stays on the monitor of the selection.
+
 ## 2.9.23 — A Dock You Can Change, and One Shortcut for Explorer
 
 - **Dock settings (`Dock.cs`):** right-click the dock, or System menu > Style > Dock, Alt+Tab & widgets. Changes show at once, and updates keep them.

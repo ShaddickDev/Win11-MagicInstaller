@@ -22,6 +22,7 @@ using System.Windows.Forms;
 static class CaptureProgram
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT r, int size);
@@ -145,7 +146,8 @@ static class CaptureProgram
     [STAThread]
     static void Main(string[] args)
     {
-        try { SetProcessDPIAware(); } catch { }
+        try { SetProcessDpiAwarenessContext((IntPtr)(-4)); }
+        catch { try { SetProcessDPIAware(); } catch { } }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
@@ -387,12 +389,19 @@ sealed class CaptureOverlayForm : Form
     Rectangle _hoverWin = Rectangle.Empty;
     bool _selecting = false;
     bool _drawing = false;
+    bool _movingSel = false;
+    int _resizeHandle = -1; // 0..7: TL, T, TR, R, BR, B, BL, L
+    Rectangle _selBeforeDrag = Rectangle.Empty;
     Point _dragOrigin = Point.Empty;
     Point _mouse = Point.Empty;
     DrawTool _tool = DrawTool.Select;
     Color _drawColor;
     int _stepCounter = 1;
     Annotation _activeAnnot = null;
+    TextBox _inlineBox = null;
+    Point _inlinePt = Point.Empty;
+    readonly float _scale;
+    int S(int px) { return (int)Math.Round(px * _scale); }
 
     // Toolbar items hit-tested directly on canvas (zero child HWNDs = 0ms paint, no focus stealing!)
     sealed class BarBtn
@@ -426,6 +435,7 @@ sealed class CaptureOverlayForm : Form
         _mode = mode;
         _drawColor = theme.Red;
 
+        using (Graphics g = CreateGraphics()) _scale = Math.Max(1f, g.DpiX / 96f);
         _fUi = new Font("Segoe UI", 8.8f, FontStyle.Regular);
         _fUiBold = new Font("Segoe UI", 8.8f, FontStyle.Bold);
         _fMono = new Font("Consolas", 8.5f, FontStyle.Bold);
@@ -443,6 +453,106 @@ sealed class CaptureOverlayForm : Form
 
         _mouse = new Point(Cursor.Position.X - vs.Left, Cursor.Position.Y - vs.Top);
         if (mode == "region") CollectWindows();
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // Painted completely in OnPaint (DoubleBuffered) to prevent white flash on open/resize
+    }
+
+    Rectangle[] GetHandles()
+    {
+        int hs = S(8);
+        int hh = hs / 2;
+        int l = _sel.Left, r = _sel.Right, t = _sel.Top, b = _sel.Bottom;
+        int mx = l + _sel.Width / 2, my = t + _sel.Height / 2;
+        return new Rectangle[]
+        {
+            new Rectangle(l - hh, t - hh, hs, hs),
+            new Rectangle(mx - hh, t - hh, hs, hs),
+            new Rectangle(r - hh, t - hh, hs, hs),
+            new Rectangle(r - hh, my - hh, hs, hs),
+            new Rectangle(r - hh, b - hh, hs, hs),
+            new Rectangle(mx - hh, b - hh, hs, hs),
+            new Rectangle(l - hh, b - hh, hs, hs),
+            new Rectangle(l - hh, my - hh, hs, hs)
+        };
+    }
+
+    int HitHandle(Point p)
+    {
+        if (_sel.Width < 12 || _sel.Height < 12) return -1;
+        Rectangle[] hs = GetHandles();
+        int pad = S(3);
+        for (int i = 0; i < hs.Length; i++)
+        {
+            Rectangle hr = Rectangle.Inflate(hs[i], pad, pad);
+            if (hr.Contains(p)) return i;
+        }
+        return -1;
+    }
+
+    static Cursor CursorForHandle(int idx)
+    {
+        if (idx == 0 || idx == 4) return Cursors.SizeNWSE;
+        if (idx == 2 || idx == 6) return Cursors.SizeNESW;
+        if (idx == 1 || idx == 5) return Cursors.SizeNS;
+        if (idx == 3 || idx == 7) return Cursors.SizeWE;
+        return Cursors.Cross;
+    }
+
+    void CommitInlineText()
+    {
+        if (_inlineBox == null) return;
+        string txt = _inlineBox.Text.Trim();
+        Controls.Remove(_inlineBox);
+        _inlineBox.Dispose();
+        _inlineBox = null;
+        if (!string.IsNullOrEmpty(txt))
+        {
+            Annotation ta = new Annotation();
+            ta.Tool = DrawTool.Text;
+            ta.Color = _drawColor;
+            ta.Start = _inlinePt;
+            ta.End = _inlinePt;
+            ta.Text = txt;
+            _annots.Add(ta);
+        }
+        Focus();
+        Invalidate();
+    }
+
+    void CancelInlineText()
+    {
+        if (_inlineBox == null) return;
+        Controls.Remove(_inlineBox);
+        _inlineBox.Dispose();
+        _inlineBox = null;
+        Focus();
+        Invalidate();
+    }
+
+    void StartInlineText(Point pt)
+    {
+        CommitInlineText();
+        _inlinePt = pt;
+        TextBox tb = new TextBox();
+        tb.BorderStyle = BorderStyle.FixedSingle;
+        tb.BackColor = _t.Bg;
+        tb.ForeColor = _drawColor;
+        tb.Font = _fTextAnnot;
+        int w = S(220);
+        int x = Math.Max(_sel.Left + 2, Math.Min(_sel.Right - w - 2, pt.X));
+        int y = Math.Max(_sel.Top + 2, Math.Min(_sel.Bottom - S(30), pt.Y - S(12)));
+        tb.SetBounds(x, y, Math.Max(S(80), Math.Min(w, _sel.Width - 6)), S(28));
+        tb.KeyDown += delegate(object s, KeyEventArgs ke)
+        {
+            if (ke.KeyCode == Keys.Enter) { ke.Handled = true; ke.SuppressKeyPress = true; CommitInlineText(); }
+            else if (ke.KeyCode == Keys.Escape) { ke.Handled = true; ke.SuppressKeyPress = true; CancelInlineText(); }
+        };
+        _inlineBox = tb;
+        Controls.Add(tb);
+        tb.Focus();
     }
 
     protected override void Dispose(bool disposing)
@@ -491,6 +601,7 @@ sealed class CaptureOverlayForm : Form
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        if (_inlineBox != null) return;
         base.OnKeyDown(e);
         if (e.KeyCode == Keys.Escape)
         {
@@ -525,9 +636,20 @@ sealed class CaptureOverlayForm : Form
         }
     }
 
+    protected override void OnMouseDoubleClick(MouseEventArgs e)
+    {
+        base.OnMouseDoubleClick(e);
+        if (e.Button == MouseButtons.Left && _mode == "region" && _tool == DrawTool.Select
+            && _sel.Width > 8 && _sel.Height > 8 && _sel.Contains(e.Location) && !_barRect.Contains(e.Location))
+        {
+            FinishCopyAndSave(true);
+        }
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        if (_inlineBox != null) CommitInlineText();
         if (e.Button == MouseButtons.Right)
         {
             if (_sel.Width > 0 && _mode == "region")
@@ -593,18 +715,7 @@ sealed class CaptureOverlayForm : Form
             }
             if (_tool == DrawTool.Text)
             {
-                string txt = PromptInlineText();
-                if (!string.IsNullOrEmpty(txt))
-                {
-                    Annotation ta = new Annotation();
-                    ta.Tool = DrawTool.Text;
-                    ta.Color = _drawColor;
-                    ta.Start = e.Location;
-                    ta.End = e.Location;
-                    ta.Text = txt;
-                    _annots.Add(ta);
-                    Invalidate();
-                }
+                StartInlineText(e.Location);
                 return;
             }
             _drawing = true;
@@ -616,6 +727,27 @@ sealed class CaptureOverlayForm : Form
             if (_tool == DrawTool.Pen || _tool == DrawTool.Highlight) _activeAnnot.Points.Add(e.Location);
             Invalidate();
             return;
+        }
+
+        // Resize or move an existing selection when in Select mode
+        if (_mode == "region" && _sel.Width > 8 && _sel.Height > 8 && _tool == DrawTool.Select)
+        {
+            int hh = HitHandle(e.Location);
+            if (hh >= 0)
+            {
+                _resizeHandle = hh;
+                _dragOrigin = e.Location;
+                _selBeforeDrag = _sel;
+                return;
+            }
+            if (_sel.Contains(e.Location))
+            {
+                _movingSel = true;
+                _dragOrigin = e.Location;
+                _selBeforeDrag = _sel;
+                Cursor = Cursors.SizeAll;
+                return;
+            }
         }
 
         // Starting a new region selection
@@ -632,6 +764,35 @@ sealed class CaptureOverlayForm : Form
     {
         base.OnMouseMove(e);
         _mouse = e.Location;
+
+        if (_resizeHandle >= 0)
+        {
+            int l = _selBeforeDrag.Left, t = _selBeforeDrag.Top, r = _selBeforeDrag.Right, b = _selBeforeDrag.Bottom;
+            int dx = e.X - _dragOrigin.X, dy = e.Y - _dragOrigin.Y;
+            if (_resizeHandle == 0 || _resizeHandle == 6 || _resizeHandle == 7) l += dx;
+            if (_resizeHandle == 2 || _resizeHandle == 3 || _resizeHandle == 4) r += dx;
+            if (_resizeHandle == 0 || _resizeHandle == 1 || _resizeHandle == 2) t += dy;
+            if (_resizeHandle == 4 || _resizeHandle == 5 || _resizeHandle == 6) b += dy;
+            int nl = Math.Max(0, Math.Min(l, r));
+            int nt = Math.Max(0, Math.Min(t, b));
+            int nr = Math.Min(_vs.Width, Math.Max(l, r));
+            int nb = Math.Min(_vs.Height, Math.Max(t, b));
+            _sel = Rectangle.FromLTRB(nl, nt, Math.Max(nl + 4, nr), Math.Max(nt + 4, nb));
+            RebuildToolbar();
+            Invalidate();
+            return;
+        }
+
+        if (_movingSel)
+        {
+            int dx = e.X - _dragOrigin.X, dy = e.Y - _dragOrigin.Y;
+            int nx = Math.Max(0, Math.Min(_vs.Width - _selBeforeDrag.Width, _selBeforeDrag.Left + dx));
+            int ny = Math.Max(0, Math.Min(_vs.Height - _selBeforeDrag.Height, _selBeforeDrag.Top + dy));
+            _sel = new Rectangle(nx, ny, _selBeforeDrag.Width, _selBeforeDrag.Height);
+            RebuildToolbar();
+            Invalidate();
+            return;
+        }
 
         if (_selecting)
         {
@@ -664,18 +825,36 @@ sealed class CaptureOverlayForm : Form
                 for (int i = 0; i < _barBtns.Count; i++)
                     if (_barBtns[i].Rect.Contains(e.Location)) { hb = _barBtns[i].Id; break; }
             }
+            if (hb != null)
+            {
+                Cursor = Cursors.Hand;
+            }
+            else if (_tool == DrawTool.Select)
+            {
+                int hh = HitHandle(e.Location);
+                Cursor = hh >= 0 ? CursorForHandle(hh) : (_sel.Contains(e.Location) ? Cursors.SizeAll : Cursors.Cross);
+            }
+            else
+            {
+                Cursor = Cursors.Cross;
+            }
             if (hb != _hoverBtn)
             {
                 _hoverBtn = hb;
-                Cursor = hb != null ? Cursors.Hand : (_tool != DrawTool.Select && _sel.Contains(e.Location) ? Cursors.Cross : Cursors.Cross);
-                Invalidate();
+                Invalidate(_barRect);
             }
             return;
         }
 
         if (_mode == "region")
         {
-            _hoverWin = FindWindowAt(e.Location);
+            Rectangle nextHover = FindWindowAt(e.Location);
+            if (nextHover != _hoverWin)
+            {
+                _hoverWin = nextHover;
+                Invalidate();
+            }
+            return;
         }
         Invalidate();
     }
@@ -684,6 +863,15 @@ sealed class CaptureOverlayForm : Form
     {
         base.OnMouseUp(e);
         if (e.Button != MouseButtons.Left) return;
+
+        if (_resizeHandle >= 0 || _movingSel)
+        {
+            _resizeHandle = -1;
+            _movingSel = false;
+            RebuildToolbar();
+            Invalidate();
+            return;
+        }
 
         if (_selecting)
         {
@@ -709,42 +897,6 @@ sealed class CaptureOverlayForm : Form
             _annots.Add(_activeAnnot);
             _activeAnnot = null;
             Invalidate();
-        }
-    }
-
-    string PromptInlineText()
-    {
-        using (Form f = new Form())
-        {
-            f.Text = "Add Label";
-            f.FormBorderStyle = FormBorderStyle.FixedToolWindow;
-            f.StartPosition = FormStartPosition.CenterScreen;
-            f.TopMost = true;
-            f.Size = new Size(340, 108);
-            f.BackColor = _t.Bg;
-            f.ForeColor = _t.Fg;
-            f.Font = _fUi;
-
-            TextBox tb = new TextBox();
-            tb.Location = new Point(12, 12);
-            tb.Width = 300;
-            tb.BackColor = _t.Card;
-            tb.ForeColor = _t.Fg;
-            tb.BorderStyle = BorderStyle.FixedSingle;
-
-            Button ok = new Button();
-            ok.Text = "Add";
-            ok.Location = new Point(236, 42);
-            ok.Width = 76;
-            ok.FlatStyle = FlatStyle.Flat;
-            ok.BackColor = _t.Accent;
-            ok.ForeColor = _t.AccentFg;
-            ok.DialogResult = DialogResult.OK;
-
-            f.AcceptButton = ok;
-            f.Controls.Add(tb);
-            f.Controls.Add(ok);
-            return f.ShowDialog(this) == DialogResult.OK ? tb.Text.Trim() : "";
         }
     }
 
@@ -852,9 +1004,9 @@ sealed class CaptureOverlayForm : Form
         _barBtns.Clear();
         if (_sel.Width < 8 || _sel.Height < 8 || _mode != "region") { _barRect = Rectangle.Empty; return; }
 
-        int padX = 8;
-        int btnH = 28;
-        int gap = 4;
+        int padX = S(8);
+        int btnH = S(28);
+        int gap = S(4);
         int x = 0;
 
         Action<string, string, bool, bool, Color?> add = delegate(string id, string label, bool active, bool primary, Color? sw)
@@ -862,12 +1014,12 @@ sealed class CaptureOverlayForm : Form
             int w;
             if (sw.HasValue)
             {
-                w = 20;
+                w = S(20);
             }
             else
             {
                 Size sz = TextRenderer.MeasureText(label, primary ? _fUiBold : _fUi);
-                w = sz.Width + 12;
+                w = sz.Width + S(12);
             }
             BarBtn b = new BarBtn();
             b.Id = id;
@@ -887,31 +1039,39 @@ sealed class CaptureOverlayForm : Form
         add("step", "1\u2022", _tool == DrawTool.Step, false, null);
         add("blur", "Blur", _tool == DrawTool.Blur, false, null);
         add("text", "T", _tool == DrawTool.Text, false, null);
-        x += 4;
+        x += S(4);
         add("swatch:red", "", _drawColor.ToArgb() == _t.Red.ToArgb(), false, _t.Red);
         add("swatch:acc", "", _drawColor.ToArgb() == _t.Accent.ToArgb(), false, _t.Accent);
         add("swatch:yel", "", _drawColor.ToArgb() == _t.Yellow.ToArgb(), false, _t.Yellow);
         add("swatch:grn", "", _drawColor.ToArgb() == _t.Green.ToArgb(), false, _t.Green);
         add("swatch:wht", "", _drawColor.ToArgb() == _t.Fg.ToArgb(), false, _t.Fg);
-        x += 4;
+        x += S(4);
         add("undo", "\u21b6", false, false, null);
         add("ocr", "OCR", false, false, null);
         add("pin", "Pin", false, false, null);
-        add("copy", "\u2713 Copy & Save", false, true, null);
+        add("save", "Save", false, false, null);
+        add("copy", "\u2713 Copy", false, true, null);
         add("close", "\u2715", false, false, null);
 
         int barW = x - gap + padX * 2;
-        int barH = btnH + 12;
-        int bx = Math.Max(10, Math.Min(_vs.Width - barW - 10, _sel.Right - barW));
-        int by = _sel.Bottom + 10;
-        if (by + barH > _vs.Height - 10) by = _sel.Top - barH - 10;
-        if (by < 10) by = _sel.Bottom - barH - 10;
+        int barH = btnH + S(10);
+        // Clamp toolbar cleanly inside the monitor containing the selection (never spill across monitor seams)
+        Point selCenterScreen = new Point(_vs.Left + _sel.Left + _sel.Width / 2, _vs.Top + _sel.Top + _sel.Height / 2);
+        Rectangle mon = Screen.FromPoint(selCenterScreen).Bounds;
+        int mLeft = mon.Left - _vs.Left + S(8);
+        int mRight = mon.Right - _vs.Left - S(8);
+        int mTop = mon.Top - _vs.Top + S(8);
+        int mBottom = mon.Bottom - _vs.Top - S(8);
+        int bx = Math.Max(mLeft, Math.Min(mRight - barW, _sel.Right - barW));
+        int by = _sel.Bottom + S(8);
+        if (by + barH > mBottom) by = _sel.Top - barH - S(8);
+        if (by < mTop) by = Math.Min(mBottom - barH, _sel.Bottom - barH - S(8));
 
         _barRect = new Rectangle(bx, by, barW, barH);
         for (int i = 0; i < _barBtns.Count; i++)
         {
             Rectangle r = _barBtns[i].Rect;
-            _barBtns[i].Rect = new Rectangle(bx + padX + r.X, by + 6, r.Width, r.Height);
+            _barBtns[i].Rect = new Rectangle(bx + padX + r.X, by + S(5), r.Width, r.Height);
         }
     }
 
@@ -944,19 +1104,23 @@ sealed class CaptureOverlayForm : Form
             Rectangle br = Rectangle.FromLTRB(Math.Min(s.X, en.X), Math.Min(s.Y, en.Y), Math.Max(s.X, en.X), Math.Max(s.Y, en.Y));
             Rectangle clamp = Rectangle.Intersect(br, new Rectangle(0, 0, pixelSource.Width, pixelSource.Height));
             if (clamp.Width < 4 || clamp.Height < 4) return;
-            int block = 10;
-            for (int yy = clamp.Top; yy < clamp.Bottom; yy += block)
+            int block = Math.Max(8, S(10));
+            int sw = Math.Max(1, clamp.Width / block);
+            int sh = Math.Max(1, clamp.Height / block);
+            using (Bitmap tiny = new Bitmap(sw, sh, PixelFormat.Format32bppArgb))
             {
-                for (int xx = clamp.Left; xx < clamp.Right; xx += block)
+                using (Graphics tg = Graphics.FromImage(tiny))
                 {
-                    int sx = Math.Min(pixelSource.Width - 1, xx + block / 2);
-                    int sy = Math.Min(pixelSource.Height - 1, yy + block / 2);
-                    Color c = pixelSource.GetPixel(sx, sy);
-                    using (SolidBrush sb = new SolidBrush(c))
-                    {
-                        g.FillRectangle(sb, xx, yy, Math.Min(block, clamp.Right - xx), Math.Min(block, clamp.Bottom - yy));
-                    }
+                    tg.InterpolationMode = InterpolationMode.Bilinear;
+                    tg.DrawImage(pixelSource, new Rectangle(0, 0, sw, sh), clamp, GraphicsUnit.Pixel);
                 }
+                InterpolationMode prevInterp = g.InterpolationMode;
+                PixelOffsetMode prevOff = g.PixelOffsetMode;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(tiny, clamp, new Rectangle(0, 0, sw, sh), GraphicsUnit.Pixel);
+                g.InterpolationMode = prevInterp;
+                g.PixelOffsetMode = prevOff;
             }
             return;
         }
@@ -1032,15 +1196,16 @@ sealed class CaptureOverlayForm : Form
     void DrawLoupe(Graphics g)
     {
         int cells = 11;
-        int zoom = 10;
+        int zoom = S(10);
         int box = cells * zoom;
-        int lx = _mouse.X + 20;
-        int ly = _mouse.Y + 20;
-        if (lx + box + 12 > _vs.Width) lx = _mouse.X - box - 22;
-        if (ly + box + 44 > _vs.Height) ly = _mouse.Y - box - 48;
+        int foot = S(32);
+        int lx = _mouse.X + S(18);
+        int ly = _mouse.Y + S(18);
+        if (lx + box + S(12) > _vs.Width) lx = _mouse.X - box - S(20);
+        if (ly + box + foot + S(10) > _vs.Height) ly = _mouse.Y - box - foot - S(16);
 
-        Rectangle outer = new Rectangle(lx, ly, box, box + 34);
-        using (GraphicsPath gp = Rounded(outer, 8))
+        Rectangle outer = new Rectangle(lx, ly, box, box + foot);
+        using (GraphicsPath gp = Rounded(outer, S(8)))
         using (SolidBrush bg = new SolidBrush(_t.Bg))
         using (Pen border = new Pen(_t.Accent, 1.5f))
         {
@@ -1049,19 +1214,16 @@ sealed class CaptureOverlayForm : Form
         }
 
         int half = cells / 2;
-        for (int dy = -half; dy <= half; dy++)
-        {
-            for (int dx = -half; dx <= half; dx++)
-            {
-                int px = Math.Max(0, Math.Min(_frozen.Width - 1, _mouse.X + dx));
-                int py = Math.Max(0, Math.Min(_frozen.Height - 1, _mouse.Y + dy));
-                Color c = _frozen.GetPixel(px, py);
-                using (SolidBrush sb = new SolidBrush(c))
-                {
-                    g.FillRectangle(sb, lx + (dx + half) * zoom, ly + (dy + half) * zoom, zoom, zoom);
-                }
-            }
-        }
+        Rectangle src = new Rectangle(_mouse.X - half, _mouse.Y - half, cells, cells);
+        Rectangle dst = new Rectangle(lx, ly, box, box);
+        InterpolationMode prevInterp = g.InterpolationMode;
+        PixelOffsetMode prevOff = g.PixelOffsetMode;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(_frozen, dst, src, GraphicsUnit.Pixel);
+        g.InterpolationMode = prevInterp;
+        g.PixelOffsetMode = prevOff;
+
         using (Pen cp = new Pen(_t.Accent, 1.5f))
         {
             g.DrawRectangle(cp, lx + half * zoom, ly + half * zoom, zoom, zoom);
@@ -1071,9 +1233,9 @@ sealed class CaptureOverlayForm : Form
         string hex = string.Format("#{0:X2}{1:X2}{2:X2}", center.R, center.G, center.B);
         using (SolidBrush sw = new SolidBrush(center))
         {
-            g.FillRectangle(sw, lx + 8, ly + box + 9, 16, 16);
+            g.FillRectangle(sw, lx + S(8), ly + box + S(8), S(16), S(16));
         }
-        TextRenderer.DrawText(g, hex, _fMono, new Rectangle(lx + 28, ly + box + 7, box - 32, 20), _t.Fg,
+        TextRenderer.DrawText(g, hex, _fMono, new Rectangle(lx + S(28), ly + box + S(6), box - S(32), S(20)), _t.Fg,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
     }
 
@@ -1088,11 +1250,11 @@ sealed class CaptureOverlayForm : Form
         {
             if (_sel.Width > 2 && _sel.Height > 2)
             {
-                using (Region reg = new Region(ClientRectangle))
-                {
-                    reg.Exclude(_sel);
-                    g.FillRegion(dim, reg);
-                }
+                int W = ClientSize.Width, H = ClientSize.Height;
+                if (_sel.Top > 0) g.FillRectangle(dim, 0, 0, W, _sel.Top);
+                if (_sel.Bottom < H) g.FillRectangle(dim, 0, _sel.Bottom, W, H - _sel.Bottom);
+                if (_sel.Left > 0) g.FillRectangle(dim, 0, _sel.Top, _sel.Left, _sel.Height);
+                if (_sel.Right < W) g.FillRectangle(dim, _sel.Right, _sel.Top, W - _sel.Right, _sel.Height);
             }
             else
             {
@@ -1122,6 +1284,21 @@ sealed class CaptureOverlayForm : Form
             using (Pen sp = new Pen(_t.Accent, 2f))
             {
                 g.DrawRectangle(sp, _sel);
+            }
+
+            // Resize handles
+            if (_mode == "region" && !_selecting && _tool == DrawTool.Select && _sel.Width >= 16 && _sel.Height >= 16)
+            {
+                Rectangle[] handles = GetHandles();
+                using (SolidBrush hb = new SolidBrush(Color.White))
+                using (Pen hp = new Pen(_t.Accent, 1.5f))
+                {
+                    for (int i = 0; i < handles.Length; i++)
+                    {
+                        g.FillRectangle(hb, handles[i]);
+                        g.DrawRectangle(hp, handles[i]);
+                    }
+                }
             }
 
             // Dimensions pill above top-left of selection
