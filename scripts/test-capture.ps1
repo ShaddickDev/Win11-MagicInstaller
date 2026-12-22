@@ -70,6 +70,9 @@ $p = Start-Capture '--region'
 [void][U]::SetCursorPos(200, 200); Mouse 2
 foreach ($x in 250, 350, 500) { [void][U]::SetCursorPos($x, $x - 50); Start-Sleep -Milliseconds 80 }
 Mouse 4
+# Move the selection, then make it wider with the handle on its right side
+[void][U]::SetCursorPos(300, 300); Mouse 2; [void][U]::SetCursorPos(330, 310); Start-Sleep -Milliseconds 80; [void][U]::SetCursorPos(340, 320); Mouse 4
+[void][U]::SetCursorPos(540, 345); Mouse 2; [void][U]::SetCursorPos(570, 345); Start-Sleep -Milliseconds 80; [void][U]::SetCursorPos(600, 345); Mouse 4
 [U]::keybd_event(13, 0, 0, [UIntPtr]::Zero); [U]::keybd_event(13, 0, 2, [UIntPtr]::Zero)
 Start-Sleep -Milliseconds 700
 $p2 = Start-Process $exe -ArgumentList '--region' -PassThru; [void]$p2.Handle
@@ -77,6 +80,8 @@ $again = -not $p2.WaitForExit(1200)
 if ($again) { $p2.Kill(); $p2.WaitForExit() }
 Watch-End $p 'region'
 Check ([System.Windows.Forms.Clipboard]::ContainsImage()) 'region: copied'
+$size = [System.Windows.Forms.Clipboard]::GetImage().Size
+Check ($size.Width -eq 360 -and $size.Height -eq 250) "region: a selection can be moved and resized ($($size.Width) x $($size.Height))"
 Check (@(Get-ChildItem $shots -Filter *.png -ErrorAction SilentlyContinue).Count -eq $before + 1) 'region: saved'
 Check $again 'region: the next screenshot can start while the pop-up still shows'
 

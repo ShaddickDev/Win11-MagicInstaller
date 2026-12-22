@@ -2228,7 +2228,6 @@ sealed class ExplorerDoor
                 if (DateTime.UtcNow < openUntil || !File.Exists(AppRef.FilesExe)) { allowed.Add(h); continue; }
                 busy.Add(h);
                 IntPtr folder = h;
-                Native.ShowWindowAsync(h, 0);
                 Run(delegate { SendToFiles(folder); });
             }
         }
@@ -2239,28 +2238,22 @@ sealed class ExplorerDoor
         string path = null;
         try
         {
-            // Explorer can take a while to say what the window shows. Don't keep it hidden that long: it may be Control Panel.
+            // Explorer can take a while to say what the window shows. It stays visible until then: it may be Control Panel.
             Stopwatch wait = Stopwatch.StartNew();
-            bool back = false;
-            while ((path = PathOf(h)) == null && wait.ElapsedMilliseconds < 8000 && Native.IsWindow(h))
-            {
-                if (!back && wait.ElapsedMilliseconds > 1500) { back = true; Native.ShowWindowAsync(h, 5); }
-                Thread.Sleep(100);
-            }
+            while ((path = PathOf(h)) == null && wait.ElapsedMilliseconds < 8000 && Native.IsWindow(h)) Thread.Sleep(40);
             // Home and This PC are Files' own start page
             bool home = path != null && (path.StartsWith("::{20D04FE0", StringComparison.OrdinalIgnoreCase) || path.StartsWith("::{F874310E", StringComparison.OrdinalIgnoreCase)) && path.IndexOf('\\') < 0;
             if (home || (path != null && Directory.Exists(path)))
             {
+                Native.ShowWindowAsync(h, 0);
                 string arg = home ? "" : "\"" + (path.EndsWith("\\") ? path + "." : path) + "\"";
                 using (Process p = Process.Start(new ProcessStartInfo(AppRef.FilesExe, arg) { UseShellExecute = true })) { }
                 Native.PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero);
                 return;
             }
         }
-        catch (Exception e) { DockApp.Log("Explorer to Files: " + e.Message); }
+        catch (Exception e) { DockApp.Log("Explorer to Files: " + e.Message); Native.ShowWindowAsync(h, 5); }
         lock (allowed) allowed.Add(h);
-        Native.ShowWindowAsync(h, 5);
-        Native.SetForegroundWindow(h);
     }
 
     static string PathOf(IntPtr h)

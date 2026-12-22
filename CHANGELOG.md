@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.25 — Better Screenshots
+
+- **Screenshot tool (`Capture.cs`):** drag a selection to move it, or its edges to resize it. Double-click inside it to copy. Text is typed right on the picture, and there is a Save button beside Copy.
+- **Monitors with different scaling** are captured at their full resolution. The toolbar and magnifier follow the scaling of the main monitor, and the toolbar stays on the monitor of the selection.
+- **"Restart the tiling desktop and bar"** in the settings app brings the bar back with our own window manager too. Before, it closed the bar and left it closed.
+- **Control Panel no longer disappears for a moment** while the dock finds out whether a window can go to the Files app (`Dock.cs`).
+
 ## 2.9.24 — Things Open at Once
 
 - **The launcher, the menus and the quick settings stay loaded (`Ready.cs`):** a small program keeps them ready in the background, so a shortcut or click no longer starts a program first. On Windows test machines their window is there after about 0.02 seconds instead of 0.11, and fully drawn after 0.06 to 0.08 instead of 0.14 to 0.24. It uses about 35 to 60 MB of memory and no processor time while nothing is open. If it isn't running, everything opens as before.
