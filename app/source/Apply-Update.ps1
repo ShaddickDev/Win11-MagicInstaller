@@ -9,6 +9,29 @@ $ErrorActionPreference = 'Continue'
 $S = 'C:\Windows\Setup\Scripts'; $F = 'C:\Windows\Setup\Files'
 $log = Join-Path $S 'update-desktop.log'
 $result = Join-Path $S 'update-desktop.done'
+
+# One update at a time: two at once leave a mix of both. The lock is an open file, which Windows closes by itself when
+# the update that holds it ends in any way, so a crashed one never blocks the next.
+function Lock-Update([string]$file) {
+    try { [IO.File]::Open($file, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { $null }
+}
+# Copies up to 2.9.18 don't take the lock, so look for one that is running too. After 15 minutes it counts as stuck.
+function Find-OtherUpdate($processes, [int]$me, [datetime]$now) {
+    $mine = @(); $id = $me     # this process, and the ones that started it
+    while ($id -and $mine -notcontains $id) { $mine += $id; $id = [int]($processes | Where-Object { $_.ProcessId -eq $id } | Select-Object -First 1).ParentProcessId }
+    $processes | Where-Object { $_.Name -in 'powershell.exe', 'pwsh.exe' -and $_.CommandLine -match 'Apply-Update\.ps1' -and $mine -notcontains $_.ProcessId -and
+        $_.CreationDate -and ($now - $_.CreationDate).TotalMinutes -lt 15 } | Select-Object -First 1
+}
+$lock = Lock-Update (Join-Path $S 'update.lock')
+$other = if ($lock) { try { Find-OtherUpdate @(Get-CimInstance Win32_Process -ErrorAction Stop) $PID (Get-Date) } catch { } }
+if (-not $lock -or $other) {
+    if ($lock) { $lock.Dispose() }
+    $text = 'not updated: another update is running on this PC. Nothing was changed. Wait a minute until it has finished, then try again.'
+    Write-Host $text; Set-Content $result $text
+    exit 1
+}
+
 Remove-Item $result -Force -ErrorAction SilentlyContinue
 Start-Transcript -Path $log -Force | Out-Null
 $problems = New-Object System.Collections.Generic.List[string]
@@ -267,3 +290,4 @@ $text = if ($refused) { $refused } elseif ($problems.Count) { 'problems: ' + ($p
 Write-Host $text
 Stop-Transcript | Out-Null
 Set-Content $result $text
+$lock.Dispose()

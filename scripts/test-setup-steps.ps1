@@ -124,7 +124,24 @@ Set-Content $verFile '2.9.15'       # as autowipe.cmd writes it
 Check ((Get-OlderReason ([version]'2.9.9') $verFile) -like 'not updated:*2.9.9*2.9.15*AllowOlder*') '2.9.9 over 2.9.15 is refused, with the reason and the switch'
 Check (-not (Get-OlderReason ([version]'2.9.15') $verFile) -and -not (Get-OlderReason ([version]'2.10.0') $verFile)) 'the same or a newer version goes on'
 $refuse = $ua.Extent.Text.IndexOf('throw $refused')
-Check ($refuse -gt 0 -and $refuse -lt $ua.Extent.Text.IndexOf('Copy-Item') -and $ua.Extent.Text -match 'if \(-not \$AllowOlder\) \{ Get-OlderReason') 'it is refused before anything is copied, unless you say so'
+Check ($refuse -gt 0 -and $refuse -lt $ua.Extent.Text.IndexOf('Copy-Item $_') -and $ua.Extent.Text -match 'if \(-not \$AllowOlder\) \{ Get-OlderReason') 'it is refused before anything is copied, unless you say so'
+
+# ---- one update at a time
+foreach ($n in 'Lock-Update', 'Find-OtherUpdate') { . ([scriptblock]::Create((Get-Function $ua $n))) }
+$lockFile = Join-Path $tmp 'update.lock'; $exe = (Get-Process -Id $PID).Path; $mark = Join-Path $tmp 'locked'
+$holder = Start-Process $exe -PassThru -ArgumentList "-NoProfile -Command `"`$h = [IO.File]::Open('$lockFile', 'OpenOrCreate', 'ReadWrite', 'None'); Set-Content '$mark' x; Start-Sleep 60`""
+for ($i = 0; $i -lt 150 -and -not (Test-Path $mark); $i++) { Start-Sleep -Milliseconds 100 }
+Check ($null -eq (Lock-Update $lockFile)) 'a second update waits its turn'
+$holder.Kill(); $holder.WaitForExit()
+$h = Lock-Update $lockFile
+Check ([bool]$h) 'an update that was killed does not block the next one'
+if ($h) { $h.Dispose() }
+$t = [datetime]'2026-01-01'
+$ps = { param($id, $parent, $cmd, $age) [pscustomobject]@{ Name = 'powershell.exe'; ProcessId = $id; ParentProcessId = $parent; CommandLine = $cmd; CreationDate = $t.AddMinutes(-$age) } }
+$me = @((& $ps 10 1 'powershell -Command "& C:\new\Apply-Update.ps1"' 0), (& $ps 11 10 'powershell -File C:\new\Apply-Update.ps1' 0), (& $ps 12 1 'powershell -File Notify-Bar.ps1' 0))
+Check (-not (Find-OtherUpdate $me 11 $t)) 'an update does not mistake itself for another one'
+Check ((Find-OtherUpdate ($me + (& $ps 20 1 'powershell -File C:\old\app\source\Apply-Update.ps1 -Source x' 1)) 11 $t).ProcessId -eq 20) 'an older copy that takes no lock is noticed'
+Check (-not (Find-OtherUpdate ($me + (& $ps 20 1 'powershell -File C:\old\Apply-Update.ps1' 16)) 11 $t)) 'one that has been stuck for 15 minutes is not waited for'
 
 # ---- OBS: the start-up error of older versions is repaired without touching anything else
 $oa = $asts['Setup-OBS.ps1']; $obs = Join-Path $tmp 'obs'; New-Item -ItemType Directory -Force $obs | Out-Null

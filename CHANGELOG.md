@@ -6,6 +6,7 @@
 - **OBS opens without an error (`app/source/Setup-OBS.ps1`):** setup wrote OBS's settings as version 30's, so OBS 31 and later said "Unable to migrate global configuration - user configuration file already exists" at every start. New installs no longer cause it, and a quick update repairs a PC that has it. Your scenes and settings stay as they are.
 - **OBS uses the graphics card after a quick update too:** when the card's driver wasn't in yet during setup, OBS was left on the slower CPU encoding. It now moves to the card, unless you changed the encoder yourself. An Intel Arc card is also chosen before the small AMD graphics inside a Ryzen.
 - **A quick update refuses an older version (`app/source/Apply-Update.ps1`):** it says which version the PC has and changes nothing. `-AllowOlder` puts the older one on anyway, and the menu asks first.
+- **Two updates can't run at once:** the second one stops and says so, instead of leaving a mix of both. An update that crashed doesn't block the next one.
 
 ## 2.9.17 — Tiling That Works Like Hyprland
 
