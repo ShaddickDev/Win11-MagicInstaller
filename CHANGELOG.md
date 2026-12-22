@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.9.20 — Themes Change in Well Under a Second
+
+- **Theme and wallpaper changes show almost at once (`ThemeSwitch.cs`):** the bar, borders, dock, wallpaper and Windows colours change first. On Windows test machines the bar took 1.7 to 5.9 seconds before and 0.1 to 0.8 now, with the same colours.
+- **Slow programs no longer hold up the rest (`Set-Theme.ps1`):** Windows Terminal, Flow Launcher, the lock screen and Spotify follow in the background. Pick another theme meanwhile and the newest one wins.
+- **Spotify keeps playing:** a theme change no longer restarts it. Its new colours show the next time you open it.
+- **Flow Launcher only restarts when its look changed.**
+- **The bar no longer misses a theme** when another program is reading its colour file at that moment.
+- **Timings** of every change are in `~\.config\desktop-theme\theme-switch.log`.
+- **New test:** `scripts/test-theme-switch.ps1` changes themes for real on Windows and fails when it gets slow.
+
 ## 2.9.19 — OBS Opens Without an Error, and Disk Layouts Try Again
 
 - **Formatting the drive (`app/autowipe.cmd`):** when one disk layout fails and the next one starts, Windows can still be holding the drive letters. It then refused the new layout with "The specified drive letter is not free to be assigned". The letters are now freed and the same layout runs once more.
