@@ -439,6 +439,11 @@ sealed class BarController : ApplicationContext
     public readonly AudioMonitor Audio = new AudioMonitor();
     System.Windows.Forms.Timer visTimer;    // only runs while there is something to draw
     int shownVolume = int.MinValue;
+    public readonly TrayHost Tray = new TrayHost();
+    public bool TrayOpen;                   // all tray icons, or only the first few
+    public bool BluetoothOn = true;
+    int nullTicks, blankTicks, komoFailures;
+    DateTime themeSeen = DateTime.MinValue;
 
     // YASB-parity live telemetry, weather, media, and inline popups
     public int CpuPct;
@@ -507,6 +512,13 @@ sealed class BarController : ApplicationContext
         UpdateMedia();
         TriggerWeatherFetch(true);
 
+        Tray.Changed = RedrawAll;
+        Tray.Locate = delegate(TrayItem t)
+        {
+            foreach (BarForm f in bars) { Rectangle r = f.TrayRect(t); if (!r.IsEmpty) return r; }
+            return Rectangle.Empty;
+        };
+        Tray.Start();
         if (!BarHidden) RebuildBars();
 
         komoTimer = new System.Threading.Timer(PollKomorebiCallback, null, 0, 150);
@@ -582,6 +594,9 @@ sealed class BarController : ApplicationContext
         }
         catch { }
 
+        Tray.StayFirst();
+        if (rustWmSeen) TrayHost.HideExplorerTaskbar();     // the window manager looks for it by class and finds ours
+
         if (edgeDirty)
         {
             edgeDirty = false;
@@ -591,7 +606,7 @@ sealed class BarController : ApplicationContext
         if (displayDirty)
         {
             displayDirty = false;
-            if (!BarHidden) RefreshBars();
+            if (!BarHidden) RefreshBars(true);
         }
 
         // Watch bar-hidden flag (Game Mode / Super+Shift+Space)
@@ -629,8 +644,12 @@ sealed class BarController : ApplicationContext
         {
             DateTime ps = GetStamp(Path.Combine(StateDir, "palette.json"));
             DateTime cs = GetStamp(Path.Combine(StateDir, "current-theme"));
-            if (ps != lastThemeStamp || cs != lastCurrentStamp)
+            if (ps == lastThemeStamp && cs == lastCurrentStamp) themeSeen = DateTime.MinValue;
+            else if (themeSeen == DateTime.MinValue) themeSeen = DateTime.UtcNow;
+            // The two files are written one after the other. Reading in between showed the wrong colours for a moment.
+            if (themeSeen != DateTime.MinValue && (PaletteMatches() || (DateTime.UtcNow - themeSeen).TotalSeconds > 1.5))
             {
+                themeSeen = DateTime.MinValue;
                 lastThemeStamp = ps;
                 lastCurrentStamp = cs;
                 Theme = BarTheme.Load(StateDir, ScriptsDir);
@@ -677,6 +696,7 @@ sealed class BarController : ApplicationContext
         {
             bool prevNet = NetworkUp, prevWired = NetworkWired;
             UpdateNetwork();
+            Tray.DropDead();
             if (NetworkUp != prevNet || NetworkWired != prevWired) dirty = true;
             // Explorer came up after the bar did: move over to a real AppBar
             foreach (BarForm f in bars) f.CheckRegistration();
@@ -692,6 +712,17 @@ sealed class BarController : ApplicationContext
         if (minute != lastMinute) { lastMinute = minute; dirty = true; }
 
         if (dirty && !BarHidden) RedrawAll();
+    }
+
+    bool PaletteMatches()
+    {
+        try
+        {
+            string cur = File.ReadAllText(Path.Combine(StateDir, "current-theme")).Trim();
+            Match m = Regex.Match(File.ReadAllText(Path.Combine(StateDir, "palette.json")), "\"theme\"\\s*:\\s*\"([^\"]*)\"");
+            return m.Success && m.Groups[1].Value == cur;
+        }
+        catch { return false; }
     }
 
     void ReloadAll()
@@ -711,18 +742,18 @@ sealed class BarController : ApplicationContext
         TriggerWeatherFetch(false);
         if (BarHidden) { ClosePopup(); DestroyBars(); }
         else if (moved) { RebuildBars(); RunKomorebic("retile"); }
-        else RefreshBars();
+        else RefreshBars(false);
     }
 
     // Recolour and reposition the bars that are there. They are only rebuilt when the screens changed: taking a bar
     // away gives its space back for a moment, which made every window jump on each theme or wallpaper change.
-    void RefreshBars()
+    void RefreshBars(bool place)
     {
         Screen[] screens = Screen.AllScreens;
         bool same = screens.Length == bars.Count;
         for (int i = 0; same && i < screens.Length; i++) same = !bars[i].IsDisposed && bars[i].IsOn(screens[i]);
         if (!same) { RebuildBars(); return; }
-        foreach (BarForm f in bars) f.Reposition();
+        if (place) foreach (BarForm f in bars) f.Reposition();
         RedrawAll();
     }
 
@@ -777,14 +808,20 @@ sealed class BarController : ApplicationContext
         try
         {
             IntPtr h = GetForegroundWindow();
+            // No window is active for a moment while Windows moves the focus: don't blank the title for that
+            if (h == IntPtr.Zero && ++nullTicks < 3) return;
             if (h == IntPtr.Zero) { ActiveTitle = ""; SetIcon(null); iconWindow = h; return; }
+            nullTicks = 0;
             uint pid;
             GetWindowThreadProcessId(h, out pid);
             if (pid == ownPid) return;    // the bar or one of its pop-ups: keep the title of the window behind it
+            if (GetWindow(h, 4) != IntPtr.Zero) return;    // a dialog, menu or panel in front of its program: the same
             StringBuilder sb = new StringBuilder(256);
             int len = GetWindowText(h, sb, sb.Capacity);
             string title = len > 0 ? sb.ToString().Trim() : "";
             if (title == "Program Manager" || title == "Win11MagicBar" || title == "Win11MagicShellCanvas") title = "";
+            if (title.Length == 0 && ActiveTitle.Length > 0 && ++blankTicks < 3) return;
+            blankTicks = 0;
             bool retitled = title != ActiveTitle;
             ActiveTitle = title;
             if (title.Length == 0) { SetIcon(null); iconWindow = IntPtr.Zero; }
@@ -931,10 +968,38 @@ sealed class BarController : ApplicationContext
         if (Interlocked.Exchange(ref scanningMedia, 1) != 0) return;
         ThreadPool.QueueUserWorkItem(delegate
         {
+            try { BluetoothOn = HasBluetooth(); } catch { }
             try { scannedMedia = ScanMedia(); }
             catch { }
             finally { Interlocked.Exchange(ref scanningMedia, 0); }
         });
+    }
+
+    [DllImport("bthprops.cpl")] static extern IntPtr BluetoothFindFirstRadio(ref int prms, out IntPtr radio);
+    [DllImport("bthprops.cpl")] static extern bool BluetoothFindRadioClose(IntPtr find);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+    // Windows only lists the adapter while Bluetooth is switched on
+    static bool HasBluetooth()
+    {
+        int size = 4;
+        IntPtr radio, find = BluetoothFindFirstRadio(ref size, out radio);
+        if (find == IntPtr.Zero) return false;
+        CloseHandle(radio);
+        BluetoothFindRadioClose(find);
+        return true;
+    }
+
+    // Straight to the sound device, so Windows doesn't show its own volume pop-up. Keys only when that isn't possible.
+    public void ChangeVolume(int percent)
+    {
+        if (Audio.VolumePct >= 0) { Audio.Nudge(percent); return; }
+        VolumeKey(percent > 0 ? (byte)0xAF : (byte)0xAE);
+    }
+
+    public void ToggleMute()
+    {
+        if (Audio.VolumePct >= 0) Audio.ToggleMute(); else VolumeKey(0xAD);
     }
 
     static string ScanMedia()
@@ -1149,6 +1214,9 @@ sealed class BarController : ApplicationContext
         {
             KomorebiSnapshot snap = FetchKomorebiState();
             if (snap == null) return;    // nothing new
+            // One slow answer from komorebi must not clear the buttons and draw them again a second later
+            if (snap.Online) komoFailures = 0;
+            else if (snap.Komorebi && Komo.Online && ++komoFailures < 4) return;
             bool changed = snap.Signature() != Komo.Signature();
             Komo = snap;
             BarForm first = null;
@@ -1542,6 +1610,7 @@ sealed class BarController : ApplicationContext
         if (uiTimer != null) { uiTimer.Stop(); uiTimer.Dispose(); uiTimer = null; }
         if (visTimer != null) { visTimer.Stop(); visTimer.Dispose(); visTimer = null; }
         Audio.Stop();
+        Tray.Dispose();
         if (komoTimer != null) { komoTimer.Dispose(); komoTimer = null; }
         DestroyBars();
         ExitThread();
@@ -1559,6 +1628,331 @@ sealed class HitZone
     public Rectangle Rect;
     public string Id;
     public int WorkspaceIdx;
+    public TrayItem Tray;
+}
+
+// ---- Tray icons
+sealed class TrayItem
+{
+    public IntPtr Window;
+    public uint Id;
+    public Guid Guid;
+    public uint Callback;
+    public uint Version;
+    public Bitmap Icon;
+    public string Tip = "";
+    public bool Hidden;
+    public string Key { get { return Guid != Guid.Empty ? Guid.ToString() : Window + ":" + Id; } }
+}
+
+// Programs hand their tray icon to the window of class Shell_TrayWnd, which is Explorer's taskbar. This is an invisible
+// window of the same class kept above it: it notes the icons for the bar and passes every message on, so Explorer
+// still knows them too and takes over when the bar closes. Without Explorer it is the only tray there is.
+sealed class TrayHost : IDisposable
+{
+    delegate IntPtr WndProcDelegate(IntPtr h, uint msg, IntPtr w, IntPtr l);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct WNDCLASSEX
+    {
+        public int cbSize; public uint style; public WndProcDelegate proc; public int clsExtra, wndExtra;
+        public IntPtr instance, icon, cursor, background;
+        public string menu, name;
+        public IntPtr iconSm;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct COPYDATASTRUCT { public IntPtr dwData; public int cbData; public IntPtr lpData; }
+    [StructLayout(LayoutKind.Sequential)] struct CHANGEFILTERSTRUCT { public int cbSize; public uint status; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern ushort RegisterClassEx(ref WNDCLASSEX c);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool UnregisterClass(string name, IntPtr instance);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateWindowEx(int ex, string cls, string title, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+    [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr DefWindowProc(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SendNotifyMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string s);
+    [DllImport("user32.dll")] static extern bool ChangeWindowMessageFilterEx(IntPtr h, uint msg, uint action, ref CHANGEFILTERSTRUCT s);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(uint pid);
+
+    const string Class = "Shell_TrayWnd";
+    public const string Title = "Win11MagicTray";    // the window manager skips it by this name
+    const uint WM_COPYDATA = 0x4A, WM_COMMAND = 0x111, WM_USER = 0x400;
+    const int Signature = 0x34753423;
+
+    static IntPtr handle = IntPtr.Zero;
+    readonly WndProcDelegate proc;       // kept, or it would be collected while Windows still calls it
+    public readonly List<TrayItem> Items = new List<TrayItem>();
+    public Action Changed;
+    public Func<TrayItem, Rectangle> Locate;
+
+    public TrayHost() { proc = OnMessage; }
+
+    // Explorer's own taskbar, never the stand-in
+    public static IntPtr RealTaskbar()
+    {
+        IntPtr h = IntPtr.Zero;
+        while ((h = FindWindowEx(IntPtr.Zero, h, Class, null)) != IntPtr.Zero)
+            if (h != handle) return h;
+        return IntPtr.Zero;
+    }
+
+    public void Start()
+    {
+        WNDCLASSEX c = new WNDCLASSEX();
+        c.cbSize = Marshal.SizeOf(typeof(WNDCLASSEX));
+        c.proc = proc;
+        c.instance = GetModuleHandle(null);
+        c.name = Class;
+        RegisterClassEx(ref c);
+        // Tool window, topmost, never active; popup without WS_VISIBLE
+        handle = CreateWindowEx(0x80 | 0x8 | 0x08000000, Class, Title, 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, c.instance, IntPtr.Zero);
+        if (handle == IntPtr.Zero) { BarApp.Log("Tray icons: no window, error " + Marshal.GetLastWin32Error()); return; }
+        CHANGEFILTERSTRUCT f = new CHANGEFILTERSTRUCT();
+        f.cbSize = Marshal.SizeOf(typeof(CHANGEFILTERSTRUCT));
+        ChangeWindowMessageFilterEx(handle, WM_COPYDATA, 1, ref f);
+        StayFirst();
+        // Programs that are already running add their icons again when they hear this
+        SendNotifyMessage((IntPtr)0xFFFF, RegisterWindowMessage("TaskbarCreated"), IntPtr.Zero, IntPtr.Zero);
+    }
+
+    // Programs look the tray up by class and get the topmost match, and Explorer raises its own now and then
+    public void StayFirst()
+    {
+        if (handle != IntPtr.Zero && FindWindow(Class, null) != handle) SetWindowPos(handle, (IntPtr)(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+    }
+
+    public static void HideExplorerTaskbar()
+    {
+        IntPtr h = RealTaskbar();
+        if (h != IntPtr.Zero && IsWindowVisible(h)) ShowWindow(h, 0);
+        h = IntPtr.Zero;
+        while ((h = FindWindowEx(IntPtr.Zero, h, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero)
+            if (IsWindowVisible(h)) ShowWindow(h, 0);
+    }
+
+    // Programs that crashed never take their icon away
+    public void DropDead()
+    {
+        int n = 0;
+        for (int i = Items.Count - 1; i >= 0; i--)
+            if (!IsWindow(Items[i].Window)) { Remove(Items[i]); n++; }
+        if (n > 0 && Changed != null) Changed();
+    }
+
+    void Remove(TrayItem t)
+    {
+        Items.Remove(t);
+        if (t.Icon != null) { t.Icon.Dispose(); t.Icon = null; }
+    }
+
+    static IntPtr Forward(uint msg, IntPtr w, IntPtr l)
+    {
+        IntPtr real = RealTaskbar(), result;
+        if (real == IntPtr.Zero) return IntPtr.Zero;
+        return SendMessageTimeout(real, msg, w, l, 2, 2000, out result) == IntPtr.Zero ? IntPtr.Zero : result;
+    }
+
+    IntPtr OnMessage(IntPtr h, uint msg, IntPtr w, IntPtr l)
+    {
+        try
+        {
+            if (msg == WM_COPYDATA)
+            {
+                COPYDATASTRUCT cd = (COPYDATASTRUCT)Marshal.PtrToStructure(l, typeof(COPYDATASTRUCT));
+                long kind = cd.dwData.ToInt64();
+                if (kind == 0) return OnAppBar(cd);
+                if (kind == 3)
+                {
+                    IntPtr where;
+                    if (FindIconRect(cd, out where)) return where;
+                }
+                IntPtr answer = Forward(msg, w, l);
+                if (kind == 1 && OnIcon(cd)) return (IntPtr)1;
+                return answer;
+            }
+            if (msg == WM_COMMAND || (msg >= WM_USER && msg < 0xC000)) return Forward(msg, w, l);
+        }
+        catch (Exception ex) { BarApp.Log(ex); }
+        return DefWindowProc(h, msg, w, l);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint callback, edge; public int left, top, right, bottom; public IntPtr lParam; }
+    [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA d);
+    [DllImport("shlwapi.dll", EntryPoint = "#8")] static extern IntPtr SHLockShared(IntPtr h, uint pid);
+    [DllImport("shlwapi.dll", EntryPoint = "#9")] static extern bool SHUnlockShared(IntPtr p);
+
+    // Somebody's SHAppBarMessage. It can't simply be passed on: the answer goes into shared memory that was made for the
+    // process owning the tray window, which is this one. So the question is asked again, with this window out of the way.
+    static IntPtr OnAppBar(COPYDATASTRUCT cd)
+    {
+        if (cd.cbData < 0x34 || RealTaskbar() == IntPtr.Zero) return IntPtr.Zero;
+        IntPtr p = cd.lpData;
+        APPBARDATA d = new APPBARDATA();
+        d.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        d.hWnd = Handle32(p, 4);
+        d.callback = (uint)Marshal.ReadInt32(p, 8);
+        d.edge = (uint)Marshal.ReadInt32(p, 12);
+        d.left = Marshal.ReadInt32(p, 16);
+        d.top = Marshal.ReadInt32(p, 20);
+        d.right = Marshal.ReadInt32(p, 24);
+        d.bottom = Marshal.ReadInt32(p, 28);
+        d.lParam = (IntPtr)Marshal.ReadInt64(p, 32);
+        uint msg = (uint)Marshal.ReadInt32(p, 40);
+        IntPtr shared = Handle32(p, 44);
+        const uint Quiet = 0x0001 | 0x0002 | 0x0010;
+        UIntPtr result;
+        SetWindowPos(handle, (IntPtr)1, 0, 0, 0, 0, Quiet);
+        try
+        {
+            if (FindWindow(Class, null) == handle) return IntPtr.Zero;      // still first: asking would only come back here
+            result = SHAppBarMessage(msg, ref d);
+        }
+        finally { SetWindowPos(handle, (IntPtr)(-1), 0, 0, 0, 0, Quiet); }
+        if (shared != IntPtr.Zero)
+        {
+            IntPtr to = SHLockShared(shared, (uint)Process.GetCurrentProcess().Id);
+            if (to == IntPtr.Zero) to = SHLockShared(shared, (uint)Marshal.ReadInt32(p, 48));
+            if (to != IntPtr.Zero)
+            {
+                Marshal.WriteInt32(to, 12, (int)d.edge);
+                Marshal.WriteInt32(to, 16, d.left);
+                Marshal.WriteInt32(to, 20, d.top);
+                Marshal.WriteInt32(to, 24, d.right);
+                Marshal.WriteInt32(to, 28, d.bottom);
+                Marshal.WriteInt64(to, 32, d.lParam.ToInt64());
+                SHUnlockShared(to);
+            }
+        }
+        return (IntPtr)(long)result.ToUInt64();
+    }
+
+    static IntPtr Handle32(IntPtr p, int at) { return (IntPtr)Marshal.ReadInt32(p, at); }
+    static string Text(IntPtr p, int at, int max)
+    {
+        string s = Marshal.PtrToStringUni(IntPtr.Add(p, at), max);
+        int end = s.IndexOf('\0');
+        return end < 0 ? s : s.Substring(0, end);
+    }
+
+    TrayItem Find(IntPtr window, uint id, Guid guid)
+    {
+        foreach (TrayItem t in Items)
+            if (guid != Guid.Empty ? t.Guid == guid : t.Guid == Guid.Empty && t.Window == window && t.Id == id) return t;
+        return null;
+    }
+
+    // Shell_NotifyIcon's message: a signature, NIM_*, then NOTIFYICONDATAW with 32-bit handles
+    bool OnIcon(COPYDATASTRUCT cd)
+    {
+        IntPtr p = cd.lpData;
+        if (cd.cbData < 8 + 280 || Marshal.ReadInt32(p) != Signature) return false;
+        int what = Marshal.ReadInt32(p, 4);
+        IntPtr d = IntPtr.Add(p, 8);
+        int size = cd.cbData - 8;
+        IntPtr window = Handle32(d, 4);
+        uint id = (uint)Marshal.ReadInt32(d, 8), flags = (uint)Marshal.ReadInt32(d, 12);
+        Guid guid = Guid.Empty;
+        if ((flags & 0x20) != 0 && size >= 952) guid = (Guid)Marshal.PtrToStructure(IntPtr.Add(d, 936), typeof(Guid));
+        // Windows' own volume, network, battery and action centre icons: the bar has better ones
+        if (guid.ToString().StartsWith("7820ae7")) return false;
+
+        TrayItem t = Find(window, id, guid);
+        if (what == 2)                                              // NIM_DELETE
+        {
+            if (t == null) return false;
+            Remove(t);
+            if (Changed != null) Changed();
+            return true;
+        }
+        if (what == 4)                                              // NIM_SETVERSION
+        {
+            if (t == null || size < 804) return false;
+            t.Version = (uint)Marshal.ReadInt32(d, 800);
+            return true;
+        }
+        if (what != 0 && what != 1) return false;
+        bool fresh = t == null;
+        if (fresh)
+        {
+            if ((flags & 2) == 0 || !IsWindow(window)) return false;    // a change to an icon we never saw
+            t = new TrayItem();
+            t.Guid = guid;
+        }
+        t.Window = window;
+        t.Id = id;
+        if ((flags & 1) != 0) t.Callback = (uint)Marshal.ReadInt32(d, 16);
+        bool changed = fresh;
+        if ((flags & 2) != 0)
+        {
+            Bitmap next = null;
+            IntPtr ico = Handle32(d, 20);
+            // Copied straight away: the program may destroy its icon as soon as we answer
+            if (ico != IntPtr.Zero) try { using (Icon i = Icon.FromHandle(ico)) next = i.ToBitmap(); } catch { }
+            Bitmap old = t.Icon;
+            t.Icon = next;
+            if (old != null) old.Dispose();
+            changed = true;
+        }
+        if ((flags & 4) != 0) t.Tip = Text(d, 24, 128);
+        if ((flags & 8) != 0 && size >= 288 && (Marshal.ReadInt32(d, 284) & 1) != 0)
+        {
+            bool hide = (Marshal.ReadInt32(d, 280) & 1) != 0;
+            if (hide != t.Hidden) { t.Hidden = hide; changed = true; }
+        }
+        if (fresh) Items.Add(t);
+        if (changed && Changed != null) Changed();
+        return true;
+    }
+
+    // Shell_NotifyIconGetRect asks twice: for the top left corner, then for the bottom right one
+    bool FindIconRect(COPYDATASTRUCT cd, out IntPtr answer)
+    {
+        answer = IntPtr.Zero;
+        if (cd.cbData < 40 || Locate == null) return false;
+        IntPtr p = cd.lpData;
+        int part = Marshal.ReadInt32(p, 4);
+        TrayItem t = Find(Handle32(p, 16), (uint)Marshal.ReadInt32(p, 20), (Guid)Marshal.PtrToStructure(IntPtr.Add(p, 24), typeof(Guid)));
+        if (t == null) return false;
+        Rectangle r = Locate(t);
+        if (r.IsEmpty) return false;
+        answer = part == 1 ? Pack(r.Left, r.Top) : Pack(r.Right, r.Bottom);
+        return true;
+    }
+
+    static IntPtr Pack(int lo, int hi) { return (IntPtr)(((hi & 0xFFFF) << 16) | (lo & 0xFFFF)); }
+
+    // Tells the program about the mouse in the way it asked for
+    public void Send(TrayItem t, params uint[] mouse)
+    {
+        if (!IsWindow(t.Window)) { DropDead(); return; }
+        uint pid;
+        GetWindowThreadProcessId(t.Window, out pid);
+        AllowSetForegroundWindow(pid);          // so that its menu can come to the front, and close again
+        Point at = Cursor.Position;
+        foreach (uint m in mouse)
+        {
+            if (t.Version >= 4) PostMessage(t.Window, t.Callback, Pack(at.X, at.Y), Pack((int)m, (int)t.Id));
+            else if (m == 0x7B || m == WM_USER) { if (t.Version == 3) PostMessage(t.Window, t.Callback, (IntPtr)(int)t.Id, (IntPtr)(int)m); }
+            else PostMessage(t.Window, t.Callback, (IntPtr)(int)t.Id, (IntPtr)(int)m);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (handle != IntPtr.Zero) { DestroyWindow(handle); handle = IntPtr.Zero; UnregisterClass(Class, GetModuleHandle(null)); }
+        while (Items.Count > 0) Remove(Items[0]);
+    }
 }
 
 sealed class BarForm : Form
@@ -1574,9 +1968,6 @@ sealed class BarForm : Form
     const int WS_EX_NOACTIVATE = 0x08000000;
     const int WM_USER = 0x0400;
     const int CALLBACK_MSG = WM_USER + 101;
-    const byte VK_VOLUME_MUTE = 0xAD;
-    const byte VK_VOLUME_DOWN = 0xAE;
-    const byte VK_VOLUME_UP = 0xAF;
     const byte VK_MEDIA_NEXT = 0xB0;
     const byte VK_MEDIA_PREV = 0xB1;
     const byte VK_MEDIA_PLAY_PAUSE = 0xB3;
@@ -1597,7 +1988,6 @@ sealed class BarForm : Form
 
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string lpString);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref RECT pvParam, uint fWinIni);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rc);
@@ -1615,6 +2005,10 @@ sealed class BarForm : Form
     readonly List<HitZone> zones = new List<HitZone>();
     string hoveredId = "";
     Rectangle visRect;
+    int coveredTicks;
+    TrayItem pressedTray;
+    readonly ToolTip tip = new ToolTip();
+    string tipText = "";
     bool draggingBar;
     Point dragStartScreen;
     bool registered;
@@ -1640,6 +2034,16 @@ sealed class BarForm : Form
 
         using (Graphics g = CreateGraphics()) scale = Math.Max(1f, g.DpiX / 96f);
         UpdateFonts();    // done again if this bar's monitor turns out to have another scale
+
+        tip.ShowAlways = true;      // the bar never is the active window
+        tip.InitialDelay = 600;
+        tip.OwnerDraw = true;
+        tip.Draw += delegate(object o, DrawToolTipEventArgs te)
+        {
+            using (SolidBrush b = new SolidBrush(ctrl.Theme.Bg2)) te.Graphics.FillRectangle(b, te.Bounds);
+            using (Pen pen = new Pen(ctrl.Theme.Hover)) te.Graphics.DrawRectangle(pen, 0, 0, te.Bounds.Width - 1, te.Bounds.Height - 1);
+            TextRenderer.DrawText(te.Graphics, te.ToolTipText, te.Font, te.Bounds, ctrl.Theme.Fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        };
 
         MouseMove += OnMouseMoveZone;
         MouseLeave += delegate { if (!draggingBar && hoveredId.Length > 0) { hoveredId = ""; Invalidate(); } };
@@ -1675,6 +2079,7 @@ sealed class BarForm : Form
             iconFamily = FontOr("JetBrainsMono Nerd Font", FontOr("JetBrainsMono NF", FontOr("JetBrainsMono NFP", "Segoe UI Symbol")));
         }
         DisposeFonts();
+        inkShift.Clear();
         fText = ScaledFont(uiFamily, 9.2f, FontStyle.Regular, scale);
         fBold = ScaledFont(uiFamily, 9.2f, FontStyle.Bold, scale);
         fSmall = ScaledFont(uiFamily, 8.0f, FontStyle.Bold, scale);
@@ -1744,7 +2149,7 @@ sealed class BarForm : Form
         if (IsDisposed || !IsHandleCreated || !HasExplorerShell()) return;
         if (registered && usedSpiWorkArea) { PositionAppBar(); return; }
         // Explorer refused the bar, or has restarted without it noticing
-        if (registered && FindWindow("Shell_TrayWnd", null) == taskbar) return;
+        if (registered && TrayHost.RealTaskbar() == taskbar) return;
         registered = false;
         RegisterAppBar();
         PositionAppBar();
@@ -1764,10 +2169,12 @@ sealed class BarForm : Form
         StringBuilder sb = new StringBuilder(64);
         GetClassName(h, sb, sb.Capacity);
         string cls = sb.ToString();
-        if (cls == "Progman" || cls == "WorkerW") return true;
+        // The desktop, and what Windows lays over the whole screen for a moment: Alt+Tab, Task View, Start, search
+        if (cls == "Progman" || cls == "WorkerW" || cls == "XamlExplorerHostIslandWindow" || cls == "MultitaskingViewFrame"
+            || cls == "ForegroundStaging" || cls == "Windows.UI.Core.CoreWindow" || cls == "Shell_TrayWnd") return true;
         sb.Length = 0;
         GetWindowText(h, sb, sb.Capacity);
-        return sb.ToString() == "Win11MagicShellCanvas";
+        return sb.ToString().StartsWith("Win11Magic");
     }
 
     // Called every tick with the active window. A video left playing full screen here keeps the bar down while
@@ -1779,6 +2186,9 @@ sealed class BarForm : Form
         if (Covers(foreground) && !IsDesktopOrTool(foreground)) next = foreground;
         else if (fullscreenWnd != IntPtr.Zero && Covers(fullscreenWnd)
             && Screen.FromHandle(foreground).DeviceName != screen.DeviceName) next = fullscreenWnd;
+        // A window that only covers the screen for an instant must not make the bar blink
+        if (next != IntPtr.Zero && fullscreenWnd == IntPtr.Zero && ++coveredTicks < 2) return;
+        coveredTicks = 0;
         if ((next != IntPtr.Zero) != (fullscreenWnd != IntPtr.Zero))
         {
             // HWND_BOTTOM under a full-screen window, HWND_TOPMOST otherwise; never moves, resizes or activates
@@ -1797,7 +2207,7 @@ sealed class BarForm : Form
 
     static bool HasExplorerShell()
     {
-        return FindWindow("Shell_TrayWnd", null) != IntPtr.Zero;
+        return TrayHost.RealTaskbar() != IntPtr.Zero;
     }
 
     void RegisterAppBar()
@@ -1811,7 +2221,7 @@ sealed class BarForm : Form
             abd.uCallbackMessage = CALLBACK_MSG;
             SHAppBarMessage(ABM_REMOVE, ref abd);    // refused if Explorer still knows this window from before
             if (SHAppBarMessage(ABM_NEW, ref abd) == UIntPtr.Zero) return;    // CheckRegistration tries again
-            taskbar = FindWindow("Shell_TrayWnd", null);
+            taskbar = TrayHost.RealTaskbar();
             usedSpiWorkArea = false;
         }
         else
@@ -1957,6 +2367,8 @@ sealed class BarForm : Form
         }
         HitZone z = FindZone(e.Location);
         string id = z != null ? z.Id : "";
+        SetTip(z);
+        if (z != null && z.Tray != null) ctrl.Tray.Send(z.Tray, 0x200);
         Cursor = z != null ? Cursors.Hand : Cursors.Default;
         if (id != hoveredId)
         {
@@ -1965,8 +2377,52 @@ sealed class BarForm : Form
         }
     }
 
+    void SetTip(HitZone z)
+    {
+        string text = z == null ? "" : z.Tray != null ? z.Tray.Tip : TipFor(z);
+        if (text == tipText) return;
+        tipText = text;
+        tip.SetToolTip(this, text);
+    }
+
+    string TipFor(HitZone z)
+    {
+        int vol = ctrl.Audio.VolumePct;
+        if (z.Id.StartsWith("ws:")) return "Workspace " + (z.WorkspaceIdx + 1);
+        switch (z.Id)
+        {
+            case "menu": return "System menu";
+            case "home": return "Folders";
+            case "layout": return "Tiling layout (click for the next one)";
+            case "visualiser": return "Play or pause (scroll for volume)";
+            case "media_title": return ctrl.MediaTitle;
+            case "volume": return vol < 0 ? "Sound" : (ctrl.Audio.Muted ? "Muted" : "Volume " + vol + "%") + " (scroll to change, right-click to mute)";
+            case "network": return !ctrl.NetworkUp ? "Not connected" : ctrl.NetworkWired ? "Connected by cable" : "Wi-Fi";
+            case "bluetooth": return ctrl.BluetoothOn ? "Bluetooth" : "Bluetooth is off";
+            case "bell": return "Notifications (right-click to clear, middle-click for Do Not Disturb)";
+            case "wallpaper": return "Next wallpaper";
+            case "theme": return "Themes";
+            case "keybinds": return "Keyboard shortcuts";
+            case "power": return "Lock, sleep, restart or shut down";
+            case "sysstats": return "Processor " + ctrl.CpuPct + "%, memory " + ctrl.RamPct + "%" + (ctrl.HasBattery ? ", battery " + ctrl.BatteryPct + "%" : "") + " (click for Task Manager)";
+            case "clock": return DateTime.Now.ToString("dddd d MMMM yyyy");
+            case "weather": return ctrl.WeatherCondition;
+            case "tray_more": return ctrl.TrayOpen ? "Show fewer icons" : "Show all icons";
+        }
+        return "";
+    }
+
     void OnMouseUpBar(object sender, MouseEventArgs e)
     {
+        if (pressedTray != null)
+        {
+            TrayItem t = pressedTray;
+            pressedTray = null;
+            if (e.Button == MouseButtons.Left) ctrl.Tray.Send(t, 0x202, 0x400);         // up, NIN_SELECT
+            else if (e.Button == MouseButtons.Right) ctrl.Tray.Send(t, 0x205, 0x7B);    // up, WM_CONTEXTMENU
+            else if (e.Button == MouseButtons.Middle) ctrl.Tray.Send(t, 0x208);
+            return;
+        }
         if (!draggingBar) return;
         draggingBar = false;
         Capture = false;
@@ -1994,7 +2450,7 @@ sealed class BarForm : Form
         HitZone z = FindZone(e.Location);
         if (z != null && (z.Id == "volume" || z.Id == "visualiser"))
         {
-            ctrl.VolumeKey(e.Delta > 0 ? VK_VOLUME_UP : VK_VOLUME_DOWN);
+            ctrl.ChangeVolume(e.Delta > 0 ? 2 : -2);
             return;
         }
         // Anywhere else on the bar steps through this monitor's workspaces
@@ -2016,7 +2472,20 @@ sealed class BarForm : Form
             return;
         }
 
-        if (z.Id == "menu")
+        if (z.Tray != null)
+        {
+            pressedTray = z.Tray;
+            bool twice = e.Clicks == 2;
+            if (e.Button == MouseButtons.Left) ctrl.Tray.Send(z.Tray, twice ? 0x203u : 0x201u);
+            else if (e.Button == MouseButtons.Right) ctrl.Tray.Send(z.Tray, twice ? 0x206u : 0x204u);
+            else if (e.Button == MouseButtons.Middle) ctrl.Tray.Send(z.Tray, 0x207);
+        }
+        else if (z.Id == "tray_more")
+        {
+            ctrl.TrayOpen = !ctrl.TrayOpen;
+            ctrl.RedrawAll();
+        }
+        else if (z.Id == "menu")
         {
             if (e.Button == MouseButtons.Right) ctrl.RunTool("Win11 Magic Install Menu.exe", "bar");
             else if (e.Button == MouseButtons.Left) ctrl.RunTool("Win11 Magic Install Menu.exe", "");
@@ -2059,8 +2528,8 @@ sealed class BarForm : Form
         }
         else if (z.Id == "volume")
         {
-            if (e.Button == MouseButtons.Right) ctrl.VolumeKey(VK_VOLUME_MUTE);
-            else if (e.Button == MouseButtons.Left) ctrl.RunTool("Win11 Magic Install QuickSettings.exe", "");
+            if (e.Button == MouseButtons.Right) ctrl.ToggleMute();
+            else if (e.Button == MouseButtons.Left) ctrl.RunTool("Win11 Magic Install QuickSettings.exe", "--tab sound");
         }
         else if (z.Id == "network")
         {
@@ -2165,10 +2634,51 @@ sealed class BarForm : Form
         return true;
     }
 
+    // Fonts leave uneven room above and below, so centring the line of text leaves what you see a pixel or two off, and
+    // every icon off by its own amount. Each is drawn once out of sight to find where its pixels are, then shifted.
+    readonly Dictionary<string, Point> inkShift = new Dictionary<string, Point>();
+
+    void DrawInk(Graphics g, string text, Font font, Rectangle r, Color c, TextFormatFlags flags)
+    {
+        if (string.IsNullOrEmpty(text) || r.Width <= 0 || r.Height <= 0) return;
+        bool icon = font == fIcon;
+        Point p = InkShift(icon ? text : "0", font, icon ? r.Width : S(24), r.Height);
+        r.Offset(icon ? p.X : 0, p.Y);
+        TextRenderer.DrawText(g, text, font, r, c, flags);
+    }
+
+    Point InkShift(string text, Font font, int w, int h)
+    {
+        string key = text + "|" + font.Size + font.Style + "|" + w + "|" + h;
+        Point p;
+        if (inkShift.TryGetValue(key, out p)) return p;
+        using (Bitmap b = new Bitmap(w, h))
+        {
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.Clear(Color.Black);
+                TextRenderer.DrawText(g, text, font, new Rectangle(0, 0, w, h), Color.White, Color.Black, Centred);
+            }
+            int x0 = w, x1 = -1, y0 = h, y1 = -1;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    if (b.GetPixel(x, y).G > 90)
+                    {
+                        if (x < x0) x0 = x;
+                        if (x > x1) x1 = x;
+                        if (y < y0) y0 = y;
+                        if (y > y1) y1 = y;
+                    }
+            if (x1 >= 0) p = new Point((int)Math.Floor((w - 1 - x0 - x1) / 2.0), (int)Math.Floor((h - 1 - y0 - y1) / 2.0));
+        }
+        inkShift[key] = p;
+        return p;
+    }
+
     void Button(Graphics g, BarTheme t, Rectangle r, string id, string text, Font font, Color fg)
     {
         bool hover = AddZone(g, t, r, id, -1);
-        TextRenderer.DrawText(g, text, font, r, hover ? t.Accent : fg, Centred | TextFormatFlags.EndEllipsis);
+        DrawInk(g, text, font, r, hover ? t.Accent : fg, Centred | TextFormatFlags.EndEllipsis);
     }
 
     // Empty workspaces are faint, ones with windows are bright, and the one on this screen is a filled pill.
@@ -2198,7 +2708,7 @@ sealed class BarForm : Form
             Color fg = used ? t.Fg : t.Faint;
             if (active) { FillRound(g, t.Accent, pill, S(7)); fg = OnAccent(t); }
             else if (hoveredId == id) { FillRound(g, t.Hover, pill, S(7)); fg = t.Fg; }
-            TextRenderer.DrawText(g, i == 9 ? "0" : (i + 1).ToString(), active || used ? fBold : fText, pill, fg, Centred);
+            DrawInk(g, i == 9 ? "0" : (i + 1).ToString(), active || used ? fBold : fText, pill, fg, Centred);
             at += len;
         }
         return start + total;
@@ -2227,6 +2737,44 @@ sealed class BarForm : Form
             Color c = BarTheme.Mix(t.Faint, t.Accent, Math.Min(1.0, v * 4));
             FillRound(g, c, new Rectangle(x + i * step, visRect.Y + (visRect.Height - h) / 2, w, h), w / 2);
         }
+    }
+
+    public Rectangle TrayRect(TrayItem t)
+    {
+        foreach (HitZone z in zones) if (z.Tray == t) return RectangleToScreen(z.Rect);
+        return Rectangle.Empty;
+    }
+
+    // Tray icons, laid out backwards from "end" (right to left, or upwards on a side bar). Returns where they start.
+    int PaintTray(Graphics g, BarTheme t, int end, int limit)
+    {
+        List<TrayItem> show = new List<TrayItem>();
+        foreach (TrayItem i in ctrl.Tray.Items) if (!i.Hidden && i.Icon != null) show.Add(i);
+        if (show.Count == 0) return end;
+        int cell = S(26), room = (end - limit) / cell;
+        int few = Math.Min(show.Count <= 4 || ctrl.TrayOpen ? show.Count : 3, show.Count);
+        bool more = show.Count > 4;
+        if (few + (more ? 1 : 0) > room) { few = Math.Max(0, room - 1); more = room > 0; }
+        InterpolationMode old = g.InterpolationMode;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        for (int n = 0; n < few; n++)
+        {
+            end -= cell;
+            TrayItem i = show[n];
+            Rectangle r = IsVertical ? new Rectangle(0, end, Width, cell) : new Rectangle(end, 0, cell, Height);
+            AddZone(g, t, r, "tray:" + i.Key, -1);
+            zones[zones.Count - 1].Tray = i;
+            int d = S(16);
+            g.DrawImage(i.Icon, new Rectangle(r.X + (r.Width - d) / 2, r.Y + (r.Height - d) / 2, d, d));
+        }
+        g.InterpolationMode = old;
+        if (more)
+        {
+            end -= cell;
+            string glyph = IsVertical ? (ctrl.TrayOpen ? "\U000F0140" : "\U000F0143") : (ctrl.TrayOpen ? "\U000F0142" : "\U000F0141");
+            Button(g, t, IsVertical ? new Rectangle(0, end, Width, cell) : new Rectangle(end, 0, cell, Height), "tray_more", glyph, fIcon, t.Sub);
+        }
+        return end;
     }
 
     string VolumeGlyph()
@@ -2280,13 +2828,15 @@ sealed class BarForm : Form
         int sx = rx + S(4);
         Rectangle vr = new Rectangle(sx, 0, volW, H);
         bool volHover = AddZone(g, t, vr, "volume", -1);
-        TextRenderer.DrawText(g, VolumeGlyph(), fIcon, new Rectangle(sx, 0, S(28), H), volHover ? t.Accent : t.Fg, Centred);
-        if (volTextW > 0) TextRenderer.DrawText(g, volText, fText, new Rectangle(sx + S(27), 0, volTextW + S(1), H), ctrl.Audio.Muted ? t.Sub : t.Fg, Plain);
+        DrawInk(g, VolumeGlyph(), fIcon, new Rectangle(sx, 0, S(28), H), volHover ? t.Accent : t.Fg, Centred);
+        if (volTextW > 0) DrawInk(g, volText, fText, new Rectangle(sx + S(27), 0, volTextW + S(1), H), ctrl.Audio.Muted ? t.Sub : t.Fg, Plain);
         sx += volW;
         Button(g, t, new Rectangle(sx, 0, S(28), H), "network", NetworkGlyph(), fIcon, ctrl.NetworkUp ? t.Fg : t.Sub);
-        Button(g, t, new Rectangle(sx + S(28), 0, S(28), H), "bluetooth", "\U000F00AF", fIcon, t.Fg);
+        Button(g, t, new Rectangle(sx + S(28), 0, S(28), H), "bluetooth", ctrl.BluetoothOn ? "\U000F00AF" : "\U000F00B2", fIcon, ctrl.BluetoothOn ? t.Fg : t.Sub);
         Button(g, t, new Rectangle(sx + S(56), 0, S(28), H), "bell", ctrl.BellGlyph, fIcon, t.Fg);
-        rx -= S(10);
+        rx -= S(6);
+        // They may use half of what is left beside the clock; the rest is for the numbers and the song
+        rx = PaintTray(g, t, rx, Math.Max(lx + S(200), Math.Min(rx, W / 2 + S(100)))) - S(4);
 
         // ---- Middle: the clock in the exact centre, the visualiser before it, the weather after it
         DateTime now = DateTime.Now;
@@ -2301,8 +2851,8 @@ sealed class BarForm : Form
         if (cr <= rx)
         {
             AddZone(g, t, new Rectangle(cl, 0, clkW, H), "clock", -1);
-            if (date.Length > 0) TextRenderer.DrawText(g, date, fText, new Rectangle(cl + S(10), 0, dateW + S(2), H), t.Sub, Plain);
-            TextRenderer.DrawText(g, time, fBold, new Rectangle(cl + S(18) + dateW, 0, timeW + S(2), H), t.Fg, Plain);
+            if (date.Length > 0) DrawInk(g, date, fText, new Rectangle(cl + S(10), 0, dateW + S(2), H), t.Sub, Plain);
+            DrawInk(g, time, fBold, new Rectangle(cl + S(18) + dateW, 0, timeW + S(2), H), t.Fg, Plain);
         }
         int visW = VisualiserWidth(scale) + S(10);
         if (cl - visW - S(4) >= lx)
@@ -2320,8 +2870,8 @@ sealed class BarForm : Form
             {
                 cr += S(4);
                 AddZone(g, t, new Rectangle(cr, 0, wtW, H), "weather", -1);
-                TextRenderer.DrawText(g, ctrl.WeatherIcon, fIcon, new Rectangle(cr, 0, S(26), H), t.Accent, Centred);
-                TextRenderer.DrawText(g, ctrl.WeatherTemp, fText, new Rectangle(cr + S(26), 0, tmpW + S(2), H), t.Fg, Plain);
+                DrawInk(g, ctrl.WeatherIcon, fIcon, new Rectangle(cr, 0, S(26), H), t.Accent, Centred);
+                DrawInk(g, ctrl.WeatherTemp, fText, new Rectangle(cr + S(26), 0, tmpW + S(2), H), t.Fg, Plain);
                 cr += wtW;
             }
         }
@@ -2350,7 +2900,7 @@ sealed class BarForm : Form
             rx -= mw;
             Rectangle mr = new Rectangle(rx, 0, mw, H);
             AddZone(g, t, mr, "media_title", -1);
-            TextRenderer.DrawText(g, ctrl.MediaTitle, fText, Rectangle.Inflate(mr, -S(6), 0), t.Fg, Plain | TextFormatFlags.EndEllipsis);
+            DrawInk(g, ctrl.MediaTitle, fText, Rectangle.Inflate(mr, -S(6), 0), t.Fg, Plain | TextFormatFlags.EndEllipsis);
         }
 
         // ---- The active window, up to the visualiser
@@ -2368,14 +2918,14 @@ sealed class BarForm : Form
                 lx += d + S(8);
                 room -= d + S(8);
             }
-            TextRenderer.DrawText(g, ctrl.ActiveTitle, fText, new Rectangle(lx, 0, Math.Min(room, S(520)), H), t.Sub, Plain | TextFormatFlags.EndEllipsis);
+            DrawInk(g, ctrl.ActiveTitle, fText, new Rectangle(lx, 0, Math.Min(room, S(520)), H), t.Sub, Plain | TextFormatFlags.EndEllipsis);
         }
     }
 
     int PaintStat(Graphics g, BarTheme t, int x, int numW, string glyph, string text, bool high)
     {
-        TextRenderer.DrawText(g, glyph, fIcon, new Rectangle(x, 0, S(20), Height), high ? t.Accent : t.Faint, Centred);
-        TextRenderer.DrawText(g, text, fText, new Rectangle(x + S(21), 0, numW, Height), high ? t.Fg : t.Sub, Plain);
+        DrawInk(g, glyph, fIcon, new Rectangle(x, 0, S(20), Height), high ? t.Accent : t.Faint, Centred);
+        DrawInk(g, text, fText, new Rectangle(x + S(21), 0, numW, Height), high ? t.Fg : t.Sub, Plain);
         return x + S(22) + numW;
     }
 
@@ -2406,16 +2956,17 @@ sealed class BarForm : Form
         int sy = by + S(3);
         Button(g, t, new Rectangle(0, sy, W, cell), "volume", VolumeGlyph(), fIcon, t.Fg);
         Button(g, t, new Rectangle(0, sy + cell, W, cell), "network", NetworkGlyph(), fIcon, ctrl.NetworkUp ? t.Fg : t.Sub);
-        Button(g, t, new Rectangle(0, sy + cell * 2, W, cell), "bluetooth", "\U000F00AF", fIcon, t.Fg);
+        Button(g, t, new Rectangle(0, sy + cell * 2, W, cell), "bluetooth", ctrl.BluetoothOn ? "\U000F00AF" : "\U000F00B2", fIcon, ctrl.BluetoothOn ? t.Fg : t.Sub);
         Button(g, t, new Rectangle(0, sy + cell * 3, W, cell), "bell", ctrl.BellGlyph, fIcon, t.Fg);
-        by -= S(8);
+        by -= S(6);
+        by = PaintTray(g, t, by, ty + (by - ty) / 2) - S(2);
 
         DateTime now = DateTime.Now;
         if (by - S(38) < ty) return;
         by -= S(38);
         AddZone(g, t, new Rectangle(0, by, W, S(38)), "clock", -1);
-        TextRenderer.DrawText(g, now.ToString("HH"), fBold, new Rectangle(0, by + S(2), W, S(17)), t.Fg, Centred);
-        TextRenderer.DrawText(g, now.ToString("mm"), fBold, new Rectangle(0, by + S(19), W, S(17)), t.Accent, Centred);
+        DrawInk(g, now.ToString("HH"), fBold, new Rectangle(0, by + S(2), W, S(17)), t.Fg, Centred);
+        DrawInk(g, now.ToString("mm"), fBold, new Rectangle(0, by + S(19), W, S(17)), t.Accent, Centred);
         by -= S(6);
 
         if (ctrl.WeatherEnabled && !string.IsNullOrEmpty(ctrl.WeatherTemp) && by - S(24) >= ty)
@@ -2428,8 +2979,8 @@ sealed class BarForm : Form
         {
             by -= S(36);
             AddZone(g, t, new Rectangle(0, by, W, S(36)), "sysstats", -1);
-            TextRenderer.DrawText(g, "C " + ctrl.CpuPct, fSmall, new Rectangle(0, by + S(3), W, S(15)), ctrl.CpuPct >= 85 ? t.Fg : t.Sub, Centred);
-            TextRenderer.DrawText(g, "R " + ctrl.RamPct, fSmall, new Rectangle(0, by + S(18), W, S(15)), ctrl.RamPct >= 90 ? t.Fg : t.Sub, Centred);
+            DrawInk(g, "C " + ctrl.CpuPct, fSmall, new Rectangle(0, by + S(3), W, S(15)), ctrl.CpuPct >= 85 ? t.Fg : t.Sub, Centred);
+            DrawInk(g, "R " + ctrl.RamPct, fSmall, new Rectangle(0, by + S(18), W, S(15)), ctrl.RamPct >= 90 ? t.Fg : t.Sub, Centred);
             by -= S(4);
         }
         if (by - S(30) >= ty)
@@ -2447,6 +2998,7 @@ sealed class BarForm : Form
         {
             UnregisterAppBar();
             DisposeFonts();
+            tip.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -2538,7 +3090,8 @@ sealed class AudioMonitor
     public volatile float[] Levels = new float[Bands];
 
     volatile bool stopping;
-    readonly ManualResetEvent wake = new ManualResetEvent(false);
+    readonly AutoResetEvent wake = new AutoResetEvent(false);
+    int nudge, muteFlips;
     Thread thread;
 
     IMMDeviceEnumerator devices;
@@ -2580,6 +3133,9 @@ sealed class AudioMonitor
         wake.Set();
         if (thread != null) thread.Join(500);
     }
+
+    public void Nudge(int percent) { Interlocked.Add(ref nudge, percent); wake.Set(); }
+    public void ToggleMute() { Interlocked.Increment(ref muteFlips); wake.Set(); }
 
     void Run()
     {
@@ -2641,6 +3197,18 @@ sealed class AudioMonitor
             {
                 lastCheck = now;
                 if (DefaultDeviceId() != deviceId) return true;      // headphones plugged in: follow them
+            }
+            int by = Interlocked.Exchange(ref nudge, 0), flips = Interlocked.Exchange(ref muteFlips, 0);
+            if (by != 0)
+            {
+                VolumePct = Math.Max(0, Math.Min(100, VolumePct + by));
+                volume.SetMasterVolumeLevelScalar(VolumePct / 100f, IntPtr.Zero);
+                if (by > 0 && Muted) { Muted = false; volume.SetMute(0, IntPtr.Zero); }
+            }
+            if (flips % 2 != 0)
+            {
+                Muted = !Muted;
+                volume.SetMute(Muted ? 1 : 0, IntPtr.Zero);
             }
             float peak = 0;
             if (!Paused && meter.GetPeakValue(out peak) != 0) return false;

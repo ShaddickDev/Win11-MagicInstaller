@@ -155,11 +155,89 @@ for ($i = 0; $i -lt 12; $i++) {
 Check ($seen.Count -ge 4) "the visualiser moves with the sound ($($seen.Count) different pictures of 12)"
 $shot = Get-Shot $r.L $r.T ($r.R - $r.L) ($r.B - $r.T); $shot.Save("$pics\bar-top.png")
 $edges = @(@(0, 0), @(0, 10), @(300, 0)) | ForEach-Object { $shot.GetPixel($_[0], $_[1]).ToArgb().ToString('x8').Substring(2) }
+# Every icon and the clock: as much room above what you see as below it, give or take one pixel for odd heights
+function Get-Offset($bmp, [int]$x0, [int]$x1) {
+    $a = 99; $b = -1
+    for ($y = 0; $y -lt $bmp.Height; $y++) { for ($x = $x0; $x -lt $x1; $x++) { $c = $bmp.GetPixel($x, $y); if ([Math]::Abs($c.G - 0x34) -gt 50) { if ($y -lt $a) { $a = $y }; $b = $y } } }
+    if ($b -lt 0) { return 99 }
+    ($a + $b) - ($bmp.Height - 1)
+}
+$w = $shot.Width
+$parts = [ordered]@{ menu = @(8, 38); folders = @(38, 66); clock = @([int]($w / 2 - 50), [int]($w / 2 + 60)); wallpaper = @(($w - 114), ($w - 88)); themes = @(($w - 88), ($w - 62)); shortcuts = @(($w - 62), ($w - 36)); power = @(($w - 36), ($w - 8)) }
+if ($k -eq 1) {
+    $off = foreach ($n in $parts.Keys) { [pscustomobject]@{ Name = $n; Off = Get-Offset $shot $parts[$n][0] $parts[$n][1] } }
+    Check (@($off | Where-Object { [Math]::Abs($_.Off) -gt 1 }).Count -eq 0) "everything sits in the middle of the bar ($(($off | ForEach-Object { "$($_.Name) $($_.Off / 2)" }) -join ', '))"
+}
 $shot.Dispose()
 Check (@($edges | Where-Object { $_ -ne '2e3440' }).Count -eq 0) "no pale line along the edge of the bar ($(@($edges) -join ' '))"
 $cpu = $bar.TotalProcessorTime.TotalMilliseconds; Start-Sleep -Seconds 5; $bar.Refresh()
 $load = [Math]::Round(($bar.TotalProcessorTime.TotalMilliseconds - $cpu) / 50, 1)
 Check ($load -lt 15) "it stays light while sound plays ($load% of one core)"
+
+# Tray icons: an ordinary program's icon has to turn up on the bar, take clicks, know where it is, and go away again
+Set-Content "$work\tray.cs" @'
+using System; using System.IO; using System.Drawing; using System.Reflection; using System.Runtime.InteropServices; using System.Windows.Forms;
+class T {
+    [StructLayout(LayoutKind.Sequential)] struct ID { public int cb; public IntPtr h; public int id; public Guid g; }
+    [StructLayout(LayoutKind.Sequential)] struct R { public int l, t, r, b; }
+    [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref ID i, out R r);
+    [STAThread] static void Main(string[] a) {
+        Bitmap b = new Bitmap(16, 16); using (Graphics g = Graphics.FromImage(b)) g.Clear(Color.FromArgb(255, 0, 200));
+        NotifyIcon n = new NotifyIcon(); n.Icon = Icon.FromHandle(b.GetHicon()); n.Text = "Tray test"; n.Visible = true;
+        n.MouseUp += delegate(object s, MouseEventArgs e) { File.AppendAllText(a[0], "up " + e.Button + "\r\n"); };
+        n.MouseDoubleClick += delegate { File.AppendAllText(a[0], "double\r\n"); };
+        Timer t = new Timer(); t.Interval = 300; t.Tick += delegate {
+            if (File.Exists(a[0] + ".quit")) { n.Visible = false; Application.Exit(); return; }
+            BindingFlags f = BindingFlags.NonPublic | BindingFlags.Instance;
+            ID i = new ID(); i.cb = Marshal.SizeOf(typeof(ID)); i.id = Convert.ToInt32(typeof(NotifyIcon).GetField("id", f).GetValue(n));
+            i.h = ((NativeWindow)typeof(NotifyIcon).GetField("window", f).GetValue(n)).Handle;
+            R r; int hr = Shell_NotifyIconGetRect(ref i, out r); File.WriteAllText(a[0] + ".rect", hr + " " + r.l + " " + r.t + " " + r.r + " " + r.b);
+        }; t.Start(); Application.Run(); } }
+'@
+& $csc /nologo /target:winexe "/out:$work\TrayTest.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "$work\tray.cs"
+$trayLog = Join-Path $work 'tray.txt'
+Remove-Item "$trayLog*" -Force -ErrorAction SilentlyContinue
+$tray = Start-Process "$work\TrayTest.exe" -ArgumentList "`"$trayLog`"" -PassThru
+function Find-Pink { $b = Get-Shot ([int]($r.L + $screen.Width / 2)) $r.T ([int]($screen.Width / 2)) ($r.B - $r.T); $hit = $null
+    for ($x = 0; $x -lt $b.Width -and -not $hit; $x += 3) { $c = $b.GetPixel($x, [int]($b.Height / 2)); if ($c.R -gt 240 -and $c.G -lt 40 -and $c.B -gt 180) { $hit = $x + 6 + [int]($r.L + $screen.Width / 2) } }; $b.Dispose(); $hit }
+$script:pink = $null
+Check (Wait-For { $script:pink = Find-Pink; $script:pink }) "a program's tray icon shows on the bar (at $script:pink)"
+if ($script:pink) {
+    [W]::Click($script:pink, $mid)
+    Check (Wait-For { (Get-Content $trayLog -Raw -ErrorAction SilentlyContinue) -match 'up Left' }) 'clicking it reaches the program'
+    $rect = "$(Get-Content "$trayLog.rect" -ErrorAction SilentlyContinue)"; $n = $rect -split ' '
+    Check ($n[0] -eq '0' -and [int]$n[1] -le $script:pink -and [int]$n[3] -ge $script:pink -and [int]$n[2] -ge $r.T -and [int]$n[4] -le $r.B) "and it knows where its icon is ($rect)"
+}
+$shot = Get-Shot $r.L $r.T ($r.R - $r.L) ($r.B - $r.T); $shot.Save("$pics\bar-tray.png"); $shot.Dispose()
+Set-Content "$trayLog.quit" ''
+Check (Wait-For { -not (Find-Pink) }) 'the icon goes when the program closes'
+Check ([W]::Work().T -eq $r.B) 'the bar still has its strip'
+
+# Flicker: watch both ends of the bar while everything around it changes
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Threading; using System.Runtime.InteropServices;
+public static class Eye {
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h); [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr d);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr d, int x, int y);
+    static volatile bool stop; static Thread t; public static int Looks; public static Dictionary<string, int> Odd = new Dictionary<string, int>();
+    public static void Start(int[] xs, int y, uint want) { stop = false; Looks = 0; Odd.Clear(); t = new Thread(delegate() { IntPtr d = GetDC(IntPtr.Zero);
+        while (!stop) { foreach (int x in xs) { uint c = GetPixel(d, x, y); if (c != want) { string k = x + ":" + c.ToString("x6"); int n; Odd.TryGetValue(k, out n); Odd[k] = n + 1; } } Looks++; Thread.Sleep(2); } ReleaseDC(IntPtr.Zero, d); }); t.Start(); }
+    public static void Stop() { stop = true; t.Join(); }
+}
+'@
+$h = [W]::Bar()
+[Eye]::Start(@(($r.L + 3), ($r.L + 700), ($r.R - 3)), ($r.T + 3), 0x40342e)
+for ($i = 0; $i -lt 5; $i++) {
+    Signal 'Win11MagicBarReload'; Set-Palette '#2e3440' '#88c0d0'; Set-Wm ($i % 4)
+    $f = New-Object System.Windows.Forms.Form; $f.Text = "window $i"; $f.StartPosition = 'Manual'; $f.Bounds = New-Object System.Drawing.Rectangle 300, 300, 500, 300
+    $f.Show(); $f.Activate(); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 250
+    [W]::Click($r.L + [int]($screen.Width / 2), $mid); Start-Sleep -Milliseconds 300     # calendar opens
+    [W]::Click($r.L + [int]($screen.Width / 2), $mid); Start-Sleep -Milliseconds 200     # and closes
+    $f.Close(); $f.Dispose(); [System.Windows.Forms.Application]::DoEvents()
+}
+[Eye]::Stop()
+Check ([Eye]::Looks -gt 60 -and [Eye]::Odd.Count -eq 0 -and [W]::Bar() -eq $h) "the bar never flickers ($([Eye]::Looks) looks, odd ones: $(([Eye]::Odd.GetEnumerator() | ForEach-Object { "$($_.Key) x$($_.Value)" }) -join ' '))"
+
 Set-State 'bar-layout' 'native-left'
 [void](Wait-For { $q = [W]::Rect([W]::Bar()); ($q.R - $q.L) -lt 200 }); Start-Sleep -Seconds 1
 $q = [W]::Rect([W]::Bar()); $shot = Get-Shot $q.L $q.T ($q.R - $q.L) ($q.B - $q.T); $shot.Save("$pics\bar-left.png"); $shot.Dispose()
