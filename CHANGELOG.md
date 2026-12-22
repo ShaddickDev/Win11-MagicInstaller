@@ -1,5 +1,14 @@
 # Changelog
 
+## NEXT — A Dock You Can Change
+
+- **Dock settings (`Dock.cs`):** right-click the dock, or System menu > Style > Dock, Alt+Tab & widgets. Changes show at once, and updates keep them.
+- **Apps:** add programs, files, folders and websites, or drop them on the dock. Drag to change the order, and give each its own name and icon.
+- **Look:** icon size, spacing, corners, opacity, icons that grow under the mouse, a bar over the whole edge, border, lines, dots and names, and your own colours.
+- **Place:** any side of the screen, where on that side, how far from it, and on every screen or one.
+- **Contents and behaviour:** launcher button, open apps, only this screen's windows, clock, music controls, when it hides, how long it waits, animation and middle click.
+- **Widgets:** which ones, their corner and size, and a 12 or 24-hour clock.
+
 ## 2.9.18 — One Shortcut for Explorer, the Files App for Everything Else
 
 - **Super+S is the only way into File Explorer (`Dock.cs`).** A folder that another program opens in Explorer goes to the Files app instead. Change the key, or switch this off, in System menu > Style > Dock, Alt+Tab & widgets.

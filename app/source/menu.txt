@@ -64,6 +64,7 @@
 󰈉	Hide / show active bar	ps:Set-Bar.ps1	-Toggle
 
 [dock:Dock, Alt+Tab & Widgets]
+󰒓	Dock settings: apps, look, place, widgets	$SCRIPTS\Win11 Magic Install Dock.exe	--settings
 󰍜	Dock on/off	$SCRIPTS\Win11 Magic Install Dock.exe	--toggle dock
 󰖯	Our Alt+Tab on/off	$SCRIPTS\Win11 Magic Install Dock.exe	--toggle switcher
 󰥔	Desktop widgets on/off	$SCRIPTS\Win11 Magic Install Dock.exe	--toggle widgets

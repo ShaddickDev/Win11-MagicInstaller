@@ -4,9 +4,10 @@
 // window manager's anti-cheat shield is up) everything here is hidden and Alt+Tab goes back to Windows' own switcher.
 // No keyboard or mouse hooks: RegisterHotKey for Alt+Tab, and polling for the rest.
 // Built on the PC by Build-Tools.ps1 into "Win11 Magic Install Dock.exe" (strict C# 5).
+//   --settings                       the settings window (SettingsForm)
+//   --set size=52                    change one setting; DockSettings lists them all
 //   --toggle dock|widgets|switcher|explorer   turn one part on or off
-//   --hide smart|always|never        when the dock gets out of the way
-//   --explorer-key win+s             the one shortcut that opens Explorer (see ExplorerDoor)
+//   --hide smart|always|never, --explorer-key win+s   the same as --set hide=... and --set explorer-key=...
 // Settings and pins: ~\.config\desktop-theme\dock.txt and dock-pins.txt. Errors: dock.log beside them.
 using System;
 using System.Collections.Generic;
@@ -28,29 +29,34 @@ static class DockApp
 {
     public const string ReloadEventName = "Local\\Win11MagicDockReload";
     public const string QuitEventName = "Local\\Win11MagicDockQuit";
+    public const string SettingsEventName = "Local\\Win11MagicDockSettings";
     public static readonly string StateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config\\desktop-theme");
 
     [STAThread]
     static void Main(string[] args)
     {
         DockSettings settings = DockSettings.Load();
+        bool open = Array.IndexOf(args, "--settings") >= 0, change = false;
         for (int i = 0; i + 1 < args.Length; i++)
         {
             string a = args[i].ToLowerInvariant(), v = args[i + 1].ToLowerInvariant();
-            if (a == "--toggle") { settings.Toggle(v); settings.Save(); }
-            else if (a == "--hide" && (v == "smart" || v == "always" || v == "never")) { settings.Hide = v; settings.Save(); }
-            else if (a == "--explorer-key" && HotKey.Parse(v) != null) { settings.ExplorerKey = v; settings.Save(); }
+            int eq = v.IndexOf('=');
+            if (a == "--toggle") { settings.Toggle(v); change = true; }
+            else if (a == "--set" && eq > 0) change |= settings.Set(v.Substring(0, eq), v.Substring(eq + 1));
+            else if (a == "--hide" || a == "--explorer-key") change |= settings.Set(a.Substring(2), v);
         }
+        if (change) settings.Save();
 
         bool fresh;
         using (Mutex m = new Mutex(true, "Local\\Win11MagicDock", out fresh))
         {
             if (!fresh)
             {
-                try { using (EventWaitHandle ev = EventWaitHandle.OpenExisting(ReloadEventName)) ev.Set(); } catch { }
+                Native.AllowSetForegroundWindow(-1);
+                try { using (EventWaitHandle ev = EventWaitHandle.OpenExisting(open ? SettingsEventName : ReloadEventName)) ev.Set(); } catch { }
                 return;
             }
-            if (settings.AllOff) return;
+            if (settings.AllOff && !open) return;
             try { Native.SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { }
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs te) { Log(te.Exception); };
@@ -59,9 +65,18 @@ static class DockApp
             Application.SetCompatibleTextRenderingDefault(false);
             using (EventWaitHandle reload = new EventWaitHandle(false, EventResetMode.AutoReset, ReloadEventName))
             using (EventWaitHandle quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName))
-            using (DockController c = new DockController(settings, reload, quit))
+            using (EventWaitHandle window = new EventWaitHandle(open, EventResetMode.AutoReset, SettingsEventName))
+            using (DockController c = new DockController(settings, reload, quit, window))
                 Application.Run(c);
         }
+    }
+
+    // Never half a file, also when the PC stops at that moment
+    public static void WriteLines(string file, List<string> lines)
+    {
+        Directory.CreateDirectory(StateDir);
+        File.WriteAllLines(file + ".new", lines.ToArray());
+        if (File.Exists(file)) File.Replace(file + ".new", file, null); else File.Move(file + ".new", file);
     }
 
     public static void Log(object what)
@@ -156,12 +171,70 @@ interface IShellItemImageFactory
     [PreserveSig] int GetImage(Native.SIZE size, int flags, out IntPtr bitmap);
 }
 
+// What can be set, and what it is until you change it. The settings window (SettingsForm) shows these; "--set key=value" sets one.
 sealed class DockSettings
 {
-    public bool Dock = true, Widgets = true, Switcher = true, Explorer = true;    // Explorer: only through its shortcut
-    public string Hide = "smart", ExplorerKey = "win+s";
-    public bool AllOff { get { return !Dock && !Widgets && !Switcher && !Explorer; } }
+    // The key, what it may be, the standard value. "10-20" is a number; "colour" is "theme" or #rrggbb; "screen" is "all", "main" or a number.
+    static readonly string[,] Known =
+    {
+        { "dock", "on|off", "on" }, { "widgets", "on|off", "on" }, { "switcher", "on|off", "on" },
+        { "explorer", "on|off", "on" }, { "explorer-key", "key", "win+s" },    // Explorer: only through its shortcut
+        // Look
+        { "size", "24-80", "44" }, { "gap", "2-24", "8" }, { "padding", "8-24", "12" }, { "corner", "0-40", "18" }, { "opacity", "20-100", "91" }, { "zoom", "0-60", "0" },
+        { "stretch", "on|off", "off" }, { "names", "on|off", "on" }, { "lines", "on|off", "on" }, { "border", "on|off", "on" }, { "dots", "on|off", "on" },
+        { "background", "colour", "theme" }, { "accent", "colour", "theme" }, { "text", "colour", "theme" },
+        // Place
+        { "edge", "bottom|top|left|right", "bottom" }, { "align", "start|center|end", "center" }, { "margin", "0-60", "12" }, { "screen", "screen", "all" },
+        // What it shows
+        { "launcher", "on|off", "on" }, { "open-apps", "on|off", "on" }, { "this-screen", "on|off", "off" }, { "clock", "on|off", "off" }, { "music", "on|off", "on" },
+        // Behaviour
+        { "hide", "smart|always|never", "smart" }, { "delay", "0-1000", "160" }, { "speed", "off|slow|normal|fast", "normal" }, { "middle", "new|close", "new" },
+        // Widgets
+        { "widget-clock", "on|off", "on" }, { "widget-system", "on|off", "on" }, { "widget-corner", "top-left|top-right|bottom-left|bottom-right", "top-left" }, { "widget-size", "60-200", "100" },
+        { "hours", "windows|12|24", "windows" }
+    };
+    readonly Dictionary<string, string> values = new Dictionary<string, string>();
+    readonly List<string> others = new List<string>();    // from a newer version: kept
     static string FilePath { get { return Path.Combine(DockApp.StateDir, "dock.txt"); } }
+
+    static int Find(string key) { for (int i = 0; i < Known.GetLength(0); i++) if (Known[i, 0] == key) return i; return -1; }
+    public static void Range(string key, out int min, out int max)
+    {
+        string[] p = Known[Find(key), 1].Split('-');
+        min = int.Parse(p[0]); max = int.Parse(p[1]);
+    }
+
+    public string Get(string key) { string v; return values.TryGetValue(key, out v) ? v : Known[Find(key), 2]; }
+    public bool On(string key) { return Get(key) == "on"; }
+    public int Num(string key) { return int.Parse(Get(key)); }
+    public Color Colour(string key, Color theme) { string v = Get(key); return v == "theme" ? theme : Color.FromArgb(Convert.ToInt32(v.Substring(1), 16) | unchecked((int)0xFF000000)); }
+
+    // False when it can't be that
+    public bool Set(string key, string value)
+    {
+        int i = Find(key), n;
+        if (i < 0) return false;
+        string kind = Known[i, 1];
+        if (kind == "key") { if (HotKey.Parse(value) == null) return false; }
+        else if (kind == "colour") { if (value != "theme" && !Regex.IsMatch(value, "^#[0-9a-f]{6}$")) return false; }
+        else if (kind == "screen") { if (!Regex.IsMatch(value, "^(all|main|[1-9][0-9]?)$")) return false; }
+        else if (char.IsDigit(kind[0]))
+        {
+            if (!int.TryParse(value, out n)) return false;
+            int min, max;
+            Range(key, out min, out max);
+            value = Math.Max(min, Math.Min(max, n)).ToString();
+        }
+        else if (Array.IndexOf(kind.Split('|'), value) < 0) return false;
+        values[key] = value;
+        return true;
+    }
+    public void Toggle(string key) { if (Find(key) >= 0 && Known[Find(key), 1] == "on|off") Set(key, On(key) ? "off" : "on"); }
+
+    public bool AllOff { get { return !On("dock") && !On("widgets") && !On("switcher") && !On("explorer"); } }
+
+    public Dictionary<string, string> Copy() { return new Dictionary<string, string>(values); }
+    public void Replace(Dictionary<string, string> with) { values.Clear(); foreach (KeyValuePair<string, string> v in with) values[v.Key] = v.Value; }
 
     public static DockSettings Load()
     {
@@ -170,33 +243,22 @@ sealed class DockSettings
         {
             foreach (string line in File.ReadAllLines(FilePath))
             {
-                string[] p = line.Trim().ToLowerInvariant().Split('=');
-                if (p.Length != 2) continue;
-                bool on = p[1] != "off";
-                if (p[0] == "dock") s.Dock = on;
-                else if (p[0] == "widgets") s.Widgets = on;
-                else if (p[0] == "switcher") s.Switcher = on;
-                else if (p[0] == "explorer") s.Explorer = on;
-                else if (p[0] == "explorer-key" && HotKey.Parse(p[1]) != null) s.ExplorerKey = p[1];
-                else if (p[0] == "hide" && (p[1] == "always" || p[1] == "never")) s.Hide = p[1];
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string key = line.Substring(0, eq).Trim().ToLowerInvariant();
+                if (Find(key) < 0) s.others.Add(line); else s.Set(key, line.Substring(eq + 1).Trim().ToLowerInvariant());
             }
         }
         catch (IOException) { }
         return s;
     }
 
-    public void Toggle(string part)
-    {
-        if (part == "dock") Dock = !Dock;
-        else if (part == "widgets") Widgets = !Widgets;
-        else if (part == "switcher") Switcher = !Switcher;
-        else if (part == "explorer") Explorer = !Explorer;
-    }
-
     public void Save()
     {
-        Directory.CreateDirectory(DockApp.StateDir);
-        File.WriteAllLines(FilePath, new string[] { "dock=" + (Dock ? "on" : "off"), "widgets=" + (Widgets ? "on" : "off"), "switcher=" + (Switcher ? "on" : "off"), "hide=" + Hide, "explorer=" + (Explorer ? "on" : "off"), "explorer-key=" + ExplorerKey });
+        List<string> lines = new List<string>();
+        for (int i = 0; i < Known.GetLength(0); i++) if (values.ContainsKey(Known[i, 0])) lines.Add(Known[i, 0] + "=" + values[Known[i, 0]]);
+        lines.AddRange(others);
+        DockApp.WriteLines(FilePath, lines);
     }
 }
 
@@ -217,7 +279,7 @@ sealed class DockTheme
         return m.Success ? Color.FromArgb(Convert.ToInt32(m.Groups[1].Value, 16) | unchecked((int)0xFF000000)) : or;
     }
 
-    public static DockTheme Load(string scriptsDir)
+    public static DockTheme Load(string scriptsDir, DockSettings own)
     {
         DockTheme t = new DockTheme();
         string cur = "nord";
@@ -237,6 +299,7 @@ sealed class DockTheme
             if (m.Success && m.Groups[1].Value == cur) t.Pick(p);
         }
         catch { }
+        t.Bg = own.Colour("background", t.Bg); t.Accent = own.Colour("accent", t.Accent); t.Fg = own.Colour("text", t.Fg);
         t.Bg2 = Mix(t.Bg, t.Fg, 0.08); t.Border = Mix(t.Bg, t.Fg, 0.16); t.Hover = Mix(t.Bg, t.Fg, 0.22); t.Sub = Mix(t.Bg, t.Fg, 0.58);
         return t;
     }
@@ -258,7 +321,7 @@ static class Draw
     public static GraphicsPath Round(RectangleF r, float rad)
     {
         GraphicsPath p = new GraphicsPath();
-        float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
+        float d = Math.Max(.1f, Math.Min(rad * 2, Math.Min(r.Width, r.Height)));    // 0 isn't allowed
         p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
         p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
         p.CloseFigure();
@@ -309,6 +372,14 @@ static class AppIcons
 
     static Bitmap Load(string path)
     {
+        if (Regex.IsMatch(path, @"\.(png|jpe?g|bmp)$", RegexOptions.IgnoreCase) && File.Exists(path))    // the picture itself, not the icon of its file type
+            using (Image i = Image.FromStream(new MemoryStream(File.ReadAllBytes(path))))
+            {
+                Bitmap p = new Bitmap(128, 128, PixelFormat.Format32bppPArgb);
+                float f128 = Math.Min(128f / i.Width, 128f / i.Height);
+                using (Graphics g = Graphics.FromImage(p)) { Draw.Prepare(g); g.DrawImage(i, (128 - i.Width * f128) / 2, (128 - i.Height * f128) / 2, i.Width * f128, i.Height * f128); }
+                return p;
+            }
         Guid iid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
         IShellItemImageFactory f;
         Native.SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out f);
@@ -333,7 +404,7 @@ static class AppIcons
 
     public static void Paint(Graphics g, AppRef app, RectangleF r, DockTheme t)
     {
-        Bitmap b = Get(app.IconPath);
+        Bitmap b = (app.Icon == null ? null : Get(app.Icon)) ?? Get(app.IconPath);
         if (b != null) { g.DrawImage(b, r); return; }
         Draw.Fill(g, r, r.Width * .27f, t.Hover);
         using (Font f = Draw.Ui(r.Width * .5f, true)) Draw.Text(g, app.Name.Length > 0 ? app.Name.Substring(0, 1).ToUpperInvariant() : "?", f, t.Fg, r, StringAlignment.Center);
@@ -344,7 +415,7 @@ static class AppIcons
 sealed class AppRef
 {
     public string Key, Name, Target, Args = "";
-    public string IconPath;
+    public string IconPath, Icon;    // its own picture, and the one you chose instead
     public static readonly string FilesExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Files\\Files.App.Launcher.exe");
 
     // The Files app, whichever edition is installed
@@ -383,13 +454,60 @@ sealed class AppRef
         return a;
     }
 
-    public string ToLine() { return string.Join("\t", new string[] { Key, Name, Target, Args, IconPath }); }
+    // From a shortcut. Null when it isn't simply a program: then it has to be started the way it came.
+    public static AppRef FromLink(string name, string target, string args)
+    {
+        if (string.IsNullOrEmpty(target) || !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(target)) return null;
+        AppRef a = null;
+        Match m = Regex.Match(args ?? "", "^--processStart \"?([^\" ]+\\.exe)\"?$");
+        if (m.Success && target.EndsWith("\\Update.exe", StringComparison.OrdinalIgnoreCase))    // Discord and similar
+        {
+            string exe = Pins.Newest(Path.GetDirectoryName(target), m.Groups[1].Value);
+            if (exe != null) a = FromExe(exe);
+        }
+        else if (string.IsNullOrEmpty(args)) a = FromExe(target);
+        if (a != null && !string.IsNullOrEmpty(name)) a.Name = name;
+        return a;
+    }
+
+    // A program, shortcut, folder, file or web address
+    public static AppRef FromAnything(string path)
+    {
+        AppRef a = null;
+        bool web = Regex.IsMatch(path, "^https?://", RegexOptions.IgnoreCase);
+        if (!web && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return FromExe(path);
+        if (!web && path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            try
+            {
+                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")), link = shell.CreateShortcut(path);
+                a = FromLink(Path.GetFileNameWithoutExtension(path), link.TargetPath as string, link.Arguments as string);
+                if (a != null) return a;
+            }
+            catch (Exception e) { DockApp.Log(path + ": " + e.Message); }
+        a = new AppRef();
+        a.Key = "item:" + path.ToLowerInvariant(); a.Target = path;
+        if (web)
+        {
+            a.Name = Regex.Replace(path, "^https?://(www\\.)?|/$", "", RegexOptions.IgnoreCase);
+            a.IconPath = Pins.DefaultBrowser() ?? path;
+        }
+        else
+        {
+            a.Name = Directory.Exists(path) ? Path.GetFileName(path.TrimEnd('\\')) : Path.GetFileNameWithoutExtension(path);
+            if (a.Name.Length == 0) a.Name = path;    // a drive
+            a.IconPath = path;
+        }
+        return a;
+    }
+
+    public string ToLine() { return string.Join("\t", new string[] { Key, Name, Target, Args, IconPath, Icon ?? "" }).TrimEnd('\t'); }
     public static AppRef FromLine(string line)
     {
         string[] p = line.Split('\t');
         if (p.Length < 5) return null;
         AppRef a = new AppRef();
         a.Key = p[0]; a.Name = p[1]; a.Target = p[2]; a.Args = p[3]; a.IconPath = p[4];
+        if (p.Length > 5 && p[5].Length > 0) a.Icon = p[5];
         // The versioned folder of the icon may be gone after an update: take the newest
         if (!a.IconPath.StartsWith("shell:") && !File.Exists(a.IconPath))
         {
@@ -603,7 +721,7 @@ static class Pins
         if (!pins.Exists(delegate(AppRef x) { return x.Key == a.Key; })) pins.Add(a);
     }
 
-    static string Newest(string dir, string exe)
+    public static string Newest(string dir, string exe)
     {
         string best = null;
         DateTime when = DateTime.MinValue;
@@ -616,7 +734,7 @@ static class Pins
         return best;
     }
 
-    static string DefaultBrowser()
+    public static string DefaultBrowser()
     {
         try
         {
@@ -634,8 +752,7 @@ static class Pins
 
     public static void Save(List<AppRef> pins)
     {
-        Directory.CreateDirectory(DockApp.StateDir);
-        File.WriteAllLines(FilePath, pins.ConvertAll<string>(delegate(AppRef a) { return a.ToLine(); }).ToArray());
+        DockApp.WriteLines(FilePath, pins.ConvertAll<string>(delegate(AppRef a) { return a.ToLine(); }));
     }
 }
 
@@ -721,6 +838,8 @@ class LayeredForm : Form
 
 sealed class DockForm : LayeredForm
 {
+    sealed class Cell { public object What; public int Length; public bool Split; }
+
     readonly DockController c;
     public readonly Screen Screen;
     readonly float k;
@@ -729,10 +848,16 @@ sealed class DockForm : LayeredForm
     object hover;
     string drawn = "";
     Rectangle body;      // the visible dock, on the screen
+    Rectangle bd;        // the same inside the window
     Point home;          // where the window sits when the dock is out
+    string edge;         // the side of the screen it is on
+    bool upright;        // on the left or right: everything runs downwards
     float shown;         // 0 = away, 1 = out
     bool wanted;
     int edgeTicks, awayTicks;
+    Point pressed;
+    string dragged;      // the pinned app under the pressed mouse button
+    bool dragging;
     public bool MenuOpen;
 
     public DockForm(DockController controller, Screen screen) : base("Win11MagicDock", false)
@@ -740,118 +865,250 @@ sealed class DockForm : LayeredForm
         c = controller; Screen = screen; k = Draw.Scale(screen); TopMost = true;
         slide.Interval = 10;
         slide.Tick += delegate { Step(); };
-        MouseMove += delegate(object s, MouseEventArgs e) { SetHover(At(e.Location)); };
+        MouseDown += delegate(object s, MouseEventArgs e)
+        {
+            DockItem it = At(e.Location) as DockItem;
+            pressed = e.Location; dragging = false;
+            dragged = e.Button == MouseButtons.Left && it != null && it.Pinned ? it.App.Key : null;
+        };
+        MouseMove += OnMove;
         MouseLeave += delegate { SetHover(null); };
         MouseUp += OnClick;
-        MouseWheel += delegate(object s, MouseEventArgs e) { if (At(e.Location) is NowPlaying || (At(e.Location) as string ?? "").StartsWith("media")) c.Key(e.Delta > 0 ? (byte)0xAF : (byte)0xAE); };
+        MouseWheel += delegate(object s, MouseEventArgs e) { if ((At(e.Location) as string ?? "").StartsWith("media")) c.Key(e.Delta > 0 ? (byte)0xAF : (byte)0xAE); };
+        AllowDrop = true;
+        DragEnter += delegate(object s, DragEventArgs e) { e.Effect = Dropped(e.Data).Count > 0 ? (e.AllowedEffect & DragDropEffects.Link) != 0 ? DragDropEffects.Link : e.AllowedEffect & DragDropEffects.Copy : DragDropEffects.None; };
+        DragDrop += delegate(object s, DragEventArgs e) { foreach (string path in Dropped(e.Data)) c.AddPin(AppRef.FromAnything(path)); };
+    }
+
+    static List<string> Dropped(IDataObject d)
+    {
+        List<string> r = new List<string>();
+        string[] files = d.GetData(DataFormats.FileDrop) as string[];
+        string text = d.GetData(DataFormats.UnicodeText) as string;
+        if (files != null) r.AddRange(files);
+        else if (text != null && Regex.IsMatch(text.Trim(), "^https?://\\S+$")) r.Add(text.Trim());
+        return r;
     }
 
     int S(float v) { return (int)Math.Round(v * k); }
     object At(Point p) { foreach (KeyValuePair<Rectangle, object> z in zones) if (z.Key.Contains(p)) return z.Value; return null; }
     static string Id(object o) { DockItem i = o as DockItem; return i != null ? i.App.Key : o == null ? "" : o.ToString(); }
     void SetHover(object o) { if (Id(o) != Id(hover)) { hover = o; Redraw(); } }
+    public void Restyle() { drawn = ""; Redraw(); }
+
+    // Drag a pinned app along the dock to give it another place
+    void OnMove(object sender, MouseEventArgs e)
+    {
+        if (dragged != null && !dragging && Math.Abs(e.X - pressed.X) + Math.Abs(e.Y - pressed.Y) > S(8)) dragging = true;
+        if (!dragging) { SetHover(At(e.Location)); return; }
+        // Anywhere beside the dock counts too, as long as it is at the height of another pinned app
+        DockItem over = At(upright ? new Point(bd.X + bd.Width / 2, e.Y) : new Point(e.X, bd.Y + bd.Height / 2)) as DockItem;
+        if (over != null && over.Pinned && over.App.Key != dragged) c.MovePin(dragged, over.App.Key);
+    }
+
+    // What this dock shows: on request without the apps that aren't pinned, or without the windows of other screens
+    List<DockItem> View()
+    {
+        bool open = c.Settings.On("open-apps"), here = c.Settings.On("this-screen");
+        List<DockItem> r = new List<DockItem>();
+        foreach (DockItem i in c.Items)
+        {
+            DockItem n = new DockItem();
+            n.App = i.App; n.Pinned = i.Pinned;
+            foreach (AppWindow w in i.Windows) if (!here || w.Minimised || Screen.FromRectangle(w.Rect).Equals(Screen)) n.Windows.Add(w);
+            if (n.Pinned || (open && n.Windows.Count > 0)) r.Add(n);
+        }
+        return r;
+    }
 
     public void Redraw()
     {
+        List<DockItem> items = View();
         StringBuilder sig = new StringBuilder(Id(hover)).Append('|').Append(c.ThemeVersion).Append('|').Append(Screen.WorkingArea);
-        foreach (DockItem i in c.Items) sig.Append('|').Append(i.App.Key).Append(i.Pinned).Append(i.Windows.Count).Append(i.Windows.Exists(c.IsFocused));
-        sig.Append('|').Append(c.Media.Title).Append(c.Media.Artist).Append(c.Media.Playing);
+        foreach (DockItem i in items) sig.Append('|').Append(i.App.Key).Append(i.App.Name).Append(i.App.Icon).Append(i.Pinned).Append(i.Windows.Count).Append(i.Windows.Exists(c.IsFocused));
+        if (c.Settings.On("music")) sig.Append('|').Append(c.Media.Title).Append(c.Media.Artist).Append(c.Media.Playing);
+        if (c.Settings.On("clock")) sig.Append('|').Append(DateTime.Now.ToString("yyyyMMddHHmm"));
         if (sig.ToString() == drawn) return;
         drawn = sig.ToString();
-        Paint();
+        Render(items);
         if (shown > 0) Place();
     }
 
-    new void Paint()
+    // From a place along the dock and one across it to a rectangle in the window
+    Rectangle Box(int along, int across, int length, int thickness)
+    {
+        return upright ? new Rectangle(bd.X + across, bd.Y + along, thickness, length) : new Rectangle(bd.X + along, bd.Y + across, length, thickness);
+    }
+
+    void Render(List<DockItem> items)
     {
         DockTheme t = c.Theme;
-        bool media = c.Media.App != null;
-        int pinned = c.Items.FindAll(delegate(DockItem i) { return i.Pinned; }).Count, n = c.Items.Count;
-        bool split = pinned > 0 && pinned < n;
-        int gap = S(8), pad = S(12), sep = S(17), mediaW = media ? S(236) : 0;
-        int icon = S(44);
-        int around = pad * 2 + sep * ((split ? 1 : 0) + (n > 0 ? 1 : 0) + (media ? 1 : 0)) + mediaW;
-        int room = (int)(Screen.WorkingArea.Width * .94) - around;
-        if ((icon + gap) * (n + 1) > room) icon = Math.Max(S(20), room / (n + 1) - gap);    // many apps: smaller icons
-        int bodyH = icon + S(24), label = S(38), side = S(90);
-        int bodyW = around + (icon + gap) * (n + 1) - gap;
+        DockSettings s = c.Settings;
+        edge = s.Get("edge");
+        upright = edge == "left" || edge == "right";
+        bool far = edge == "bottom" || edge == "right";    // the edge of the screen is on the far side of "across"
+        int gap = S(s.Num("gap")), pad = S(s.Num("padding")), sep = s.On("lines") ? S(9) + gap : 0, margin = S(s.Num("margin"));
+        int icon = S(s.Num("size"));
 
-        Bitmap b = new Bitmap(bodyW + side * 2, bodyH + label, PixelFormat.Format32bppPArgb);
+        List<Cell> cells = new List<Cell>();
+        int pinned = items.FindAll(delegate(DockItem i) { return i.Pinned; }).Count;
+        if (s.On("launcher") || (items.Count == 0 && !s.On("clock"))) Add(cells, "start", 0, false);
+        for (int i = 0; i < items.Count; i++) Add(cells, items[i], 0, i == 0 || i == pinned);
+        if (s.On("clock")) Add(cells, "clock", upright ? S(40) : S(78), true);
+        if (s.On("music") && c.Media.App != null) Add(cells, "media", upright ? S(126) : S(236), true);
+        int fix = pad * 2 - gap, icons = 0;
+        foreach (Cell cell in cells) { if (cell.Length == 0) icons++; else fix += cell.Length + gap; if (cell.Split) fix += sep; }
+        Rectangle wa = Screen.WorkingArea;
+        int side = upright ? wa.Height : wa.Width, room = (int)(side * .94) - fix;
+        if (icons > 0 && (icon + gap) * icons > room) icon = Math.Max(S(20), room / icons - gap);    // many apps: smaller icons
+        int length = fix + (icon + gap) * icons, thick = icon + pad * 2, grow = icon * s.Num("zoom") / 100;
+        int whole = s.On("stretch") ? Math.Max(length, side - margin * 2) : length;
+
+        // The window is larger than the dock, for the names and for icons that grow
+        int beside = (upright ? S(250) : S(38)) + Math.Max(0, grow - pad), ends = upright ? S(20) : S(90);
+        bd = upright ? new Rectangle(far ? beside : 0, ends, thick, whole) : new Rectangle(ends, far ? beside : 0, whole, thick);
+        Bitmap b = new Bitmap(upright ? thick + beside : whole + ends * 2, upright ? whole + ends * 2 : thick + beside, PixelFormat.Format32bppPArgb);
         zones.Clear();
         using (Graphics g = Graphics.FromImage(b))
-        using (Font glyph = Draw.Icon(icon * .5f)) using (Font small = Draw.Ui(S(11.5f), false)) using (Font bold = Draw.Ui(S(13), true)) using (Font ctl = Draw.Icon(S(16)))
+        using (Font glyph = Draw.Icon(icon * .5f)) using (Font small = Draw.Ui(S(11.5f), false))
         {
             Draw.Prepare(g);
-            Rectangle bd = new Rectangle(side, label, bodyW, bodyH);
-            RectangleF edge = new RectangleF(bd.X + .5f, bd.Y + .5f, bd.Width - 1, bd.Height - 1);
-            Draw.Fill(g, edge, S(18), Color.FromArgb(232, t.Bg));
-            Draw.Line(g, edge, S(18), t.Border, 1);
-            int x = bd.X + pad, y = bd.Y + (bodyH - icon) / 2;
-
-            Rectangle start = new Rectangle(x, y, icon, icon);
-            Draw.Fill(g, start, S(12), Id(hover) == "start" ? t.Hover : t.Bg2);
-            Draw.Text(g, "\U000F003B", glyph, t.Accent, start, StringAlignment.Center);
-            Zone(start, bd, gap, "start");
-            x += icon + gap;
-            if (n > 0) x = Separator(g, t, x, bd, sep, gap);
-            for (int i = 0; i < n; i++)
+            RectangleF line = new RectangleF(bd.X + .5f, bd.Y + .5f, bd.Width - 1, bd.Height - 1);
+            Draw.Fill(g, line, S(s.Num("corner")), Color.FromArgb(255 * s.Num("opacity") / 100, t.Bg));
+            if (s.On("border")) Draw.Line(g, line, S(s.Num("corner")), t.Border, 1);
+            string align = s.Get("align");
+            int at = pad + (align == "start" ? 0 : align == "end" ? whole - length : (whole - length) / 2), mid = (thick - icon) / 2;
+            DockItem hot = null;
+            int hotAt = 0;
+            foreach (Cell cell in cells)
             {
-                DockItem it = c.Items[i];
-                if (split && i == pinned) x = Separator(g, t, x, bd, sep, gap);
-                bool hot = Id(hover) == it.App.Key, focus = it.Windows.Exists(c.IsFocused);
-                Rectangle r = new Rectangle(x, y - (hot ? S(3) : 0), icon, icon);
-                if (hot || focus) Draw.Fill(g, new RectangleF(r.X - S(3), r.Y - S(3), icon + S(6), icon + S(6)), S(12), Color.FromArgb(hot ? 150 : 90, t.Hover));
-                AppIcons.Paint(g, it.App, r, t);
-                int dots = Math.Min(3, it.Windows.Count);
-                if (focus) Draw.Fill(g, new RectangleF(x + icon / 2f - S(9), bd.Bottom - S(8), S(18), S(4)), S(2), t.Accent);
-                else for (int d = 0; d < dots; d++) Draw.Fill(g, new RectangleF(x + icon / 2f - S(2) - (dots - 1) * S(3.5f) + d * S(7), bd.Bottom - S(8), S(4), S(4)), S(2), t.Sub);
-                Zone(new Rectangle(x, y, icon, icon), bd, gap, it);
-                if (hot) Label(g, t, small, it.App.Name, x + icon / 2, b.Width);
-                x += icon + gap;
-            }
-            if (media)
-            {
-                x = Separator(g, t, x, bd, sep, gap);
-                Rectangle box = new Rectangle(x, bd.Y + (bodyH - S(48)) / 2, mediaW, S(48));
-                Draw.Fill(g, box, S(12), t.Bg2);
-                AppIcons.Paint(g, c.Media.App, new RectangleF(box.X + S(7), box.Y + S(8), S(32), S(32)), t);
-                RectangleF words = new RectangleF(box.X + S(46), box.Y + S(6), mediaW - S(46) - S(84), S(19));
-                bool artist = c.Media.Artist.Length > 0;
-                if (!artist) words.Y = box.Y + S(14);
-                Draw.Text(g, c.Media.Title, bold, t.Fg, words, StringAlignment.Near);
-                if (artist) Draw.Text(g, c.Media.Artist, small, t.Sub, new RectangleF(words.X, words.Bottom, words.Width, S(17)), StringAlignment.Near);
-                string[] ids = { "media-prev", "media-play", "media-next" }, glyphs = { "\U000F04AE", c.Media.Playing ? "\U000F03E4" : "\U000F040A", "\U000F04AD" };
-                for (int i = 0; i < 3; i++)
+                int size = cell.Length == 0 ? icon : cell.Length;
+                if (cell.Split && sep > 0)
                 {
-                    Rectangle r = new Rectangle(box.Right - S(82) + i * S(26), box.Y + S(11), S(26), S(26));
-                    if (Id(hover) == ids[i]) Draw.Fill(g, r, S(7), t.Hover);
-                    Draw.Text(g, glyphs[i], ctl, t.Fg, r, StringAlignment.Center);
-                    zones.Add(new KeyValuePair<Rectangle, object>(r, ids[i]));
+                    using (SolidBrush brush = new SolidBrush(t.Hover)) g.FillRectangle(brush, Box(at + (sep - gap) / 2, thick / 4, Math.Max(1, S(1)), thick / 2));
+                    at += sep;
                 }
-                zones.Add(new KeyValuePair<Rectangle, object>(box, "media"));
+                DockItem it = cell.What as DockItem;
+                if (it != null)
+                {
+                    if (Id(hover) == it.App.Key) { hot = it; hotAt = at; }    // last, over its neighbours
+                    else PaintItem(g, t, it, at, mid, icon, thick, far, 0, 0);
+                }
+                else if ((string)cell.What == "start")
+                {
+                    Rectangle r = Box(at, mid, icon, icon);
+                    Draw.Fill(g, r, S(12), Id(hover) == "start" ? t.Hover : t.Bg2);
+                    Draw.Text(g, "\U000F003B", glyph, t.Accent, r, StringAlignment.Center);
+                }
+                else if ((string)cell.What == "clock") PaintClock(g, t, Box(at, 0, size, thick), icon);
+                else PaintMedia(g, t, at, size, thick);
+                zones.Add(new KeyValuePair<Rectangle, object>(Box(at - gap / 2, 0, size + gap, thick), cell.What));
+                at += size + gap;
+            }
+            if (hot != null)
+            {
+                PaintItem(g, t, hot, hotAt, mid, icon, thick, far, grow, grow > 0 ? 0 : S(3));
+                if (s.On("names") && !dragging) Label(g, t, small, hot.App.Name, Box(hotAt, 0, icon, thick), Math.Max(0, grow - pad), b.Size);
             }
             zones.Add(new KeyValuePair<Rectangle, object>(bd, "body"));
-            Rectangle wa = Screen.WorkingArea;
-            home = new Point(wa.X + (wa.Width - bodyW) / 2 - side, wa.Bottom - S(12) - b.Height);
-            body = new Rectangle(home.X + bd.X, home.Y + bd.Y, bodyW, bodyH);
         }
+        int from = Start(s.Get("align"), side, whole, margin);
+        body = upright ? new Rectangle(far ? wa.Right - margin - thick : wa.X + margin, wa.Y + from, thick, whole)
+                       : new Rectangle(wa.X + from, far ? wa.Bottom - margin - thick : wa.Y + margin, whole, thick);
+        home = new Point(body.X - bd.X, body.Y - bd.Y);
         Bitmap before = picture;
         picture = b;
         if (before != null) before.Dispose();
     }
-
-    void Zone(Rectangle r, Rectangle bd, int gap, object what) { zones.Add(new KeyValuePair<Rectangle, object>(new Rectangle(r.X - gap / 2, bd.Y, r.Width + gap, bd.Height), what)); }
-    int Separator(Graphics g, DockTheme t, int x, Rectangle bd, int sep, int gap)
+    static int Start(string align, int side, int whole, int margin) { return align == "start" ? margin : align == "end" ? side - whole - margin : (side - whole) / 2; }
+    static void Add(List<Cell> cells, object what, int length, bool split)
     {
-        using (SolidBrush b = new SolidBrush(t.Hover)) g.FillRectangle(b, x + (sep - gap) / 2, bd.Y + bd.Height / 4, Math.Max(1, S(1)), bd.Height / 2);
-        return x + sep;
+        Cell n = new Cell();
+        n.What = what; n.Length = length; n.Split = split && cells.Count > 0;
+        cells.Add(n);
     }
-    void Label(Graphics g, DockTheme t, Font f, string text, int cx, int max)
+
+    void PaintItem(Graphics g, DockTheme t, DockItem it, int at, int mid, int icon, int thick, bool far, int grow, int lift)
     {
-        float w = Math.Min(S(240), g.MeasureString(text, f).Width + S(18));
-        RectangleF r = new RectangleF(Math.Max(0, Math.Min(max - w, cx - w / 2)), S(3), w, S(26));
+        bool hot = grow > 0 || lift > 0, focus = it.Windows.Exists(c.IsFocused);
+        Rectangle r = Box(at - grow / 2, far ? mid - grow - lift : mid + lift, icon + grow, icon + grow);
+        if (hot || focus) Draw.Fill(g, RectangleF.Inflate(r, S(3), S(3)), S(12), Color.FromArgb(hot ? 150 : 90, t.Hover));
+        AppIcons.Paint(g, it.App, r, t);
+        if (!c.Settings.On("dots")) return;
+        int dots = Math.Min(3, it.Windows.Count), y = far ? thick - S(8) : S(4), middle = at + icon / 2;
+        if (focus) Draw.Fill(g, Box(middle - S(9), y, S(18), S(4)), S(2), t.Accent);
+        else for (int d = 0; d < dots; d++) Draw.Fill(g, Box((int)(middle - S(2) - (dots - 1) * S(3.5f) + d * S(7)), y, S(4), S(4)), S(2), t.Sub);
+    }
+
+    void PaintClock(Graphics g, DockTheme t, Rectangle r, int icon)
+    {
+        DateTime now = DateTime.Now;
+        string time = c.Time(now);
+        float half = Math.Min(S(20), r.Height / 2f), y = r.Y + r.Height / 2f - half;
+        using (Font big = Draw.Ui(upright ? Math.Min(S(17), r.Width * .3f) : Math.Min(S(17), half * .9f), true)) using (Font small = Draw.Ui(Math.Min(S(11.5f), half * .62f), false))
+        {
+            if (upright)    // hours over minutes
+            {
+                Match m = Regex.Match(time, "^(\\d+)\\D(\\d+)");
+                Draw.Text(g, m.Groups[1].Value, big, t.Fg, new RectangleF(r.X, y, r.Width, half), StringAlignment.Center);
+                Draw.Text(g, m.Groups[2].Value, big, t.Accent, new RectangleF(r.X, y + half, r.Width, half), StringAlignment.Center);
+                return;
+            }
+            Draw.Text(g, time, big, t.Fg, new RectangleF(r.X, y, r.Width, half), StringAlignment.Center);
+            Draw.Text(g, now.ToString("ddd d MMM"), small, t.Sub, new RectangleF(r.X, y + half, r.Width, half), StringAlignment.Center);
+        }
+    }
+
+    void PaintMedia(Graphics g, DockTheme t, int at, int length, int thick)
+    {
+        string[] ids = { "media-prev", "media-play", "media-next" }, glyphs = { "\U000F04AE", c.Media.Playing ? "\U000F03E4" : "\U000F040A", "\U000F04AD" };
+        int high = Math.Min(S(48), thick - S(8)), off = (thick - high) / 2, art = Math.Min(S(32), high - S(8)), button = Math.Min(S(26), high);
+        Rectangle box = Box(at, off, length, high);
+        Draw.Fill(g, box, Math.Min(S(12), high / 3), t.Bg2);
+        AppIcons.Paint(g, c.Media.App, Box(at + S(7), off + (high - art) / 2, art, art), t);
+        if (!upright)
+        {
+            float line = Math.Min(S(18), high / 2f - 2);
+            RectangleF words = new RectangleF(box.X + art + S(14), box.Y + high / 2f - line, length - art - S(14) - S(84), line);
+            bool artist = c.Media.Artist.Length > 0;
+            if (!artist) words.Y += line / 2;
+            using (Font bold = Draw.Ui(Math.Min(S(13), line * .75f), true)) using (Font small = Draw.Ui(Math.Min(S(11.5f), line * .66f), false))
+            {
+                Draw.Text(g, c.Media.Title, bold, t.Fg, words, StringAlignment.Near);
+                if (artist) Draw.Text(g, c.Media.Artist, small, t.Sub, new RectangleF(words.X, words.Bottom, words.Width, line), StringAlignment.Near);
+            }
+        }
+        using (Font ctl = Draw.Icon(button * .62f))
+            for (int i = 0; i < 3; i++)
+            {
+                Rectangle r = Box(at + length - S(82) + i * S(26), off + (high - button) / 2, S(26), button);
+                if (Id(hover) == ids[i]) Draw.Fill(g, r, S(7), t.Hover);
+                Draw.Text(g, glyphs[i], ctl, t.Fg, r, StringAlignment.Center);
+                zones.Add(new KeyValuePair<Rectangle, object>(r, ids[i]));
+            }
+    }
+
+    void Label(Graphics g, DockTheme t, Font f, string text, Rectangle of, int past, Size room)
+    {
+        float w = Math.Min(S(240), g.MeasureString(text, f).Width + S(18)), h = S(26), x = of.X + of.Width / 2f - w / 2, y = of.Y + of.Height / 2f - h / 2;
+        if (edge == "bottom") y = bd.Y - past - S(9) - h;
+        else if (edge == "top") y = bd.Bottom + past + S(9);
+        else if (edge == "left") x = bd.Right + past + S(8);
+        else x = bd.X - past - S(8) - w;
+        RectangleF r = new RectangleF(Math.Max(0, Math.Min(room.Width - w - 1, x)), Math.Max(0, Math.Min(room.Height - h - 1, y)), w, h);
         Draw.Fill(g, r, S(8), t.Bg); Draw.Line(g, r, S(8), t.Border, 1);
         Draw.Text(g, text, f, t.Fg, r, StringAlignment.Center);
+    }
+
+    // Is the mouse resting on the edge of the screen, or on the line where the bar ends?
+    bool AtEdge(Point m)
+    {
+        Rectangle b = Screen.Bounds, wa = Screen.WorkingArea;
+        if (!b.Contains(m) || (upright ? m.Y < body.Y || m.Y > body.Bottom : m.X < body.X || m.X > body.Right)) return false;
+        if (edge == "bottom") return m.Y >= wa.Bottom - 2;
+        if (edge == "top") return wa.Y == b.Y ? m.Y <= b.Y + 1 : Math.Abs(m.Y - wa.Y) <= 3;
+        if (edge == "left") return wa.X == b.X ? m.X <= b.X + 1 : Math.Abs(m.X - wa.X) <= 3;
+        return wa.Right == b.Right ? m.X >= b.Right - 2 : Math.Abs(m.X - wa.Right) <= 3;
     }
 
     // Called about 12 times a second: should the dock be out?
@@ -859,7 +1116,11 @@ sealed class DockForm : LayeredForm
     {
         if (picture == null) return;
         Rectangle b = Screen.Bounds, reach = Rectangle.Inflate(body, S(10), S(12));
-        reach.Height = b.Bottom - reach.Y;
+        // Up to the edge of the screen
+        if (edge == "bottom") reach.Height = b.Bottom - reach.Y;
+        else if (edge == "top") reach = Rectangle.FromLTRB(reach.X, b.Y, reach.Right, reach.Bottom);
+        else if (edge == "left") reach = Rectangle.FromLTRB(b.X, reach.Y, reach.Right, reach.Bottom);
+        else reach.Width = b.Right - reach.X;
         bool covered = false, full = false;
         foreach (AppWindow w in c.List.Windows)
         {
@@ -867,21 +1128,23 @@ sealed class DockForm : LayeredForm
             if (w.Rect.IntersectsWith(body)) covered = true;
             if (w.FullScreen && w.Rect.Contains(b)) full = true;
         }
+        string hide = c.Settings.Get("hide");
         bool over = shown > 0 && reach.Contains(mouse);
-        bool edge = !button && !full && b.Contains(mouse) && mouse.Y >= Screen.WorkingArea.Bottom - 2 && mouse.X >= body.X && mouse.X <= body.Right;
-        edgeTicks = edge ? edgeTicks + 1 : 0;
-        bool free = c.Settings.Hide == "never" ? !full : c.Settings.Hide == "smart" && !covered;
-        bool want = free || MenuOpen || (over && !full) || edgeTicks >= 2;
+        edgeTicks = !button && !full && AtEdge(mouse) ? edgeTicks + 1 : 0;
+        bool free = hide == "never" ? !full : hide == "smart" && !covered;
+        bool want = free || MenuOpen || c.SettingsOpen || dragging || (over && !full) || edgeTicks > c.Settings.Num("delay") / 81;
         awayTicks = want ? 0 : awayTicks + 1;
         if (want && !wanted) { wanted = true; slide.Start(); }
         else if (!want && wanted && awayTicks >= 4) { wanted = false; slide.Start(); }
     }
 
-    public void HideNow() { slide.Stop(); wanted = false; shown = 0; hover = null; if (Visible) Hide(); }
+    public void HideNow() { slide.Stop(); wanted = false; shown = 0; hover = null; dragged = null; dragging = false; if (Visible) Hide(); }
 
     void Step()
     {
-        shown = Math.Max(0, Math.Min(1, shown + (wanted ? .12f : -.12f)));
+        string speed = c.Settings.Get("speed");
+        float step = speed == "off" ? 1 : speed == "fast" ? .25f : speed == "slow" ? .06f : .12f;
+        shown = Math.Max(0, Math.Min(1, shown + (wanted ? step : -step)));
         if (shown > 0 && !Visible) { Place(); Show(); Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x13); }
         Place();
         if (shown <= 0) { slide.Stop(); SetHover(null); Hide(); }
@@ -890,16 +1153,22 @@ sealed class DockForm : LayeredForm
     void Place()
     {
         float e = 1 - (1 - shown) * (1 - shown);
-        Present(new Point(home.X, home.Y + (int)((1 - e) * S(28))), (byte)(255 * e));
+        int off = (int)((1 - e) * S(28));
+        if (edge == "top" || edge == "left") off = -off;
+        Present(upright ? new Point(home.X + off, home.Y) : new Point(home.X, home.Y + off), (byte)(255 * e));
     }
 
     void OnClick(object sender, MouseEventArgs e)
     {
+        bool moved = dragging;
+        dragged = null; dragging = false;
+        if (moved) { c.SavePins(); Restyle(); return; }
         object what = At(e.Location);
         DockItem it = what as DockItem;
         if (e.Button == MouseButtons.Right) { ShowMenu(it); return; }
         if (it != null)
         {
+            if (e.Button == MouseButtons.Middle && it.Windows.Count > 0 && c.Settings.Get("middle") == "close") { CloseAll(it); return; }
             if (e.Button == MouseButtons.Middle || it.Windows.Count == 0) { it.App.Start(); return; }
             int at = it.Windows.FindIndex(c.IsFocused);
             if (at >= 0 && it.Windows.Count == 1) { Native.ShowWindowAsync(it.Windows[0].Handle, 6); return; }
@@ -908,6 +1177,7 @@ sealed class DockForm : LayeredForm
         }
         string id = what as string;
         if (id == "start") c.RunTool("Launcher", "");
+        else if (id == "clock") c.RunTool("QuickSettings", "");
         else if (id == "media-prev") c.Key(0xB1);
         else if (id == "media-play") c.Key(0xB3);
         else if (id == "media-next") c.Key(0xB0);
@@ -917,6 +1187,7 @@ sealed class DockForm : LayeredForm
             if (w != null) c.Focus(w);
         }
     }
+    static void CloseAll(DockItem it) { foreach (AppWindow w in it.Windows) Native.PostMessage(w.Handle, 0x10, IntPtr.Zero, IntPtr.Zero); }
 
     void ShowMenu(DockItem it)
     {
@@ -928,17 +1199,18 @@ sealed class DockForm : LayeredForm
             if (it.Windows.Count > 0) m.Items.Add(new ToolStripSeparator());
             Add(m, it.Windows.Count > 0 ? "New window" : "Open", false, delegate { it.App.Start(); });
             Add(m, it.Pinned ? "Unpin" : "Pin to dock", false, delegate { c.TogglePin(it.App); });
-            if (it.Windows.Count > 0) Add(m, it.Windows.Count > 1 ? "Close all windows" : "Close", false, delegate { foreach (AppWindow w in it.Windows) Native.PostMessage(w.Handle, 0x10, IntPtr.Zero, IntPtr.Zero); });
+            if (it.Pinned) Add(m, "Name, icon and order\u2026", false, delegate { c.OpenSettings("Apps"); });
+            if (it.Windows.Count > 0) Add(m, it.Windows.Count > 1 ? "Close all windows" : "Close", false, delegate { CloseAll(it); });
         }
         else
         {
-            Add(m, "Hide when a window covers it", c.Settings.Hide == "smart", delegate { c.Settings.Hide = "smart"; c.SettingsChanged(); });
-            Add(m, "Always hide", c.Settings.Hide == "always", delegate { c.Settings.Hide = "always"; c.SettingsChanged(); });
-            Add(m, "Never hide", c.Settings.Hide == "never", delegate { c.Settings.Hide = "never"; c.SettingsChanged(); });
+            Add(m, "Dock settings\u2026", false, delegate { c.OpenSettings(null); });
+            Add(m, "Add an app\u2026", false, delegate { c.OpenSettings("Add"); });
             m.Items.Add(new ToolStripSeparator());
-            Add(m, "Desktop widgets", c.Settings.Widgets, delegate { c.Settings.Toggle("widgets"); c.SettingsChanged(); });
-            Add(m, "Our Alt+Tab", c.Settings.Switcher, delegate { c.Settings.Toggle("switcher"); c.SettingsChanged(); });
-            Add(m, "Explorer only with " + c.Settings.ExplorerKey, c.Settings.Explorer, delegate { c.Settings.Toggle("explorer"); c.SettingsChanged(); });
+            string hide = c.Settings.Get("hide");
+            Add(m, "Hide when a window covers it", hide == "smart", delegate { c.Change("hide", "smart"); });
+            Add(m, "Always hide", hide == "always", delegate { c.Change("hide", "always"); });
+            Add(m, "Never hide", hide == "never", delegate { c.Change("hide", "never"); });
             m.Items.Add(new ToolStripSeparator());
             Add(m, "Themes", false, delegate { c.RunTool("Themes", ""); });
             Add(m, "System menu", false, delegate { c.RunTool("Menu", ""); });
@@ -946,7 +1218,11 @@ sealed class DockForm : LayeredForm
         MenuOpen = true;
         m.Closed += delegate { MenuOpen = false; BeginInvoke((MethodInvoker)delegate { m.Dispose(); }); };
         Native.SetForegroundWindow(Handle);    // so a click elsewhere closes the menu
-        m.Show(new Point(Cursor.Position.X, body.Y - S(6)), ToolStripDropDownDirection.AboveRight);
+        Point p = Cursor.Position;
+        if (edge == "bottom") m.Show(new Point(p.X, body.Y - S(6)), ToolStripDropDownDirection.AboveRight);
+        else if (edge == "top") m.Show(new Point(p.X, body.Bottom + S(6)), ToolStripDropDownDirection.BelowRight);
+        else if (edge == "left") m.Show(new Point(body.Right + S(6), p.Y), ToolStripDropDownDirection.BelowRight);
+        else m.Show(new Point(body.X - S(6), p.Y), ToolStripDropDownDirection.BelowLeft);
     }
     static void Add(ContextMenuStrip m, string text, bool on, EventHandler click)
     {
@@ -984,6 +1260,561 @@ sealed class MenuLook : ToolStripProfessionalRenderer
     }
 }
 
+// The settings window: everything in DockSettings and the pinned apps, applied to the dock while you change it.
+// Mouse, or keyboard: up and down choose a row, left and right change it, Enter opens it, Ctrl+Tab goes to the next page.
+sealed class SettingsForm : Form
+{
+    sealed class Row { public string Kind, Key, Label, Hint = "", Unit = ""; public string[] Values, Names; public Action[] Clicks; public AppRef App; }
+    sealed class Hit { public Rectangle Area; public string Id; public Action Click; public Row Slider; }
+
+    static readonly string[] Pages = { "Apps", "Look", "Place", "Contents", "Behaviour", "Widgets", "More" };
+    static readonly string[] Glyphs = { "\U000F003B", "\U000F03D8", "\U000F0379", "\U000F0279", "\U000F0493", "\U000F0954", "\U000F01D8" };
+    readonly DockController c;
+    readonly float k;
+    readonly List<Hit> hits = new List<Hit>();
+    List<Row> rows = new List<Row>();
+    string page = "Apps", hover = "";
+    int chosen = -1, scroll, tall;
+    Row sliding;
+    string dragged;     // key of the pin that is being moved
+    Dictionary<string, string> undo;
+
+    public SettingsForm(DockController controller)
+    {
+        c = controller;
+        Screen s = Screen.FromPoint(Cursor.Position);
+        k = Draw.Scale(s);
+        Text = "Dock settings";
+        AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; KeyPreview = true; StartPosition = FormStartPosition.Manual;
+        FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
+        ClientSize = new Size(S(820), Math.Min(S(640), s.WorkingArea.Height - S(80)));
+        Location = new Point(s.WorkingArea.X + (s.WorkingArea.Width - Width) / 2, s.WorkingArea.Y + (s.WorkingArea.Height - Height) / 2);
+        try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        Build();
+    }
+    int S(float v) { return (int)Math.Round(v * k); }
+
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); DarkTitle(this, c.Theme); }
+    public static void DarkTitle(Form f, DockTheme t) { int dark = t.Bg.GetBrightness() < .5f ? 1 : 0; Native.DwmSetWindowAttribute(f.Handle, 20, ref dark, 4); }
+
+    public void Go(string to)
+    {
+        if (to == "Add") { Go("Apps"); BeginInvoke((MethodInvoker)AddApp); return; }
+        if (to != null) page = to;
+        chosen = -1; scroll = 0;
+        Build();
+    }
+
+    // The dock or the theme changed
+    public void Sync() { Build(); DarkTitle(this, c.Theme); }
+
+    // ---- What is on each page
+    Row Add(string kind, string key, string label, string hint) { Row r = new Row(); r.Kind = kind; r.Key = key; r.Label = label; r.Hint = hint; rows.Add(r); return r; }
+    void Switch(string key, string label, string hint) { Add("switch", key, label, hint); }
+    void Slider(string key, string label, string hint, string unit) { Add("slider", key, label, hint).Unit = unit; }
+    void Choice(string key, string label, string hint, string values, string names) { Row r = Add("choice", key, label, hint); r.Values = values.Split('|'); r.Names = names.Split('|'); }
+    void Buttons(string label, string hint, string names, params Action[] clicks) { Row r = Add("buttons", label, label, hint); r.Names = names.Split('|'); r.Clicks = clicks; }
+
+    void Build()
+    {
+        rows = new List<Row>();
+        if (page == "Apps")
+        {
+            Buttons("Add to the dock", "Or drop files, folders and links on the dock itself", "App|File|Folder|Website", AddApp, AddFile, AddFolder, AddSite);
+            foreach (AppRef a in c.Pinned) Add("pin", a.Key, a.Name, "").App = a;
+        }
+        else if (page == "Look")
+        {
+            Slider("size", "Icon size", "", " px");
+            Slider("gap", "Space between icons", "", " px");
+            Slider("padding", "Space around icons", "", " px");
+            Slider("corner", "Round corners", "", " px");
+            Slider("opacity", "Opacity", "", " %");
+            Slider("zoom", "Grow under the mouse", "", " %");
+            Switch("stretch", "Fill the whole edge", "A bar instead of a floating dock");
+            Switch("border", "Border", "");
+            Switch("lines", "Lines between groups", "");
+            Switch("dots", "Dots under open apps", "");
+            Switch("names", "Names under the mouse", "");
+            Add("colour", "background", "Background", "Follows your theme unless you pick one");
+            Add("colour", "accent", "Accent", "");
+            Add("colour", "text", "Text", "");
+        }
+        else if (page == "Place")
+        {
+            Choice("edge", "Side of the screen", "", "bottom|top|left|right", "Bottom|Top|Left|Right");
+            Choice("align", "Position on that side", "", "start|center|end", c.Settings.Get("edge") == "left" || c.Settings.Get("edge") == "right" ? "Top|Centre|Bottom" : "Left|Centre|Right");
+            Slider("margin", "Distance from the edge", "", " px");
+            string values = "all|main", names = "Every|Main", hint = "";
+            foreach (Screen s in Screen.AllScreens)
+            {
+                string n = DockController.Number(s);
+                values += "|" + n; names += "|" + n;
+                hint += (hint.Length > 0 ? ", " : "") + n + ": " + s.Bounds.Width + "\u00D7" + s.Bounds.Height + (s.Primary ? " (main)" : "");
+            }
+            Choice("screen", "Screen", hint, values, names);
+        }
+        else if (page == "Contents")
+        {
+            Switch("launcher", "Launcher button", "");
+            Switch("open-apps", "Open apps that aren't pinned", "");
+            Switch("this-screen", "Only windows on the same screen", "Each dock shows what is open on its own screen");
+            Switch("clock", "Clock", "");
+            Switch("music", "Music controls", "While something is playing");
+            Choice("hours", "Time", "Also for the desktop clock", "windows|12|24", "As in Windows|12 hours|24 hours");
+        }
+        else if (page == "Behaviour")
+        {
+            Choice("hide", "Hide the dock", "The mouse on the edge of the screen brings it back", "smart|always|never", "When covered|Always|Never");
+            Slider("delay", "Wait before it comes out", "", " ms");
+            Choice("speed", "Animation", "", "off|slow|normal|fast", "Off|Slow|Normal|Fast");
+            Choice("middle", "Middle click on an app", "", "new|close", "New window|Close");
+        }
+        else if (page == "Widgets")
+        {
+            Switch("widgets", "Desktop widgets", "");
+            Switch("widget-clock", "Clock and date", "");
+            Switch("widget-system", "Processor and memory", "");
+            Choice("widget-corner", "Corner", "", "top-left|top-right|bottom-left|bottom-right", "Top left|Top right|Bottom left|Bottom right");
+            Slider("widget-size", "Size", "", " %");
+        }
+        else
+        {
+            Switch("dock", "Dock", "");
+            Switch("switcher", "Our Alt+Tab", "");
+            Switch("explorer", "Explorer only with its shortcut", "Folders from other programs open in the Files app");
+            Buttons("Shortcut for Explorer", "Now " + c.Settings.Get("explorer-key"), "Change", ChangeKey);
+            Buttons("Standard settings", "Keeps your pinned apps", undo == null ? "Reset" : "Undo reset", Reset);
+        }
+        Invalidate();
+    }
+
+    void Set(string key, string value)
+    {
+        if (c.Settings.Get(key) == value) return;
+        c.Change(key, value);
+        Build();
+    }
+    void Reset()
+    {
+        Dictionary<string, string> before = c.Settings.Copy();
+        c.Settings.Replace(undo ?? new Dictionary<string, string>());
+        undo = undo == null ? before : null;
+        c.Changed(true);
+        Build();
+    }
+    void ChangeKey()
+    {
+        string v = Prompt.Ask(this, c.Theme, k, "Shortcut for Explorer", "For example win+s or ctrl+alt+e", c.Settings.Get("explorer-key"));
+        if (v == null) return;
+        v = v.Replace(" ", "").ToLowerInvariant();
+        if (HotKey.Parse(v) != null) Set("explorer-key", v);
+        else MessageBox.Show(this, "That can't be a shortcut. It needs Win, Ctrl or Alt and one more key.", Text);
+    }
+
+    void AddApp() { using (AppPicker p = new AppPicker(c.Theme, k)) if (p.ShowDialog(this) == DialogResult.OK && p.Picked != null) { c.AddPin(p.Picked); Build(); } }
+    void AddFile() { using (OpenFileDialog d = new OpenFileDialog()) { d.Title = "Add to the dock"; d.DereferenceLinks = false; if (d.ShowDialog(this) == DialogResult.OK) { c.AddPin(AppRef.FromAnything(d.FileName)); Build(); } } }
+    void AddFolder() { using (FolderBrowserDialog d = new FolderBrowserDialog()) if (d.ShowDialog(this) == DialogResult.OK) { c.AddPin(AppRef.FromAnything(d.SelectedPath)); Build(); } }
+    void AddSite()
+    {
+        string v = Prompt.Ask(this, c.Theme, k, "Add a website", "Its address", "https://");
+        if (v == null || v.Trim().Length < 4 || v.Trim() == "https://") return;
+        v = v.Trim();
+        c.AddPin(AppRef.FromAnything(Regex.IsMatch(v, "^https?://", RegexOptions.IgnoreCase) ? v : "https://" + v));
+        Build();
+    }
+    void Rename(AppRef a)
+    {
+        string v = Prompt.Ask(this, c.Theme, k, "Name in the dock", "", a.Name);
+        if (v == null || v.Trim().Length == 0) return;
+        a.Name = v.Trim().Replace("\t", " ");
+        c.SavePins(); Build();
+    }
+    void PickIcon(AppRef a)
+    {
+        if (a.Icon != null) { a.Icon = null; c.SavePins(); Build(); return; }    // back to its own
+        using (OpenFileDialog d = new OpenFileDialog())
+        {
+            d.Title = "Picture for " + a.Name;
+            d.Filter = "Pictures and programs|*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.exe|All files|*.*";
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            a.Icon = d.FileName;
+            c.SavePins(); Build();
+        }
+    }
+    void PickColour(string key, Color now)
+    {
+        using (ColorDialog d = new ColorDialog())
+        {
+            d.FullOpen = true; d.Color = now;
+            if (d.ShowDialog(this) == DialogResult.OK) Set(key, "#" + (d.Color.ToArgb() & 0xFFFFFF).ToString("x6"));
+        }
+    }
+
+    // ---- Drawing
+    int Left0 { get { return S(204); } }
+    int RowHeight { get { return S(52); } }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        DockTheme t = c.Theme;
+        hits.Clear();
+        g.Clear(t.Bg);
+        Draw.Prepare(g);
+        using (Font text = Draw.Ui(S(14), false)) using (Font bold = Draw.Ui(S(14), true)) using (Font small = Draw.Ui(S(12), false)) using (Font title = Draw.Ui(S(22), true)) using (Font icon = Draw.Icon(S(17)))
+        {
+            // The rows first; the title and the pages at the side cover what has scrolled away
+            int top = S(72), right = ClientSize.Width - S(26), y = top - scroll;
+            for (int i = 0; i < rows.Count; i++, y += RowHeight)
+            {
+                if (y > ClientSize.Height || y + RowHeight < top) continue;
+                Rectangle r = new Rectangle(Left0, y, right - Left0, RowHeight - S(6));
+                if (i == chosen || rows[i].Key == dragged) Draw.Line(g, r, S(10), t.Accent, S(1.5f));
+                PaintRow(g, t, rows[i], r, text, small, icon);
+            }
+            tall = Math.Max(0, rows.Count * RowHeight + top + S(10) - ClientSize.Height);
+            using (SolidBrush b = new SolidBrush(t.Bg)) g.FillRectangle(b, Left0 - S(4), 0, ClientSize.Width, top - S(4));
+            Draw.Text(g, page, title, t.Fg, new RectangleF(Left0, S(20), S(400), S(36)), StringAlignment.Near);
+            hits.RemoveAll(delegate(Hit h) { return h.Area.Bottom <= top; });
+            if (tall > 0)
+            {
+                float area = ClientSize.Height - top - S(10), bar = area * area / (area + tall);
+                Draw.Fill(g, new RectangleF(ClientSize.Width - S(12), top + (area - bar) * scroll / tall, S(4), bar), S(2), t.Hover);
+            }
+            using (SolidBrush b = new SolidBrush(t.Bg2)) g.FillRectangle(b, 0, 0, S(184), ClientSize.Height);
+            for (int i = 0; i < Pages.Length; i++)
+            {
+                string p = Pages[i];
+                Rectangle r = new Rectangle(S(12), S(20) + i * S(44), S(160), S(38));
+                if (p == page || hover == "page-" + p) Draw.Fill(g, r, S(10), p == page ? t.Hover : t.Border);
+                Draw.Text(g, Glyphs[i], icon, p == page ? t.Accent : t.Sub, new RectangleF(r.X + S(8), r.Y, S(26), r.Height), StringAlignment.Center);
+                Draw.Text(g, p, p == page ? bold : text, t.Fg, new RectangleF(r.X + S(42), r.Y, r.Width - S(44), r.Height), StringAlignment.Near);
+                Clickable(r, "page-" + p, delegate { Go(p); });
+            }
+        }
+    }
+
+    void Clickable(Rectangle r, string id, Action what) { Hit h = new Hit(); h.Area = r; h.Id = id; h.Click = what; hits.Add(h); }
+
+    void PaintRow(Graphics g, DockTheme t, Row r, Rectangle at, Font text, Font small, Font icon)
+    {
+        Draw.Fill(g, at, S(10), t.Bg2);
+        DockSettings s = c.Settings;
+        int x = at.X + S(14), end = at.Right - S(12), mid = at.Y + at.Height / 2;
+        if (r.Kind == "pin")
+        {
+            AppIcons.Paint(g, r.App, new RectangleF(x, mid - S(14), S(28), S(28)), t);
+            AppRef a = r.App;
+            string[] glyphs = { "\U000F0156", a.Icon == null ? "\U000F02E9" : "\U000F054C", "\U000F03EB", "\U000F0140", "\U000F0143" }, tips = { "remove", "icon", "rename", "down", "up" };
+            Action[] clicks = { delegate { c.TogglePin(a); Build(); }, delegate { PickIcon(a); }, delegate { Rename(a); }, delegate { MoveBy(a, 1); }, delegate { MoveBy(a, -1); } };
+            for (int i = 0; i < glyphs.Length; i++)
+            {
+                Rectangle b = new Rectangle(end - S(30) * (i + 1), mid - S(14), S(28), S(28));
+                string id = tips[i] + a.Key;
+                if (hover == id) Draw.Fill(g, b, S(7), t.Hover);
+                Draw.Text(g, glyphs[i], icon, hover == id ? t.Fg : t.Sub, b, StringAlignment.Center);
+                Clickable(b, id, clicks[i]);
+            }
+            string tip = "";
+            if (hover.EndsWith(a.Key) && hover.Length > a.Key.Length)
+            {
+                string w = hover.Substring(0, hover.Length - a.Key.Length);
+                tip = w == "remove" ? "Remove" : w == "rename" ? "Rename" : w == "icon" ? (a.Icon == null ? "Change icon" : "Its own icon") : w == "down" ? "Move down" : w == "up" ? "Move up" : "";
+            }
+            int buttons = end - S(156);
+            Draw.Text(g, r.Label, text, t.Fg, new RectangleF(x + S(40), at.Y, buttons - S(100) - x - S(40), at.Height), StringAlignment.Near);
+            Draw.Text(g, tip, small, t.Sub, new RectangleF(buttons - S(100), at.Y, S(96), at.Height), StringAlignment.Far);
+            Clickable(at, "pin" + a.Key, null);
+            return;
+        }
+
+        int from = end;    // where the control starts
+        if (r.Kind == "switch")
+        {
+            bool on = s.On(r.Key);
+            Rectangle b = new Rectangle(end - S(42), mid - S(12), S(42), S(24));
+            Draw.Fill(g, b, S(12), on ? t.Accent : t.Hover);
+            Draw.Fill(g, new RectangleF(on ? b.Right - S(21) : b.X + S(3), b.Y + S(3), S(18), S(18)), S(9), on ? t.Bg : t.Fg);
+            from = b.X;
+            Clickable(at, r.Key, delegate { Set(r.Key, on ? "off" : "on"); });
+        }
+        else if (r.Kind == "slider")
+        {
+            int min, max;
+            DockSettings.Range(r.Key, out min, out max);
+            Rectangle track = Track(at);
+            float part = (s.Num(r.Key) - min) / (float)(max - min);
+            Draw.Fill(g, new RectangleF(track.X, mid - S(2), track.Width, S(4)), S(2), t.Hover);
+            if (part > 0) Draw.Fill(g, new RectangleF(track.X, mid - S(2), Math.Max(S(4), track.Width * part), S(4)), S(2), t.Accent);
+            Draw.Fill(g, new RectangleF(track.X + track.Width * part - S(8), mid - S(8), S(16), S(16)), S(8), t.Fg);
+            Draw.Text(g, s.Num(r.Key) + r.Unit, small, t.Sub, new RectangleF(track.Right + S(10), at.Y, end - track.Right - S(10), at.Height), StringAlignment.Far);
+            from = track.X - S(12);
+            Hit h = new Hit();
+            h.Area = new Rectangle(track.X - S(10), at.Y, track.Width + S(20), at.Height); h.Id = r.Key; h.Slider = r;
+            hits.Add(h);
+        }
+        else if (r.Kind == "colour")
+        {
+            Color now = r.Key == "background" ? t.Bg : r.Key == "accent" ? t.Accent : t.Fg;
+            bool own = s.Get(r.Key) != "theme";
+            string key = r.Key;
+            from = Pill(g, t, small, "Own", end, mid, own, key + "own", delegate { PickColour(key, now); });
+            from = Pill(g, t, small, "Theme", from - S(6), mid, !own, key + "theme", delegate { Set(key, "theme"); });
+            RectangleF b = new RectangleF(from - S(36), mid - S(12), S(24), S(24));
+            Draw.Fill(g, b, S(12), now); Draw.Line(g, b, S(12), t.Sub, 1);
+            from -= S(40);
+        }
+        else
+            for (int i = r.Names.Length - 1; i >= 0; i--)
+            {
+                bool on = r.Kind == "choice" && s.Get(r.Key) == r.Values[i];
+                int one = i;
+                Action click = delegate { Set(r.Key, r.Values[one]); };
+                if (r.Kind != "choice") click = r.Clicks[i];
+                from = Pill(g, t, small, r.Names[i], from - (i < r.Names.Length - 1 ? S(6) : 0), mid, on, r.Key + i, click);
+            }
+
+        RectangleF words = new RectangleF(x, at.Y + (r.Hint.Length > 0 ? S(4) : 0), Math.Max(10, from - x - S(10)), r.Hint.Length > 0 ? S(22) : at.Height);
+        Draw.Text(g, r.Label, text, t.Fg, words, StringAlignment.Near);
+        if (r.Hint.Length > 0) Draw.Text(g, r.Hint, small, t.Sub, new RectangleF(x, words.Bottom - S(2), words.Width, S(18)), StringAlignment.Near);
+    }
+
+    Rectangle Track(Rectangle row) { return new Rectangle(row.Right - S(300), row.Y, S(212), row.Height); }
+
+    // Returns its left side
+    int Pill(Graphics g, DockTheme t, Font f, string text, int right, int mid, bool on, string id, Action click)
+    {
+        int w = (int)g.MeasureString(text, f).Width + S(18);
+        Rectangle r = new Rectangle(right - w, mid - S(14), w, S(28));
+        Draw.Fill(g, r, S(8), on ? t.Accent : hover == id ? t.Hover : t.Border);
+        Draw.Text(g, text, f, on ? t.Bg : t.Fg, r, StringAlignment.Center);
+        Clickable(r, id, click);
+        return r.X;
+    }
+
+    // ---- Mouse and keyboard
+    Hit At(Point p) { return hits.Find(delegate(Hit h) { return h.Area.Contains(p); }); }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        Hit h = At(e.Location);
+        if (e.Button != MouseButtons.Left || h == null) return;
+        if (h.Slider != null) { sliding = h.Slider; Slide(e.X); }
+        else if (h.Click == null && h.Id.StartsWith("pin")) { dragged = h.Id.Substring(3); Invalidate(); }
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (sliding != null) { Slide(e.X); return; }
+        if (dragged != null)
+        {
+            Hit over = hits.Find(delegate(Hit h) { return h.Click == null && h.Id.StartsWith("pin") && e.Y >= h.Area.Y && e.Y < h.Area.Bottom; });
+            if (over != null && over.Id.Substring(3) != dragged) { c.MovePin(dragged, over.Id.Substring(3)); Build(); }
+            return;
+        }
+        Hit now = At(e.Location);
+        string id = now == null ? "" : now.Id;
+        Cursor = now != null && now.Click != null ? Cursors.Hand : Cursors.Default;
+        if (id != hover) { hover = id; Invalidate(); }
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (sliding != null) { sliding = null; c.Changed(true); return; }
+        if (dragged != null) { dragged = null; c.SavePins(); Invalidate(); return; }
+        Hit h = At(e.Location);
+        if (e.Button == MouseButtons.Left && h != null && h.Click != null) h.Click();
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = ""; Invalidate(); }
+    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); ScrollTo(scroll - Math.Sign(e.Delta) * RowHeight); }
+    void ScrollTo(int to) { scroll = Math.Max(0, Math.Min(tall, to)); Invalidate(); }
+
+    void Slide(int x)
+    {
+        int min, max;
+        DockSettings.Range(sliding.Key, out min, out max);
+        Rectangle track = Track(new Rectangle(Left0, 0, ClientSize.Width - S(26) - Left0, RowHeight));
+        int v = (int)Math.Round(min + (max - min) * Math.Max(0.0, Math.Min(1.0, (x - track.X) / (double)track.Width)));
+        if (max > 200) v = v / 10 * 10;
+        if (v.ToString() == c.Settings.Get(sliding.Key)) return;
+        c.Settings.Set(sliding.Key, v.ToString());
+        c.Changed(false);    // saved when the mouse button comes up
+        Invalidate();
+    }
+
+    void MoveBy(AppRef a, int by)
+    {
+        int i = c.Pinned.IndexOf(a);
+        if (i < 0 || i + by < 0 || i + by >= c.Pinned.Count) return;
+        c.MovePin(a.Key, c.Pinned[i + by].Key);
+        c.SavePins();
+        if (chosen > 0) chosen += by;
+        Build();
+    }
+
+    protected override bool ProcessCmdKey(ref Message m, Keys key)
+    {
+        if (key == Keys.Escape) { Close(); return true; }
+        if (key == (Keys.Control | Keys.Tab) || key == (Keys.Control | Keys.Shift | Keys.Tab))
+        {
+            int step = key == (Keys.Control | Keys.Tab) ? 1 : Pages.Length - 1;
+            Go(Pages[(Array.IndexOf(Pages, page) + step) % Pages.Length]);
+            return true;
+        }
+        if (key == Keys.Down || key == Keys.Tab || key == Keys.Up || key == (Keys.Shift | Keys.Tab))
+        {
+            if (rows.Count == 0) return true;
+            bool down = key == Keys.Down || key == Keys.Tab;
+            chosen = chosen < 0 ? 0 : Math.Max(0, Math.Min(rows.Count - 1, chosen + (down ? 1 : -1)));
+            int y = chosen * RowHeight, room = ClientSize.Height - S(82);
+            if (y < scroll) ScrollTo(y); else if (y + RowHeight > scroll + room) ScrollTo(y + RowHeight - room);
+            Invalidate();
+            return true;
+        }
+        if (chosen < 0 || chosen >= rows.Count) return base.ProcessCmdKey(ref m, key);
+        Row r = rows[chosen];
+        if (r.Kind == "pin")
+        {
+            if (key == Keys.Delete) { c.TogglePin(r.App); Build(); return true; }
+            if (key == Keys.Enter || key == Keys.F2) { Rename(r.App); return true; }
+            if (key == (Keys.Control | Keys.Up)) { MoveBy(r.App, -1); return true; }
+            if (key == (Keys.Control | Keys.Down)) { MoveBy(r.App, 1); return true; }
+        }
+        bool left = key == Keys.Left, right = key == Keys.Right, go = key == Keys.Enter || key == Keys.Space;
+        if (r.Kind == "switch" && (left || right || go)) { Set(r.Key, go ? (c.Settings.On(r.Key) ? "off" : "on") : right ? "on" : "off"); return true; }
+        if (r.Kind == "slider" && (left || right)) { int min, max; DockSettings.Range(r.Key, out min, out max); int by = max > 200 ? 20 : 1; Set(r.Key, Math.Max(min, Math.Min(max, c.Settings.Num(r.Key) + (right ? by : -by))).ToString()); return true; }
+        if (r.Kind == "choice" && (left || right)) { int i = Array.IndexOf(r.Values, c.Settings.Get(r.Key)) + (right ? 1 : -1); if (i >= 0 && i < r.Values.Length) Set(r.Key, r.Values[i]); return true; }
+        if (r.Kind == "colour" && left) { Set(r.Key, "theme"); return true; }
+        if (r.Kind == "colour" && go) { PickColour(r.Key, r.Key == "background" ? c.Theme.Bg : r.Key == "accent" ? c.Theme.Accent : c.Theme.Fg); return true; }
+        if (r.Kind == "buttons" && go) { r.Clicks[0](); return true; }
+        return base.ProcessCmdKey(ref m, key);
+    }
+}
+
+// One line of text
+sealed class Prompt : Form
+{
+    readonly TextBox box = new TextBox();
+
+    public static string Ask(Form owner, DockTheme t, float k, string title, string hint, string value)
+    {
+        using (Prompt p = new Prompt(t, k, title, hint, value)) return p.ShowDialog(owner) == DialogResult.OK ? p.box.Text : null;
+    }
+    Prompt(DockTheme t, float k, string title, string hint, string value)
+    {
+        Text = title; FormBorderStyle = FormBorderStyle.FixedDialog; MinimizeBox = MaximizeBox = false; ShowInTaskbar = false;
+        AutoScaleMode = AutoScaleMode.None; StartPosition = FormStartPosition.CenterParent;
+        BackColor = t.Bg; ForeColor = t.Fg; Font = Draw.Ui(14 * k, false);
+        ClientSize = new Size((int)(420 * k), (int)(132 * k));
+        Label l = new Label();
+        l.Text = hint; l.ForeColor = t.Sub; l.SetBounds((int)(18 * k), (int)(12 * k), (int)(384 * k), (int)(22 * k));
+        box.Text = value; box.BorderStyle = BorderStyle.FixedSingle; box.BackColor = t.Bg2; box.ForeColor = t.Fg;
+        box.SetBounds((int)(18 * k), (int)(38 * k), (int)(384 * k), (int)(28 * k));
+        Button ok = Make("OK", t, k, 212), no = Make("Cancel", t, k, 310);
+        ok.DialogResult = DialogResult.OK; no.DialogResult = DialogResult.Cancel;
+        AcceptButton = ok; CancelButton = no;
+        Controls.AddRange(new Control[] { l, box, ok, no });
+        Shown += delegate { SettingsForm.DarkTitle(this, t); box.SelectAll(); box.Focus(); };
+    }
+    static Button Make(string text, DockTheme t, float k, int x)
+    {
+        Button b = new Button();
+        b.Text = text; b.FlatStyle = FlatStyle.Flat; b.BackColor = t.Border; b.ForeColor = t.Fg; b.FlatAppearance.BorderSize = 0;
+        b.SetBounds((int)(x * k), (int)(84 * k), (int)(92 * k), (int)(32 * k));
+        return b;
+    }
+}
+
+// Every installed program, as in the Start menu, with a search box
+sealed class AppPicker : Form
+{
+    readonly TextBox find = new TextBox();
+    readonly ListBox list = new ListBox();
+    readonly DockTheme t;
+    readonly float k;
+    List<AppRef> all = new List<AppRef>();
+    public AppRef Picked;
+
+    public AppPicker(DockTheme theme, float scale)
+    {
+        t = theme; k = scale;
+        Text = "Add an app"; FormBorderStyle = FormBorderStyle.FixedDialog; MinimizeBox = MaximizeBox = false; ShowInTaskbar = false; KeyPreview = true;
+        AutoScaleMode = AutoScaleMode.None; StartPosition = FormStartPosition.CenterParent;
+        BackColor = t.Bg; ForeColor = t.Fg; Font = Draw.Ui(14 * k, false);
+        ClientSize = new Size((int)(440 * k), (int)(520 * k));
+        find.BorderStyle = BorderStyle.FixedSingle; find.BackColor = t.Bg2; find.ForeColor = t.Fg;
+        find.SetBounds((int)(16 * k), (int)(14 * k), (int)(408 * k), (int)(28 * k));
+        list.BorderStyle = BorderStyle.None; list.BackColor = t.Bg; list.ForeColor = t.Fg; list.DrawMode = DrawMode.OwnerDrawFixed; list.ItemHeight = (int)(40 * k); list.IntegralHeight = false;
+        list.SetBounds((int)(16 * k), (int)(54 * k), (int)(408 * k), (int)(452 * k));
+        Controls.Add(find); Controls.Add(list);
+        list.Items.Add("Looking for your apps\u2026");
+        list.DrawItem += Item;
+        list.DoubleClick += delegate { Take(); };
+        find.TextChanged += delegate { Filter(); };
+        KeyDown += delegate(object s, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel;
+            else if (e.KeyCode == Keys.Enter) Take();
+            else if ((e.KeyCode == Keys.Down || e.KeyCode == Keys.Up) && list.Items.Count > 0) list.SelectedIndex = Math.Max(0, Math.Min(list.Items.Count - 1, list.SelectedIndex + (e.KeyCode == Keys.Down ? 1 : -1)));
+            else return;
+            e.Handled = e.SuppressKeyPress = true;
+        };
+        Shown += delegate
+        {
+            SettingsForm.DarkTitle(this, t); find.Focus();
+            Thread w = new Thread((ThreadStart)delegate
+            {
+                List<AppRef> found = new List<AppRef>();
+                try { found = Installed(); } catch (Exception e) { DockApp.Log("App list: " + e.Message); }
+                try { BeginInvoke((MethodInvoker)delegate { all = found; Filter(); }); } catch (InvalidOperationException) { }    // closed already
+            });
+            w.SetApartmentState(ApartmentState.STA); w.IsBackground = true;
+            w.Start();
+        };
+    }
+
+    void Take() { AppRef a = list.SelectedItem as AppRef; if (a != null) { Picked = a; DialogResult = DialogResult.OK; } }
+
+    void Filter()
+    {
+        string q = find.Text.Trim();
+        list.BeginUpdate();
+        list.Items.Clear();
+        foreach (AppRef a in all) if (a.Name.IndexOf(q, StringComparison.CurrentCultureIgnoreCase) >= 0) list.Items.Add(a);
+        if (list.Items.Count > 0) list.SelectedIndex = 0; else list.Items.Add("Nothing found");
+        list.EndUpdate();
+    }
+
+    void Item(object sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0) return;
+        using (SolidBrush b = new SolidBrush((e.State & DrawItemState.Selected) != 0 ? t.Hover : t.Bg)) e.Graphics.FillRectangle(b, e.Bounds);
+        Draw.Prepare(e.Graphics);
+        AppRef a = list.Items[e.Index] as AppRef;
+        float side = 26 * k;
+        if (a != null) AppIcons.Paint(e.Graphics, a, new RectangleF(e.Bounds.X + 8 * k, e.Bounds.Y + (e.Bounds.Height - side) / 2, side, side), t);
+        Draw.Text(e.Graphics, a != null ? a.Name : list.Items[e.Index].ToString(), Font, a != null ? t.Fg : t.Sub, new RectangleF(e.Bounds.X + 44 * k, e.Bounds.Y, e.Bounds.Width - 50 * k, e.Bounds.Height), StringAlignment.Near);
+    }
+
+    static List<AppRef> Installed()
+    {
+        List<AppRef> r = new List<AppRef>();
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+        dynamic items = shell.NameSpace("shell:AppsFolder").Items();
+        for (int i = 0; i < items.Count; i++)
+        {
+            dynamic item = items.Item(i);
+            string name = item.Name, id = item.Path;
+            string target = item.ExtendedProperty("System.Link.TargetParsingPath") as string, args = item.ExtendedProperty("System.Link.Arguments") as string;
+            r.Add(AppRef.FromLink(name, target, args) ?? AppRef.FromStore(id, name));
+        }
+        r.Sort(delegate(AppRef a, AppRef b) { return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase); });
+        return r;
+    }
+}
+
 // Clock and system load on the wallpaper, under every window. Clicks go through to the desktop.
 sealed class WidgetsForm : LayeredForm
 {
@@ -1009,33 +1840,44 @@ sealed class WidgetsForm : LayeredForm
         Native.GlobalMemoryStatusEx(ref m);
         int cpu = Cpu(), ram = (int)m.Load;
         DateTime now = DateTime.Now;
+        DockSettings o = c.Settings;
+        bool clock = o.On("widget-clock"), system = o.On("widget-system");
+        if (!clock && !system) { Hide(); return; }
         string sig = now.ToString("yyyyMMddHHmm") + cpu + "|" + ram + "|" + c.ThemeVersion + Screen.PrimaryScreen.WorkingArea;
         if (!force && sig == drawn && Visible) return;
         drawn = sig;
 
         Screen s = Screen.PrimaryScreen;
-        float k = Draw.Scale(s);
+        float screen = Draw.Scale(s), k = screen * o.Num("widget-size") / 100;
         DockTheme t = c.Theme;
-        int w = (int)(340 * k), clockH = (int)(136 * k), gap = (int)(16 * k), sysH = (int)(116 * k), pad = (int)(22 * k);
+        int w = (int)(340 * k), clockH = clock ? (int)(136 * k) : 0, gap = clock && system ? (int)(16 * k) : 0, sysH = system ? (int)(116 * k) : 0, pad = (int)(22 * k);
         Bitmap b = new Bitmap(w, clockH + gap + sysH, PixelFormat.Format32bppPArgb);
         using (Graphics g = Graphics.FromImage(b))
         using (Font big = Draw.Ui(66 * k, true)) using (Font mid = Draw.Ui(16 * k, false)) using (Font bold = Draw.Ui(14 * k, true)) using (Font text = Draw.Ui(14 * k, false))
         {
             Draw.Prepare(g);
-            Card(g, t, new RectangleF(0, 0, w, clockH), k);
-            Draw.Text(g, now.ToShortTimeString(), big, t.Fg, new RectangleF(pad - 6 * k, 14 * k, w - pad, 78 * k), StringAlignment.Near);
-            Draw.Text(g, now.ToString("dddd, d MMMM"), mid, t.Sub, new RectangleF(pad, 92 * k, w - pad * 2, 26 * k), StringAlignment.Near);
+            if (clock)
+            {
+                Card(g, t, new RectangleF(0, 0, w, clockH), k);
+                Draw.Text(g, c.Time(now), big, t.Fg, new RectangleF(pad - 6 * k, 14 * k, w - pad, 78 * k), StringAlignment.Near);
+                Draw.Text(g, now.ToString("dddd, d MMMM"), mid, t.Sub, new RectangleF(pad, 92 * k, w - pad * 2, 26 * k), StringAlignment.Near);
+            }
             float y = clockH + gap;
-            Card(g, t, new RectangleF(0, y, w, sysH), k);
-            Draw.Text(g, "System", bold, t.Fg, new RectangleF(pad, y + 14 * k, w, 22 * k), StringAlignment.Near);
-            Row(g, t, "CPU", cpu, y + 42 * k, w, pad, k, text, bold);
-            Row(g, t, "RAM", ram, y + 72 * k, w, pad, k, text, bold);
+            if (system)
+            {
+                Card(g, t, new RectangleF(0, y, w, sysH), k);
+                Draw.Text(g, "System", bold, t.Fg, new RectangleF(pad, y + 14 * k, w, 22 * k), StringAlignment.Near);
+                Row(g, t, "CPU", cpu, y + 42 * k, w, pad, k, text, bold);
+                Row(g, t, "RAM", ram, y + 72 * k, w, pad, k, text, bold);
+            }
         }
         if (picture != null) picture.Dispose();
         picture = b;
         Rectangle wa = s.WorkingArea;
         bool first = !Visible;
-        Present(new Point(wa.X + (int)(40 * k), wa.Y + (int)(40 * k)), 255);
+        string corner = o.Get("widget-corner");
+        int off = (int)(40 * screen);
+        Present(new Point(corner.EndsWith("left") ? wa.X + off : wa.Right - off - b.Width, corner.StartsWith("top") ? wa.Y + off : wa.Bottom - off - b.Height), 255);
         if (first)
         {
             Show();
@@ -1377,7 +2219,7 @@ sealed class ExplorerDoor
 sealed class DockController : ApplicationContext
 {
     static readonly string[] VideoApps = { "chrome", "msedge", "firefox", "brave", "zen", "vivaldi", "opera", "vlc", "mpv", "mpc-hc64", "spotify" };
-    readonly EventWaitHandle reloadEv, quitEv;
+    readonly EventWaitHandle reloadEv, quitEv, settingsEv;
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     readonly List<DockForm> docks = new List<DockForm>();
     readonly string scriptsDir = Path.GetDirectoryName(Application.ExecutablePath);
@@ -1385,9 +2227,10 @@ sealed class DockController : ApplicationContext
     readonly HotkeyWindow hotkeys, explorerKey;
     readonly ExplorerDoor door = new ExplorerDoor();
     WidgetsForm widgets;
+    SettingsForm form;
     List<AppRef> pins;
     volatile bool displayChanged;
-    string themeStamp = "";
+    string themeStamp = "", explorerKeyNow;
     int tick;
     bool quiet;
 
@@ -1398,17 +2241,17 @@ sealed class DockController : ApplicationContext
     public readonly NowPlaying Media = new NowPlaying();
     public List<DockItem> Items = new List<DockItem>();
 
-    public DockController(DockSettings settings, EventWaitHandle reload, EventWaitHandle quit)
+    public DockController(DockSettings settings, EventWaitHandle reload, EventWaitHandle quit, EventWaitHandle window)
     {
-        Settings = settings; reloadEv = reload; quitEv = quit;
+        Settings = settings; reloadEv = reload; quitEv = quit; settingsEv = window;
         pins = Pins.Load();
         CheckTheme();
         switcher = new SwitcherForm(this);
         hotkeys = new HotkeyWindow(delegate(int i) { switcher.Step(i == 1); }, HotKey.Parse("alt+tab"), HotKey.Parse("alt+shift+tab"));
-        explorerKey = new HotkeyWindow(delegate { door.Open(); }, HotKey.Parse(settings.ExplorerKey));
+        explorerKey = new HotkeyWindow(delegate { door.Open(); }, HotKey.Parse(settings.Get("explorer-key")));
         door.AllowOpenOnes();
         SystemEvents.DisplaySettingsChanged += OnDisplay;
-        Apply();
+        Apply(true);
         timer.Interval = 80;
         timer.Tick += delegate { Tick(); };
         timer.Start();
@@ -1420,8 +2263,9 @@ sealed class DockController : ApplicationContext
     {
         tick++;
         if (quitEv.WaitOne(0)) { ExitThread(); return; }
-        if (reloadEv.WaitOne(0)) { Settings = DockSettings.Load(); pins = Pins.Load(); Apply(); }
-        if (displayChanged) { displayChanged = false; Apply(); }
+        if (reloadEv.WaitOne(0)) { Settings = DockSettings.Load(); pins = Pins.Load(); Apply(false); if (form != null) form.Sync(); }
+        if (settingsEv.WaitOne(0)) OpenSettings(null);
+        if (displayChanged) { displayChanged = false; Apply(true); }
 
         // While a game has the screen: look once in a while whether it is over, and do nothing else
         if (tick % (quiet ? 12 : 4) == 0)
@@ -1433,7 +2277,7 @@ sealed class DockController : ApplicationContext
         if (quiet) return;
         if (tick % 60 == 0) TakeKeys();
         if (explorerKey.On) door.Check(); else if (tick % 12 == 0) door.AllowOpenOnes();
-        if (tick % 12 == 0 && CheckTheme()) foreach (DockForm d in docks) d.Redraw();
+        if (tick % 12 == 0 && CheckTheme()) { foreach (DockForm d in docks) d.Redraw(); if (form != null) form.Sync(); }
         if (tick % 36 == 0 && widgets != null) widgets.Refresh(false);
         Point mouse = Cursor.Position;
         bool button = Native.Down(1) || Native.Down(2);
@@ -1467,26 +2311,69 @@ sealed class DockController : ApplicationContext
         else if (widgets != null) widgets.Refresh(true);
     }
 
-    void Apply()
+    // Changes what is there where it can, so nothing blinks while you move a slider. New windows when the screens changed.
+    void Apply(bool anew)
     {
-        foreach (DockForm d in docks) d.Dispose();
-        docks.Clear();
-        if (widgets != null) { widgets.Dispose(); widgets = null; }
-        if (Settings.AllOff) { HotkeyWindow.TellExplorer(false); ExitThread(); return; }
+        if (Settings.AllOff && form == null) { HotkeyWindow.TellExplorer(false); ExitThread(); return; }
+        themeStamp = ""; CheckTheme();
+        List<Screen> screens = Settings.On("dock") ? Screens() : new List<Screen>();
+        anew |= screens.Count != docks.Count;
+        for (int i = 0; !anew && i < screens.Count; i++) anew = !screens[i].Equals(docks[i].Screen);
         List.Refresh();
-        if (Settings.Dock) foreach (Screen s in Screen.AllScreens) docks.Add(new DockForm(this, s));
+        if (anew)
+        {
+            foreach (DockForm d in docks) d.Dispose();
+            docks.Clear();
+            foreach (Screen s in screens) docks.Add(new DockForm(this, s));
+        }
         UpdateItems();
-        if (Settings.Widgets) { widgets = new WidgetsForm(this); if (!quiet) widgets.Refresh(true); }
-        HotkeyWindow.TellExplorer(Settings.Switcher);
-        explorerKey.Change(HotKey.Parse(Settings.ExplorerKey));
+        foreach (DockForm d in docks) d.Restyle();
+        if (widgets != null && (anew || !Settings.On("widgets"))) { widgets.Dispose(); widgets = null; }
+        if (widgets == null && Settings.On("widgets")) widgets = new WidgetsForm(this);
+        if (widgets != null && !quiet) widgets.Refresh(true);
+        HotkeyWindow.TellExplorer(Settings.On("switcher"));
+        string key = Settings.Get("explorer-key");
+        if (key != explorerKeyNow) { explorerKey.Change(HotKey.Parse(key)); explorerKeyNow = key; }
         TakeKeys();
+    }
+
+    // "\\\\.\\DISPLAY2" is 2
+    public static string Number(Screen s) { return Regex.Match(s.DeviceName, "\\d+$").Value; }
+    List<Screen> Screens()
+    {
+        List<Screen> all = new List<Screen>(Screen.AllScreens);
+        string which = Settings.Get("screen");
+        if (which == "all") return all;
+        List<Screen> one = all.FindAll(delegate(Screen s) { return which == "main" ? s.Primary : Number(s) == which; });
+        return one.Count > 0 ? one : all.FindAll(delegate(Screen s) { return s.Primary; });    // that one isn't connected now
+    }
+
+    public bool SettingsOpen { get { return form != null; } }
+    public void OpenSettings(string page)
+    {
+        if (form == null)
+        {
+            form = new SettingsForm(this);
+            form.FormClosed += delegate { form = null; if (Settings.AllOff) ExitThread(); };
+            form.Show();
+        }
+        if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
+        form.Go(page);
+        form.Activate();
+        Native.SetForegroundWindow(form.Handle);
+    }
+
+    public string Time(DateTime now)
+    {
+        string h = Settings.Get("hours");
+        return h == "12" ? now.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture) : h == "24" ? now.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) : now.ToShortTimeString();
     }
 
     // Again every few seconds, for a key that another program held or that Explorer took when it restarted
     void TakeKeys()
     {
-        hotkeys.Set(!quiet && Settings.Switcher);
-        explorerKey.Set(!quiet && Settings.Explorer);
+        hotkeys.Set(!quiet && Settings.On("switcher"));
+        explorerKey.Set(!quiet && Settings.On("explorer"));
     }
 
     bool CheckTheme()
@@ -1495,7 +2382,7 @@ sealed class DockController : ApplicationContext
         foreach (string f in new string[] { "palette.json", "current-theme" }) st += File.GetLastWriteTimeUtc(Path.Combine(DockApp.StateDir, f)).Ticks + "|";
         if (st == themeStamp) return false;
         themeStamp = st;
-        Theme = DockTheme.Load(scriptsDir);
+        Theme = DockTheme.Load(scriptsDir, Settings);
         ThemeVersion++;
         return true;
     }
@@ -1522,19 +2409,32 @@ sealed class DockController : ApplicationContext
 
     public bool IsFocused(AppWindow w) { return w.Handle == Native.GetForegroundWindow(); }
 
+    public List<AppRef> Pinned { get { return pins; } }
+    public void SavePins() { Pins.Save(pins); UpdateItems(); }
     public void TogglePin(AppRef a)
     {
         if (pins.RemoveAll(delegate(AppRef p) { return p.Key == a.Key; }) == 0) pins.Add(a);
-        Pins.Save(pins);
+        PinsChanged();
+    }
+    public void AddPin(AppRef a)
+    {
+        if (!pins.Exists(delegate(AppRef p) { return p.Key == a.Key; })) pins.Add(a);
+        PinsChanged();
+    }
+    void PinsChanged() { SavePins(); if (form != null) form.Sync(); }
+
+    // To the place of another one. Not saved yet: that is for when the mouse button comes up.
+    public void MovePin(string key, string to)
+    {
+        int from = pins.FindIndex(delegate(AppRef p) { return p.Key == key; }), at = pins.FindIndex(delegate(AppRef p) { return p.Key == to; });
+        if (from < 0 || at < 0) return;
+        AppRef a = pins[from];
+        pins.RemoveAt(from); pins.Insert(at, a);
         UpdateItems();
     }
 
-    public void SettingsChanged()
-    {
-        Settings.Save();
-        // After the menu has closed: this rebuilds the dock it belongs to
-        reloadEv.Set();
-    }
+    public void Change(string key, string value) { if (Settings.Set(key, value)) { Changed(true); if (form != null) form.Sync(); } }
+    public void Changed(bool save) { if (save) Settings.Save(); Apply(false); }
 
     public void Key(byte vk) { Native.keybd_event(vk, 0, 1, UIntPtr.Zero); Native.keybd_event(vk, 0, 3, UIntPtr.Zero); }
 
@@ -1579,6 +2479,7 @@ sealed class DockController : ApplicationContext
         if (disposing)
         {
             SystemEvents.DisplaySettingsChanged -= OnDisplay;
+            if (form != null) form.Dispose();
             timer.Dispose(); hotkeys.Dispose(); explorerKey.Dispose(); switcher.Dispose();
             foreach (DockForm d in docks) d.Dispose();
             docks.Clear();
