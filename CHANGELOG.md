@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.18 — One Shortcut for Explorer, the Files App for Everything Else
+
+- **Super+S is the only way into File Explorer (`Dock.cs`).** A folder that another program opens in Explorer goes to the Files app instead. Change the key, or switch this off, in System menu > Style > Dock, Alt+Tab & widgets.
+- **Left alone:** open and save dialogs, Control Panel and other places Files can't show, and windows that were already open. Explorer keeps running underneath, as games expect.
+- **No lock-out:** nothing is redirected when the Files app is missing, another program holds the shortcut, the dock isn't running or a game is full screen. Ctrl+Esc still opens the Start menu.
+- **Clicking the screenshot pop-up (`Capture.cs`)** opens the Files app.
+
 ## 2.9.17 — Tiling That Works Like Hyprland
 
 - **New windows split the tile you are in (`tree.rs`)**, along its longer side. Before, every window that opened or closed reshuffled the others. Now closing one gives its space to its neighbour, and a minimized window comes back to its place.

@@ -4,8 +4,9 @@
 // window manager's anti-cheat shield is up) everything here is hidden and Alt+Tab goes back to Windows' own switcher.
 // No keyboard or mouse hooks: RegisterHotKey for Alt+Tab, and polling for the rest.
 // Built on the PC by Build-Tools.ps1 into "Win11 Magic Install Dock.exe" (strict C# 5).
-//   --toggle dock|widgets|switcher   turn one part on or off
+//   --toggle dock|widgets|switcher|explorer   turn one part on or off
 //   --hide smart|always|never        when the dock gets out of the way
+//   --explorer-key win+s             the one shortcut that opens Explorer (see ExplorerDoor)
 // Settings and pins: ~\.config\desktop-theme\dock.txt and dock-pins.txt. Errors: dock.log beside them.
 using System;
 using System.Collections.Generic;
@@ -38,6 +39,7 @@ static class DockApp
             string a = args[i].ToLowerInvariant(), v = args[i + 1].ToLowerInvariant();
             if (a == "--toggle") { settings.Toggle(v); settings.Save(); }
             else if (a == "--hide" && (v == "smart" || v == "always" || v == "never")) { settings.Hide = v; settings.Save(); }
+            else if (a == "--explorer-key" && HotKey.Parse(v) != null) { settings.ExplorerKey = v; settings.Save(); }
         }
 
         bool fresh;
@@ -48,7 +50,7 @@ static class DockApp
                 try { using (EventWaitHandle ev = EventWaitHandle.OpenExisting(ReloadEventName)) ev.Set(); } catch { }
                 return;
             }
-            if (!settings.Dock && !settings.Widgets && !settings.Switcher) return;
+            if (settings.AllOff) return;
             try { Native.SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { }
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object s, ThreadExceptionEventArgs te) { Log(te.Exception); };
@@ -105,6 +107,7 @@ static class Native
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
@@ -155,8 +158,9 @@ interface IShellItemImageFactory
 
 sealed class DockSettings
 {
-    public bool Dock = true, Widgets = true, Switcher = true;
-    public string Hide = "smart";
+    public bool Dock = true, Widgets = true, Switcher = true, Explorer = true;    // Explorer: only through its shortcut
+    public string Hide = "smart", ExplorerKey = "win+s";
+    public bool AllOff { get { return !Dock && !Widgets && !Switcher && !Explorer; } }
     static string FilePath { get { return Path.Combine(DockApp.StateDir, "dock.txt"); } }
 
     public static DockSettings Load()
@@ -172,6 +176,8 @@ sealed class DockSettings
                 if (p[0] == "dock") s.Dock = on;
                 else if (p[0] == "widgets") s.Widgets = on;
                 else if (p[0] == "switcher") s.Switcher = on;
+                else if (p[0] == "explorer") s.Explorer = on;
+                else if (p[0] == "explorer-key" && HotKey.Parse(p[1]) != null) s.ExplorerKey = p[1];
                 else if (p[0] == "hide" && (p[1] == "always" || p[1] == "never")) s.Hide = p[1];
             }
         }
@@ -184,12 +190,13 @@ sealed class DockSettings
         if (part == "dock") Dock = !Dock;
         else if (part == "widgets") Widgets = !Widgets;
         else if (part == "switcher") Switcher = !Switcher;
+        else if (part == "explorer") Explorer = !Explorer;
     }
 
     public void Save()
     {
         Directory.CreateDirectory(DockApp.StateDir);
-        File.WriteAllLines(FilePath, new string[] { "dock=" + (Dock ? "on" : "off"), "widgets=" + (Widgets ? "on" : "off"), "switcher=" + (Switcher ? "on" : "off"), "hide=" + Hide });
+        File.WriteAllLines(FilePath, new string[] { "dock=" + (Dock ? "on" : "off"), "widgets=" + (Widgets ? "on" : "off"), "switcher=" + (Switcher ? "on" : "off"), "hide=" + Hide, "explorer=" + (Explorer ? "on" : "off"), "explorer-key=" + ExplorerKey });
     }
 }
 
@@ -338,6 +345,15 @@ sealed class AppRef
 {
     public string Key, Name, Target, Args = "";
     public string IconPath;
+    public static readonly string FilesExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Files\\Files.App.Launcher.exe");
+
+    // The Files app, whichever edition is installed
+    public static AppRef Files()
+    {
+        AppRef a = new AppRef();
+        a.Key = "files-app"; a.Name = "Files"; a.Target = a.IconPath = FilesExe;
+        return a;
+    }
 
     public static AppRef FromExe(string path)
     {
@@ -360,6 +376,7 @@ sealed class AppRef
 
     public static AppRef FromStore(string id, string name)
     {
+        if (Regex.IsMatch(id, "^Files[A-Za-z]*_[a-z0-9]+!", RegexOptions.IgnoreCase) && File.Exists(FilesExe)) return Files();
         AppRef a = new AppRef();
         a.Key = id.ToLowerInvariant(); a.Name = name; a.IconPath = "shell:AppsFolder\\" + id;
         a.Target = "explorer.exe"; a.Args = a.IconPath;
@@ -568,7 +585,8 @@ static class Pins
         }
         string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        AddExe(pins, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"));
+        if (File.Exists(AppRef.FilesExe)) pins.Add(AppRef.Files());
+        else AddExe(pins, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"));
         AddExe(pins, DefaultBrowser());
         if (File.Exists(local + @"\Microsoft\WindowsApps\wt.exe")) pins.Add(AppRef.FromStore("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Terminal"));
         AddExe(pins, Newest(local + @"\Discord", "Discord.exe"));
@@ -920,6 +938,7 @@ sealed class DockForm : LayeredForm
             m.Items.Add(new ToolStripSeparator());
             Add(m, "Desktop widgets", c.Settings.Widgets, delegate { c.Settings.Toggle("widgets"); c.SettingsChanged(); });
             Add(m, "Our Alt+Tab", c.Settings.Switcher, delegate { c.Settings.Toggle("switcher"); c.SettingsChanged(); });
+            Add(m, "Explorer only with " + c.Settings.ExplorerKey, c.Settings.Explorer, delegate { c.Settings.Toggle("explorer"); c.SettingsChanged(); });
             m.Items.Add(new ToolStripSeparator());
             Add(m, "Themes", false, delegate { c.RunTool("Themes", ""); });
             Add(m, "System menu", false, delegate { c.RunTool("Menu", ""); });
@@ -1177,25 +1196,52 @@ sealed class SwitcherForm : Form
     protected override void Dispose(bool disposing) { if (disposing) watch.Dispose(); base.Dispose(disposing); }
 }
 
+// A shortcut written like "win+s" or "ctrl+alt+f9"
+sealed class HotKey
+{
+    public uint Mods, Vk;
+    public static HotKey Parse(string text)
+    {
+        HotKey k = new HotKey();
+        foreach (string part in text.ToLowerInvariant().Split('+'))
+        {
+            string p = part.Trim();
+            int f;
+            if (p == "win" || p == "super") k.Mods |= 8;
+            else if (p == "ctrl") k.Mods |= 2;
+            else if (p == "alt") k.Mods |= 1;
+            else if (p == "shift") k.Mods |= 4;
+            else if (k.Vk != 0) return null;
+            else if (p == "tab") k.Vk = 9;
+            else if (p == "esc") k.Vk = 0x1B;
+            else if (p.Length == 1 && (p[0] >= 'a' && p[0] <= 'z' || p[0] >= '0' && p[0] <= '9')) k.Vk = char.ToUpperInvariant(p[0]);
+            else if (p.Length > 1 && p[0] == 'f' && int.TryParse(p.Substring(1), out f) && f >= 1 && f <= 24) k.Vk = (uint)(0x6F + f);
+            else return null;
+        }
+        return k.Vk != 0 && (k.Mods & 11) != 0 ? k : null;    // a bare letter would take it from every program
+    }
+}
+
+// One or more shortcuts that are taken and given back together
 sealed class HotkeyWindow : NativeWindow, IDisposable
 {
-    readonly Action<bool> pressed;
+    readonly Action<int> pressed;
+    HotKey[] keys;
     bool on;
-    public HotkeyWindow(Action<bool> onTab) { pressed = onTab; CreateHandle(new CreateParams()); }
+    public HotkeyWindow(Action<int> onKey, params HotKey[] list) { pressed = onKey; keys = list; CreateHandle(new CreateParams()); }
+    public bool On { get { return on; } }
+    public void Change(params HotKey[] list) { Set(false); keys = list; }
     public void Set(bool want)
     {
         if (want == on) return;
-        if (want)
-        {
-            on = Native.RegisterHotKey(Handle, 1, 1, 9) && Native.RegisterHotKey(Handle, 2, 5, 9);
-            if (on) return;
-        }
-        Native.UnregisterHotKey(Handle, 1); Native.UnregisterHotKey(Handle, 2);
-        on = false;
+        on = want;
+        for (int i = 0; i < keys.Length; i++)
+            if (!want) Native.UnregisterHotKey(Handle, i + 1);
+            else if (!Native.RegisterHotKey(Handle, i + 1, keys[i].Mods, keys[i].Vk)) { Set(false); return; }
     }
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x312) { pressed(m.WParam.ToInt32() == 2); return; }
+        if (m.Msg == 0x312) { pressed(m.WParam.ToInt32() - 1); return; }
         base.WndProc(ref m);
     }
     public void Dispose() { Set(false); DestroyHandle(); }
@@ -1214,6 +1260,120 @@ sealed class HotkeyWindow : NativeWindow, IDisposable
     }
 }
 
+// Explorer stays the shell that games expect, but its folder windows only open with one shortcut. A folder window that
+// another program opens goes to the Files app instead. Left alone: open and save dialogs (they aren't Explorer windows),
+// Control Panel and other places Files can't show, windows that were open before, and everything when the Files app isn't
+// installed, when the shortcut couldn't be registered (there would be no way in), or when this program isn't running.
+sealed class ExplorerDoor
+{
+    readonly HashSet<IntPtr> allowed = new HashSet<IntPtr>();
+    readonly HashSet<IntPtr> busy = new HashSet<IntPtr>();
+    DateTime openUntil;
+
+    static List<IntPtr> Folders()
+    {
+        List<IntPtr> r = new List<IntPtr>();
+        IntPtr h = IntPtr.Zero;
+        while ((h = Native.FindWindowEx(IntPtr.Zero, h, "CabinetWClass", null)) != IntPtr.Zero && r.Count < 200) if (Native.IsWindowVisible(h)) r.Add(h);
+        return r;
+    }
+
+    public void AllowOpenOnes() { lock (allowed) foreach (IntPtr h in Folders()) allowed.Add(h); }
+
+    public void Open()
+    {
+        openUntil = DateTime.UtcNow.AddSeconds(10);
+        Run(delegate
+        {
+            Native.AllowSetForegroundWindow(-1);
+            // Explorer now and then refuses the first request
+            for (int i = 0; i < 2; i++) { if (NewWindow()) return; Thread.Sleep(200); }
+            // This always opens Explorer itself, with the user's folder selected
+            using (Process p = Process.Start("explorer.exe", "/select,\"" + Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "\"")) { }
+        });
+    }
+
+    // Not "explorer.exe <folder>": folders are set to open in the Files app, and that covers it too
+    bool NewWindow()
+    {
+        dynamic w = null;
+        try
+        {
+            w = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("C08AFD90-F2A1-11D1-8455-00A0C91F3880")));
+            w.Navigate(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            w.Visible = true;
+            IntPtr h = new IntPtr(Convert.ToInt64(w.HWND));
+            lock (allowed) allowed.Add(h);
+            Native.SetForegroundWindow(h);
+            return true;
+        }
+        catch (COMException) { return false; }
+        finally { if (w != null) Marshal.ReleaseComObject(w); }
+    }
+
+    static void Run(Action work)
+    {
+        Thread t = new Thread((ThreadStart)delegate { try { work(); } catch (Exception e) { DockApp.Log("Explorer: " + e.Message); } });
+        t.SetApartmentState(ApartmentState.STA); t.IsBackground = true;
+        t.Start();
+    }
+
+    public void Check()
+    {
+        List<IntPtr> open = Folders();
+        lock (allowed)
+        {
+            allowed.RemoveWhere(delegate(IntPtr h) { return !Native.IsWindow(h); });
+            busy.RemoveWhere(delegate(IntPtr h) { return !Native.IsWindow(h); });
+            foreach (IntPtr h in open)
+            {
+                if (allowed.Contains(h) || busy.Contains(h)) continue;
+                if (DateTime.UtcNow < openUntil || !File.Exists(AppRef.FilesExe)) { allowed.Add(h); continue; }
+                busy.Add(h);
+                IntPtr folder = h;
+                Native.ShowWindowAsync(h, 0);
+                Run(delegate { SendToFiles(folder); });
+            }
+        }
+    }
+
+    void SendToFiles(IntPtr h)
+    {
+        string path = null;
+        try
+        {
+            for (int i = 0; i < 25 && path == null; i++) { path = PathOf(h); if (path == null) Thread.Sleep(100); }
+            // Home and This PC are Files' own start page
+            bool home = path != null && (path.StartsWith("::{20D04FE0", StringComparison.OrdinalIgnoreCase) || path.StartsWith("::{F874310E", StringComparison.OrdinalIgnoreCase)) && path.IndexOf('\\') < 0;
+            if (home || (path != null && Directory.Exists(path)))
+            {
+                string arg = home ? "" : "\"" + (path.EndsWith("\\") ? path + "." : path) + "\"";
+                using (Process p = Process.Start(new ProcessStartInfo(AppRef.FilesExe, arg) { UseShellExecute = true })) { }
+                Native.PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero);
+                return;
+            }
+        }
+        catch (Exception e) { DockApp.Log("Explorer to Files: " + e.Message); }
+        lock (allowed) allowed.Add(h);
+        Native.ShowWindowAsync(h, 5);
+        Native.SetForegroundWindow(h);
+    }
+
+    static string PathOf(IntPtr h)
+    {
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+        try
+        {
+            dynamic windows = shell.Windows();
+            for (int i = 0; i < windows.Count; i++)
+                try { dynamic w = windows.Item(i); if (w != null && Convert.ToInt64(w.HWND) == h.ToInt64()) return w.Document.Folder.Self.Path; }
+                catch (Exception) { }    // still opening, or just closed
+            return null;
+        }
+        finally { Marshal.ReleaseComObject(shell); }
+    }
+}
+
 sealed class DockController : ApplicationContext
 {
     static readonly string[] VideoApps = { "chrome", "msedge", "firefox", "brave", "zen", "vivaldi", "opera", "vlc", "mpv", "mpc-hc64", "spotify" };
@@ -1222,7 +1382,8 @@ sealed class DockController : ApplicationContext
     readonly List<DockForm> docks = new List<DockForm>();
     readonly string scriptsDir = Path.GetDirectoryName(Application.ExecutablePath);
     readonly SwitcherForm switcher;
-    readonly HotkeyWindow hotkeys;
+    readonly HotkeyWindow hotkeys, explorerKey;
+    readonly ExplorerDoor door = new ExplorerDoor();
     WidgetsForm widgets;
     List<AppRef> pins;
     volatile bool displayChanged;
@@ -1243,7 +1404,9 @@ sealed class DockController : ApplicationContext
         pins = Pins.Load();
         CheckTheme();
         switcher = new SwitcherForm(this);
-        hotkeys = new HotkeyWindow(switcher.Step);
+        hotkeys = new HotkeyWindow(delegate(int i) { switcher.Step(i == 1); }, HotKey.Parse("alt+tab"), HotKey.Parse("alt+shift+tab"));
+        explorerKey = new HotkeyWindow(delegate { door.Open(); }, HotKey.Parse(settings.ExplorerKey));
+        door.AllowOpenOnes();
         SystemEvents.DisplaySettingsChanged += OnDisplay;
         Apply();
         timer.Interval = 80;
@@ -1268,7 +1431,8 @@ sealed class DockController : ApplicationContext
             if (!quiet) UpdateItems();
         }
         if (quiet) return;
-        if (tick % 60 == 0) hotkeys.Set(Settings.Switcher);    // refused earlier: Explorer may have restarted since
+        if (tick % 60 == 0) TakeKeys();
+        if (explorerKey.On) door.Check(); else if (tick % 12 == 0) door.AllowOpenOnes();
         if (tick % 12 == 0 && CheckTheme()) foreach (DockForm d in docks) d.Redraw();
         if (tick % 36 == 0 && widgets != null) widgets.Refresh(false);
         Point mouse = Cursor.Position;
@@ -1293,7 +1457,7 @@ sealed class DockController : ApplicationContext
     {
         if (on == quiet) return;
         quiet = on;
-        hotkeys.Set(!on && Settings.Switcher);
+        TakeKeys();
         if (on)
         {
             switcher.Finish(false);
@@ -1308,13 +1472,21 @@ sealed class DockController : ApplicationContext
         foreach (DockForm d in docks) d.Dispose();
         docks.Clear();
         if (widgets != null) { widgets.Dispose(); widgets = null; }
-        if (!Settings.Dock && !Settings.Widgets && !Settings.Switcher) { HotkeyWindow.TellExplorer(false); ExitThread(); return; }
+        if (Settings.AllOff) { HotkeyWindow.TellExplorer(false); ExitThread(); return; }
         List.Refresh();
         if (Settings.Dock) foreach (Screen s in Screen.AllScreens) docks.Add(new DockForm(this, s));
         UpdateItems();
         if (Settings.Widgets) { widgets = new WidgetsForm(this); if (!quiet) widgets.Refresh(true); }
         HotkeyWindow.TellExplorer(Settings.Switcher);
+        explorerKey.Change(HotKey.Parse(Settings.ExplorerKey));
+        TakeKeys();
+    }
+
+    // Again every few seconds, for a key that another program held or that Explorer took when it restarted
+    void TakeKeys()
+    {
         hotkeys.Set(!quiet && Settings.Switcher);
+        explorerKey.Set(!quiet && Settings.Explorer);
     }
 
     bool CheckTheme()
@@ -1407,7 +1579,7 @@ sealed class DockController : ApplicationContext
         if (disposing)
         {
             SystemEvents.DisplaySettingsChanged -= OnDisplay;
-            timer.Dispose(); hotkeys.Dispose(); switcher.Dispose();
+            timer.Dispose(); hotkeys.Dispose(); explorerKey.Dispose(); switcher.Dispose();
             foreach (DockForm d in docks) d.Dispose();
             docks.Clear();
             if (widgets != null) { widgets.Dispose(); widgets = null; }

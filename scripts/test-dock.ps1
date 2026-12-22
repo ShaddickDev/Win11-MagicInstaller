@@ -44,6 +44,9 @@ public static class W {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint m, uint v);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
     public static bool AltTabFree() { bool ok = RegisterHotKey(IntPtr.Zero, 77, 1, 9); if (ok) UnregisterHotKey(IntPtr.Zero, 77); return ok; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
+    public static IntPtr NextFolder(IntPtr after) { return FindWindowEx(IntPtr.Zero, after, "CabinetWClass", null); }
+    public static void Press(params byte[] keys) { foreach (byte k in keys) Key(k, false); System.Threading.Thread.Sleep(60); Array.Reverse(keys); foreach (byte k in keys) Key(k, true); }
     public static IntPtr Find(string t) { return FindWindow(null, t); }    // PowerShell would pass "" for the class
     public static string Title(IntPtr h) { StringBuilder b = new StringBuilder(300); GetWindowText(h, b, 300); return b.ToString(); }
     public static bool Shown(string t) { IntPtr h = FindWindow(null, t); return h != IntPtr.Zero && IsWindowVisible(h); }
@@ -77,6 +80,7 @@ $refs = '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll'
 using System; using System.Drawing; using System.Windows.Forms;
 class A { [STAThread] static void Main(string[] a) { Form f = new Form(); f.Text = a[0]; f.StartPosition = FormStartPosition.Manual;
     f.Bounds = new Rectangle(int.Parse(a[1]), int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4])); f.BackColor = ColorTranslator.FromHtml(a[5]);
+    if (a.Length > 6 && a[6] == "dialog") { OpenFileDialog d = new OpenFileDialog(); d.Title = a[0]; d.ShowDialog(); return; }
     if (a.Length > 6) { f.FormBorderStyle = FormBorderStyle.None; f.Bounds = Screen.PrimaryScreen.Bounds; f.TopMost = true; } Application.Run(f); } }
 '@)
 [IO.File]::WriteAllText("$work\wm.cs", @'
@@ -97,6 +101,17 @@ function Line([string]$exe) { $p = "$work\$exe.exe"; "$($p.ToLowerInvariant())`t
 
 $ek = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
 Remove-ItemProperty $ek -Name AltTabSettings -ErrorAction SilentlyContinue
+# As setup does it: Explorer gives up its Win shortcuts, and the Files app (a stand-in that notes what it is asked) opens folders
+$policy = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+if (-not (Test-Path $policy)) { New-Item $policy -Force | Out-Null }
+New-ItemProperty $policy -Name NoWinKeys -Value 1 -PropertyType DWord -Force | Out-Null
+$files = Join-Path $env:LOCALAPPDATA 'Files\Files.App.Launcher.exe'
+New-Item -ItemType Directory -Force -Path (Split-Path $files) | Out-Null
+$note = 'using System; using System.IO; class N { static void Main(string[] a) { File.AppendAllText(Path.Combine(Path.GetTempPath(), "w11m-dock-test\\") + Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]) + ".txt", "[" + string.Join("|", a) + "]\r\n"); } }'
+[IO.File]::WriteAllText("$work\note.cs", $note)
+& $csc /nologo /target:winexe "/out:$files" "$work\note.cs"
+function Get-Folders { $n = 0; $x = [IntPtr]::Zero; while (($x = [W]::NextFolder($x)) -ne [IntPtr]::Zero) { if ([W]::IsWindowVisible($x)) { $n++ } }; $n }
+function Close-Folders { foreach ($w in @((New-Object -ComObject Shell.Application).Windows())) { try { $w.Quit() } catch { } }; [void](Wait-For { (Get-Folders) -eq 0 }) }
 Check (-not [W]::AltTabFree()) 'Explorer holds Alt+Tab to begin with'
 $dock = Start-Process $dockExe -PassThru
 Check (Wait-For { (Get-ItemProperty $ek).AltTabSettings -eq 1 }) 'the dock asks Explorer to leave Alt+Tab to it'
@@ -170,6 +185,33 @@ Check (-not [W]::Shown('Win11MagicSwitcher')) "Alt+Tab in a game is Windows' own
 [W]::Key(0x1B, $false); [W]::Key(0x1B, $true); [W]::Key(0x12, $true)
 Get-Process Game | Stop-Process -Force
 Check (Wait-For { [W]::Shown('Win11MagicDock') -and [W]::Shown('Win11MagicWidgets') } 10) 'and they come back afterwards'
+
+# Explorer: one way in
+Start-Process explorer.exe -ArgumentList 'C:\Windows\Web'
+Check (Wait-For { (Get-Content "$work\Files.App.Launcher.txt" -ErrorAction SilentlyContinue) -contains '[C:\Windows\Web]' } 15) 'a folder that another program opens in Explorer goes to the Files app'
+Check (Wait-For { (Get-Folders) -eq 0 }) 'and its Explorer window closes'
+foreach ($verb in 'open', 'explore') { $k = "HKCU:\SOFTWARE\Classes\Folder\shell\$verb\command"; New-Item $k -Force | Out-Null; New-ItemProperty $k -Name '(default)' -Value "`"$files`" `"%1`"" -Force | Out-Null; New-ItemProperty $k -Name DelegateExecute -Value '' -Force | Out-Null }
+[W]::Press(0x5B, 0x53)
+Check (Wait-For { (Get-Folders) -eq 1 } 15) 'Win+S opens Explorer, also with Files as the default file manager'
+Start-Sleep -Seconds 3
+Check ((Get-Folders) -eq 1) 'and it stays open'
+Save-Shot '6-explorer'
+Close-Folders
+Start-Process $dockExe -ArgumentList '--explorer-key', 'ctrl+alt+e' -Wait; Start-Sleep -Seconds 1
+[W]::Press(0x11, 0x12, 0x45)
+Check (Wait-For { (Get-Folders) -eq 1 } 15) 'the shortcut can be changed'
+Close-Folders
+Start-Sleep -Seconds 8
+# With Files as the default file manager, Windows asks Files itself for Control Panel. This is about a window that Explorer opened
+foreach ($verb in 'open', 'explore') { Remove-Item "HKCU:\SOFTWARE\Classes\Folder\shell\$verb" -Recurse -Force }
+Start-Process control.exe
+Check (Wait-For { (Get-Folders) -eq 1 } 15) 'Control Panel, which Files cannot show, still opens'
+Start-Sleep -Seconds 3; Check ((Get-Folders) -eq 1) 'and stays open'
+Close-Folders
+$dlg = Open-App 'Beta' @('Picker', '0', '0', '10', '10', '#000000', 'dialog')
+Start-Sleep -Seconds 2
+Check ([W]::Shown('Picker')) 'an open dialog inside a program is left alone'
+Save-Shot '7-dialog'
 
 # Load, switches and closing
 $dock.Refresh(); $cpu = $dock.TotalProcessorTime.TotalMilliseconds; Start-Sleep -Seconds 5; $dock.Refresh()
