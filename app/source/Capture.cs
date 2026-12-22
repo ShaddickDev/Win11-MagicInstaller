@@ -1374,7 +1374,14 @@ sealed class ToastForm : Form
         base.OnMouseClick(e);
         if (e.Button == MouseButtons.Left && !string.IsNullOrEmpty(_filePath) && File.Exists(_filePath))
         {
-            try { Process.Start("explorer.exe", "/select,\"" + _filePath + "\""); } catch { }
+            // The Files app if it is there, otherwise Explorer
+            string files = Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\Files\Files.App.Launcher.exe");
+            try
+            {
+                if (File.Exists(files)) Process.Start(files, "\"" + Path.GetDirectoryName(_filePath) + "\"");
+                else Process.Start("explorer.exe", "/select,\"" + _filePath + "\"");
+            }
+            catch { }
         }
         Close();
     }
