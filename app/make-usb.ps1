@@ -712,7 +712,7 @@ function Build-Usb($isoItem, $disk) {
     # ---- check every file
     $script:StickState = 'was written but failed the check, so write it again (or try another stick/port)'
     if ($hashJob) { Receive-Job $hashJob -Wait -ErrorAction SilentlyContinue | Out-Null; Remove-Job $hashJob -Force }
-    $bad = Run-Step 'Checking every file on the stick' 0.94 1.0 {
+    $check = {
         param($s, $u, $h)
         $bad = @()
         foreach ($f in Get-ChildItem -LiteralPath $s -Recurse -File) {
@@ -733,7 +733,22 @@ function Build-Usb($isoItem, $disk) {
             if (-not $t -or $t.Hash -ne (Get-FileHash -LiteralPath "$s$rel" -Algorithm SHA256).Hash) { $bad += $rel }
         }
         $bad
-    } @($Stage, $usb, $hashFile) $null 40 'sizes, plus SHA-256 of the Windows image and start-up files'
+    }
+    $what = 'sizes, plus SHA-256 of the Windows image and start-up files'
+    $bad = @(Run-Step 'Checking every file on the stick' 0.94 1.0 $check @($Stage, $usb, $hashFile) $null 40 $what | Where-Object { $_ })
+    if ($bad) {
+        # one bad write on an otherwise fine stick: those files are written once more and everything is checked again
+        Log "Didn't match, copied again: $($bad -join ', ')"
+        $bad = @(Run-Step 'Copying some files again' 0.94 0.96 {
+            param($s, $u, $files)
+            foreach ($rel in $files) {
+                Remove-Item -LiteralPath "$u$rel" -Force -ErrorAction SilentlyContinue
+                New-Item -ItemType Directory -Force -Path (Split-Path "$u$rel") | Out-Null
+                Copy-Item -LiteralPath "$s$rel" "$u$rel" -Force -ErrorAction SilentlyContinue
+            }
+        } @($Stage, $usb, $bad) $null 60 "$($bad.Count) file(s)")
+        $bad = @(Run-Step 'Checking every file on the stick' 0.96 1.0 $check @($Stage, $usb, $hashFile) $null 40 $what | Where-Object { $_ })
+    }
     if ($bad) { Stop-Build "these files on the stick don't match: $(@($bad) -join ', ')" }
     # ---- the Wi-Fi this PC is on, so the new install is online by itself (no joining a network during setup).
     # Saved straight onto the stick (never into the work folder). The new install imports it and then deletes

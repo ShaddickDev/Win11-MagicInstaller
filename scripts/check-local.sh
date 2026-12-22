@@ -31,7 +31,10 @@ P
 else skip 'PowerShell scripts parse' PowerShell; fi
 if command -v mcs > /dev/null; then run 'C# tools compile' tools; else skip 'C# tools compile' 'Mono (mcs)'; fi
 if command -v cargo > /dev/null; then run 'Linux app tests' bash -c 'cd rust/win11-magic-cli && cargo test --quiet'; else skip 'Linux app tests' cargo; fi
-if command -v x86_64-w64-mingw32-gcc > /dev/null; then run 'w11m-fat32.exe compiles' x86_64-w64-mingw32-gcc -O2 -static -Wall -Wextra -Werror -o "$tmp/f.exe" app/source/Format-EFI.c; else skip 'w11m-fat32.exe compiles' mingw; fi
+fat32() { python3 app/source/ntfs-template.py "$tmp/ntfs-template.h" && x86_64-w64-mingw32-gcc -O2 -static -Wall -Wextra -Werror -I "$tmp" -o "$tmp/f.exe" app/source/Format-EFI.c; }
+if ! command -v x86_64-w64-mingw32-gcc > /dev/null; then skip 'w11m-fat32.exe compiles' mingw
+elif ! PATH="$PATH:/usr/sbin:/sbin" command -v mkntfs > /dev/null; then skip 'w11m-fat32.exe compiles' ntfs-3g
+else run 'w11m-fat32.exe compiles' fat32; fi
 if command -v gcc > /dev/null; then run 'older .run files' bash scripts/test-launcher.sh; else skip 'older .run files' gcc; fi
 [ $bad = 0 ] && echo 'Everything that can be checked here passes.'
 exit $bad

@@ -505,19 +505,30 @@ mount "$PART" "$USB_MNT"
 # ---------------------------------------------------------------- fast integrity verify (single pass over USB)
 say "Verifying boot files and Windows image on the stick"
 mark 0.94 1.00 "Verifying boot files and Windows image"
-bad=0
-# Byte-for-byte check on every critical boot & unattended file
-for f in efi/boot/bootx64.efi efi/microsoft/boot/bcd boot/boot.sdi bootmgr.efi sources/boot.wim autounattend.xml autowipe.cmd autoinstall.exe w11m-fat32.exe; do
-    [[ -f $STAGE/$f ]] || continue
-    cmp -s "$STAGE/$f" "$USB_MNT/$f" || { echo "  mismatch: $f"; bad=1; }
-done
-# Fast size check on all copied files
-( cd "$STAGE" && find . -type f -print0 ) | while IFS= read -r -d '' f; do
-    [[ -f "$USB_MNT/$f" && $(stat -c '%s' "$STAGE/$f") == $(stat -c '%s' "$USB_MNT/$f") ]] || { echo "  size mismatch: $f"; exit 1; }
-done || bad=1
-# Single integrity pass over split Windows image
-wimlib-imagex verify "$USB_MNT/sources/install.swm" --ref="$USB_MNT/sources/install*.swm" >/dev/null 2>&1 || bad=1
-((bad == 0)) || die "the USB copy doesn't match. Try another stick or port and run this again."
+# prints the files on the stick that differ from the build
+check_stick() {
+    local f
+    # Byte-for-byte check on every critical boot & unattended file
+    for f in efi/boot/bootx64.efi efi/microsoft/boot/bcd boot/boot.sdi bootmgr.efi sources/boot.wim autounattend.xml autowipe.cmd autoinstall.exe w11m-fat32.exe; do
+        [[ ! -f $STAGE/$f ]] || cmp -s "$STAGE/$f" "$USB_MNT/$f" || echo "$f"
+    done
+    # Fast size check on all copied files
+    ( cd "$STAGE" && find . -type f -printf '%P\0' ) | while IFS= read -r -d '' f; do
+        [[ -f "$USB_MNT/$f" && $(stat -c '%s' "$STAGE/$f") == $(stat -c '%s' "$USB_MNT/$f") ]] || echo "$f"
+    done
+    # Single integrity pass over split Windows image
+    wimlib-imagex verify "$USB_MNT/sources/install.swm" --ref="$USB_MNT/sources/install*.swm" >/dev/null 2>&1 \
+        || ( cd "$STAGE" && ls sources/install*.swm )
+}
+mapfile -t bad < <(check_stick | sort -u)
+if ((${#bad[@]})); then
+    # one bad write on an otherwise fine stick: those files are written once more and everything is checked again
+    echo "  These didn't match and are copied again: ${bad[*]}"
+    for f in "${bad[@]}"; do rm -f "$USB_MNT/$f"; mkdir -p "$(dirname "$USB_MNT/$f")"; cp "$STAGE/$f" "$USB_MNT/$f" || true; done
+    sync; umount "$USB_MNT"; blockdev --flushbufs "$PART" 2>/dev/null || true; mount "$PART" "$USB_MNT"
+    mapfile -t bad < <(check_stick | sort -u)
+fi
+((${#bad[@]} == 0)) || die "the USB copy doesn't match (${bad[*]}). Try another stick or port and run this again."
 echo "Install script on the stick: v$(sed -n 's/^set "AWVER=\([0-9.]*\)".*/\1/p' "$USB_MNT/autowipe.cmd")"
 echo "On the stick now:"
 ls -la "$USB_MNT" | sed 's/^/  /'
