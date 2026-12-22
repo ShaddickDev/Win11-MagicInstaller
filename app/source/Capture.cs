@@ -864,6 +864,9 @@ sealed class CaptureOverlayForm : Form
         base.OnMouseUp(e);
         if (e.Button != MouseButtons.Left) return;
 
+        // Windows can leave out the last move before a quick release, so the place of the release counts too
+        if (_resizeHandle >= 0 || _movingSel || _selecting || _drawing) OnMouseMove(e);
+
         if (_resizeHandle >= 0 || _movingSel)
         {
             _resizeHandle = -1;
