@@ -1,0 +1,79 @@
+name: Install Windows in a virtual machine
+
+# Makes a real stick with make-usb.sh, installs Windows from it with nobody touching it, and checks the desktop and apps.
+# Takes about two hours, so it runs only by hand, or when a pull request changes this test itself.
+on:
+  workflow_dispatch:
+    inputs:
+      until:
+        description: 'How far: desktop, or apps for the background part too'
+        type: choice
+        options: [apps, desktop]
+        default: apps
+  pull_request:
+    paths: [.github/workflows/full-install.yml, scripts/test-full-install.py]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        internet: ['yes', later]        # later: no network until setup has finished without it
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make room and get the tools
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf ntfs-3g fdisk wimtools dosfstools parted rsync libarchive-tools p7zip-full xorriso efibootmgr imagemagick gcc-mingw-w64-x86-64
+          test -w /dev/kvm || sudo test -w /dev/kvm
+          df -h /
+      - name: Build the programs that go on the stick
+        run: |
+          mkdir -p app/bin
+          python3 app/source/ntfs-template.py app/source/ntfs-template.h
+          x86_64-w64-mingw32-gcc -O2 -s -static -Wall -Wextra -o app/bin/w11m-fat32.exe app/source/Format-EFI.c
+          rustup target add x86_64-pc-windows-gnu
+          (cd rust/win11-magic-wm && cargo build --release --target x86_64-pc-windows-gnu)
+          cp rust/win11-magic-wm/target/x86_64-pc-windows-gnu/release/win11-magic-wm.exe app/bin/
+          python3 app/source/build.py app/autounattend.xml
+      - name: Make the stick
+        run: |
+          echo '{"user":"Test","pc":"TESTPC","locale":"en-GB","tz":"GMT Standard Time","barLayout":"native-top","theme":"nord","shellMode":"minimal","extras":[],"disk":{"auto":"nvme"}}' > profile.json
+          python3 -I app/linux/w11c.py download "$PWD" > /tmp/download.log 2>&1 || { tail -c 2000 /tmp/download.log; exit 1; }
+          truncate -s 14G /tmp/stick.img
+          dev=$(sudo losetup -fP --show /tmp/stick.img)
+          # The app only takes real USB sticks, so this goes the terminal way: name the disk, then type ERASE (and n to restarting).
+          printf 'ERASE\nn\n' | sudo env W11C_ASKED=1 W11C_NODRIVERS=1 USB_DEVICE="$dev" bash app/linux/make-usb.sh > /tmp/make.log 2>&1 || { tr '\r' '\n' < /tmp/make.log | grep -v 'done$' | tail -60; exit 1; }
+          tr '\r' '\n' < /tmp/make.log | grep -a '==>' || true
+          sudo losetup -d "$dev"
+          sudo rm -rf .work ./*.esd
+          df -h /
+      - name: Install Windows from it
+        run: |
+          sudo python3 scripts/test-full-install.py /tmp/stick.img /tmp/out --memory 8G --minutes 200 \
+            --until ${{ inputs.until || 'apps' }} --internet ${{ matrix.internet }}
+      - name: Keep the pictures and logs
+        if: always()
+        run: |
+          sudo rm -f /tmp/out/disk.img /tmp/out/vars.fd /tmp/out/qmp.sock
+          sudo chown -R "$USER" /tmp/out 2>/dev/null || true
+      - name: Show the logs and a sheet of pictures
+        if: always()
+        run: python3 -I scripts/show-full-install.py /tmp/out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-install-${{ matrix.internet }}
+          path: /tmp/out
+          retention-days: 7
+          if-no-files-found: ignore

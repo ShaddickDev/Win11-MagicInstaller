@@ -34,7 +34,7 @@ class Qmp:
         self.f.readline()
         self.cmd("qmp_capabilities")
 
-    def cmd(self, name, **args):
+    def cmd(self, name, /, **args):
         self.f.write(json.dumps({"execute": name, "arguments": args}).encode() + b"\n")
         self.f.flush()
         while True:
@@ -95,24 +95,30 @@ def main():
     ap.add_argument("--until", choices=["pe", "desktop", "apps"], default="apps")
     ap.add_argument("--tcg", action="store_true", help="no hardware virtualisation: many times slower")
     ap.add_argument("--memory", default="5G")
-    ap.add_argument("--nic", default="e1000e", help="none = no network at all")
+    ap.add_argument("--nic", default="e1000e", help="the network card's model")
+    ap.add_argument("--internet", choices=["yes", "later", "no"], default="yes",
+                    help="later: the cable goes in once setup has finished without it; no: never")
     a = ap.parse_args()
+    if a.internet == "no" and a.until == "apps":
+        a.until = "desktop"             # the apps can't come without internet
     out = Path(a.out); shutil.rmtree(out, ignore_errors=True); (out / "screens").mkdir(parents=True); (out / "logs").mkdir()
     disk = str(out / "disk.img")
     subprocess.run(["truncate", "-s", "80G", disk], check=True)
     shutil.copy("/usr/share/OVMF/OVMF_VARS_4M.fd", out / "vars.fd")
     sock = str(out / "qmp.sock")
-    net = ["-nic", "none"] if a.nic == "none" else ["-netdev", "user,id=n", "-device", f"{a.nic},netdev=n"]
+    net = ["-netdev", "user,id=n", "-device", f"{a.nic},netdev=n,id=cable"]
     q = subprocess.Popen(["qemu-system-x86_64", "-machine", "q35", "-m", a.memory, "-smp", str(os.cpu_count()),
                           *(["-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "Nehalem"] if a.tcg else ["-accel", "kvm", "-cpu", "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time"]),
                           "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
                           "-drive", f"if=pflash,format=raw,file={out}/vars.fd",
-                          "-drive", f"file={disk},if=none,id=d,format=raw,discard=unmap", "-device", "nvme,drive=d,serial=W11MTEST",
-                          "-device", "qemu-xhci", "-drive", f"file={a.stick},if=none,id=u,format=raw", "-device", "usb-storage,drive=u,removable=on",
+                          "-drive", f"file={disk},if=none,id=d,format=raw,discard=unmap,cache=unsafe", "-device", "nvme,drive=d,serial=W11MTEST",
+                          "-device", "qemu-xhci", "-drive", f"file={a.stick},if=none,id=u,format=raw,cache=unsafe", "-device", "usb-storage,drive=u,removable=on",
                           "-device", "usb-tablet", *net, "-rtc", "base=localtime", "-display", "none", "-vga", "std",
                           "-qmp", f"unix:{sock},server,nowait"], stderr=open(out / "qemu.log", "w"))
     m = Qmp(sock); g = Guest(disk)
-    t0 = time.time(); last_pic = ""; last_step = ""; seen = {}; state = "installer"
+    if a.internet != "yes":
+        m.cmd("set_link", name="cable", up=False)
+    t0 = time.time(); plugged = a.internet == "yes"; last_pic = ""; last_step = ""; seen = {}; state = "installer"
     log = open(out / "timeline.txt", "w")
 
     def note(s):
@@ -152,12 +158,16 @@ def main():
                 state = "desktop"
                 if a.until == "desktop" and "Finished" in last_step:
                     time.sleep(30); break
+                if not plugged and a.internet == "later" and "Finished" in last_step:
+                    plugged = True; m.cmd("set_link", name="cable", up=True); note("network cable plugged in")
                 if "later.json" not in have:
                     state = "apps"; note("the background part has finished"); time.sleep(20); break
             if a.until == "pe" and m.resets:
                 break
         note(f"stopping, reached: {state}")
         if a.until != "pe":
+            m.cmd("send-key", keys=[{"type": "qcode", "data": "shift"}])        # the screen may have gone off by itself
+            time.sleep(10)
             m.cmd("screendump", filename=str(out / "screens" / "final.png"), format="png")
             m.cmd("system_powerdown")
             try:
@@ -195,9 +205,13 @@ def main():
         check("stepping in" not in text(g.read(f"{SCRIPTS}/watchdog.log")), "the watchdog never had to step in")
         for exe in ("Bar", "WM", "Launcher", "Menu", "Setup"):
             check(f"Win11 Magic Install {exe}.exe" in have, f"{exe} is there")
+        check("JetBrainsMonoNerdFont-Regular.ttf" in g.ls("Windows/Fonts"), "the desktop's icon font is there")
         prob = text(g.read("Users/Test/Desktop/SETUP-PROBLEMS.txt")).strip()
         if a.until == "apps":
             check(state == "apps", "the apps and updates finished")
+        if a.internet == "no":
+            check(len(prob.splitlines()) == 1 and prob.startswith("No internet during setup"), "the only problem reported is the missing internet")
+            prob = ""
         check(not prob, "no SETUP-PROBLEMS.txt" + (":\n        " + "\n        ".join(prob.splitlines()) if prob else ""))
     print(f"\n{len(bad)} check(s) failed" if bad else "\nEvery check passed.")
     sys.exit(1 if bad else 0)

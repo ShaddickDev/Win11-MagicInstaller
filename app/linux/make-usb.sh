@@ -352,6 +352,12 @@ if [[ -f $APPDIR/bin/win11-magic-wm.exe ]]; then
     cp "$APPDIR/bin/win11-magic-wm.exe" "$STAGE/Setup/Win11 Magic Install WM.exe"
     cp "$APPDIR/bin/win11-magic-wm.exe" "$STAGE/sources/\$OEM\$/\$\$/Setup/Scripts/Win11 Magic Install WM.exe"
 fi
+# The desktop's icon font, so the bar and dock have their icons without internet too
+if [[ -d $APPDIR/fonts ]]; then
+    mkdir -p "$STAGE/Setup/Fonts" "$STAGE/sources/\$OEM\$/\$\$/Fonts"
+    cp "$APPDIR"/fonts/*.ttf "$STAGE/Setup/Fonts/"
+    cp "$APPDIR"/fonts/*.ttf "$STAGE/sources/\$OEM\$/\$\$/Fonts/"
+fi
 # Only storage-controller drivers may sit in $WinPEDriver$ (Setup aborts with 0xE0000219 on
 # anything else); Wi-Fi/Bluetooth/network drivers go to Drivers\ and are installed after setup.
 if [[ $(cat "$WORK/drivers.mode" 2>/dev/null) != "$DRVMODE" || ! -d $WORK/drivers ]]; then

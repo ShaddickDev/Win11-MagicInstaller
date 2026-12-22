@@ -376,6 +376,27 @@ class SetupForm : Form
         Shown += delegate { PlacePw(); Activate(); if (p1 != null) p1.Focus(); };
     }
 
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+    // The PC doesn't sleep and the screen stays on while setup runs. Start and Search open above every window, this one
+    // too, and Windows likes to open Start by itself at the first sign-in: they are closed while this screen is up.
+    void KeepInFront()
+    {
+        if (WindowState == FormWindowState.Minimized) return;
+        SetThreadExecutionState(0x3);      // system and display, once: it has to be asked again and again
+        try
+        {
+            uint pid;
+            GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+            if (pid == 0) return;
+            using (var p = System.Diagnostics.Process.GetProcessById((int)pid))
+                if (p.ProcessName == "StartMenuExperienceHost" || p.ProcessName == "SearchHost") { p.Kill(); Activate(); }
+        }
+        catch { }
+    }
+
     void OnDisplaySettingsChanged(object sender, EventArgs e)
     {
         try
@@ -495,7 +516,7 @@ class SetupForm : Form
         wfGo.SetBounds(w - (int)(130 * s), py - (int)(2 * s), (int)(130 * s), (int)(32 * s));
         wfGo.Click += delegate { JoinChosen(); };
         wfMsg = new Label { ForeColor = Mut, BackColor = Bg, Font = fSmall, AutoSize = false, Text = "Looking for networks\u2026" };
-        wfMsg.SetBounds(0, py + (int)(36 * s), w, (int)(22 * s));
+        wfMsg.SetBounds(0, py + (int)(36 * s), w, (int)(40 * s));      // two lines
         // No working Wi-Fi and no cable: the desktop is set up now, and the apps install once there is internet (firstlogon.ps1)
         var without = new Button { Text = "Set up without internet", FlatStyle = FlatStyle.Flat, BackColor = Band, ForeColor = Fg, Font = fSmall };
         without.FlatAppearance.BorderSize = 0;
@@ -713,7 +734,7 @@ class SetupForm : Form
             var p = Progress.Read(file);
             if (p != null) { prog = p; }
             UpdateWifi();
-            if (prog == null || prog.State != "done") { try { HideConsoles(); } catch { } }
+            if (prog == null || prog.State != "done") { try { HideConsoles(); } catch { } KeepInFront(); }
         }
         pulse++;
         double target = Fraction();

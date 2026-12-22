@@ -634,6 +634,11 @@ function Build-Usb($isoItem, $disk) {
         Copy-Item "$App\bin\win11-magic-wm.exe" "$Stage\Setup\Win11 Magic Install WM.exe" -Force
         Copy-Item "$App\bin\win11-magic-wm.exe" "$Stage\sources\`$OEM`$\`$`$\Setup\Scripts\Win11 Magic Install WM.exe" -Force
     }
+    if (Test-Path "$App\fonts") {   # the desktop's icon font, so the bar and dock have their icons without internet too
+        New-Item -ItemType Directory -Force -Path "$Stage\Setup\Fonts", "$Stage\sources\`$OEM`$\`$`$\Fonts" | Out-Null
+        Copy-Item "$App\fonts\*.ttf" "$Stage\Setup\Fonts" -Force
+        Copy-Item "$App\fonts\*.ttf" "$Stage\sources\`$OEM`$\`$`$\Fonts" -Force
+    }
     Remove-Item "$Stage\autowipe.done" -ErrorAction SilentlyContinue
     Write-Target
     if (Test-Path "$Stage\Apps") { Remove-Item "$Stage\Apps" -Recurse -Force }

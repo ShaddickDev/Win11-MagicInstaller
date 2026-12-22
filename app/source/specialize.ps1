@@ -73,6 +73,11 @@ Set-TimeZone -Id (Prof 'tz' 'GMT Standard Time') -ErrorAction SilentlyContinue
 # Long paths (needed by komorebi and lots of game/mod tooling)
 Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled' 1
 
+# The icon font came with the stick (copied to C:\Windows\Fonts); Windows loads it at the next start
+foreach ($f in @{ n = 'JetBrainsMono NF Regular (TrueType)'; f = 'JetBrainsMonoNerdFont-Regular.ttf' }, @{ n = 'JetBrainsMono NF Bold (TrueType)'; f = 'JetBrainsMonoNerdFont-Bold.ttf' }) {
+    if (Test-Path "C:\Windows\Fonts\$($f.f)") { Set-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' $f.n $f.f 'String' }
+}
+
 # ---------------------------------------------------------------------------
 # 4. Edge: block it from ever being (re)installed, keep WebView2 updating
 #    The actual uninstall happens at first logon (RemoveEdge.ps1).
@@ -126,6 +131,7 @@ Set-Reg "$du\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement" 'S
 # Explorer / taskbar / Start
 $adv = "$du\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 Set-Reg $adv 'TaskbarAl' 0                    # left-align
+Set-Reg $adv 'StartShownOnUpgrade' 1          # or Start opens by itself at the first sign-in, over the setup window
 Set-Reg $adv 'ShowTaskViewButton' 0
 Set-Reg $adv 'TaskbarMn' 0
 Set-Reg $adv 'ShowCopilotButton' 0

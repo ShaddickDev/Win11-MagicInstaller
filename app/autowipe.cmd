@@ -19,7 +19,7 @@ rem EDITING: inside a ( ) block, an unquoted ")" in an echo ends the block early
 rem scripts/test-autowipe.ps1 runs every path on real Windows with fake disk tools; it erases nothing.
 rem To skip it once: delete this file from the stick.
 setlocal EnableExtensions EnableDelayedExpansion
-set "AWVER=2.9.25"
+set "AWVER=2.9.26"
 set "U=%~d0"
 set "LOG=X:\autowipe.log"
 set "USBLOG=%U%\autowipe-last.log"
@@ -419,6 +419,10 @@ if exist "%U%\Setup\Win11 Magic Install WM.exe" (
     echo Copying Rust Safe WM to %WL%:\Windows\Setup\Scripts >> "%LOG%"
     mkdir %WL%:\Windows\Setup\Scripts 2>nul
     copy /y "%U%\Setup\Win11 Magic Install WM.exe" "%WL%:\Windows\Setup\Scripts\Win11 Magic Install WM.exe" >> "%LOG%" 2>&1
+)
+if exist "%U%\Setup\Fonts" (
+    echo Copying the icon font to %WL%:\Windows\Fonts >> "%LOG%"
+    copy /y "%U%\Setup\Fonts\*.ttf" "%WL%:\Windows\Fonts\" >> "%LOG%" 2>&1
 )
 rem Which version this PC has: a quick update later refuses an older one (Apply-Update.ps1)
 mkdir %WL%:\Windows\Setup\Scripts 2>nul
