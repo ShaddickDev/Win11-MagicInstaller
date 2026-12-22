@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.9.21 — A Dock You Can Change, and One Shortcut for Explorer
+## 2.9.22 — A Dock You Can Change, and One Shortcut for Explorer
 
 - **Dock settings (`Dock.cs`):** right-click the dock, or System menu > Style > Dock, Alt+Tab & widgets. Changes show at once, and updates keep them.
 - **Apps:** add programs, files, folders and websites, or drop them on the dock. Drag to change the order, and give each its own name and icon.
