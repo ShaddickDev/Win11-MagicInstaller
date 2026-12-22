@@ -217,6 +217,22 @@ $j = Invoke-Tail $true 1 @([pscustomobject]@{ Id = 'b.b'; Name = 'B'; Why = 'cod
 $j = Invoke-Tail $true 2 @([pscustomobject]@{ Id = 'b.b'; Name = 'B'; Why = 'code 5' }); Check (-not $j -and $script:ended) 'after the third go it ends'
 $j = Invoke-Tail $true $null @(); Check (-not $j -and $script:ended) 'and it ends straight away when everything is in'
 
+# ---- a restart waits for apps that ask to save your work
+Check ($fa.Extent.Text -notmatch 'AutoEndTasks|WaitToKill|HungAppTimeout') 'setup leaves the waiting times of a restart alone'
+if ($env:OS -eq 'Windows_NT') {
+    . ([scriptblock]::Create((Get-Function $asts['Tune.ps1'] 'Restore-ShutdownDefaults')))
+    $done = [System.Collections.Generic.List[string]]::new(); $k = 'HKCU:\Software\W11MTest'
+    Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue; New-Item "$k\d", "$k\c" -Force | Out-Null
+    foreach ($n in 'AutoEndTasks=1', 'WaitToKillAppTimeout=2000', 'HungAppTimeout=3000', 'MenuShowDelay=0') { New-ItemProperty "$k\d" -Name $n.Split('=')[0] -Value $n.Split('=')[1] | Out-Null }
+    New-ItemProperty "$k\c" -Name WaitToKillServiceTimeout -Value '2000' | Out-Null
+    Restore-ShutdownDefaults "$k\d" "$k\c"
+    $d = Get-ItemProperty "$k\d"
+    Check ($null -eq $d.AutoEndTasks -and $null -eq $d.WaitToKillAppTimeout -and (Get-ItemProperty "$k\c").WaitToKillServiceTimeout -eq '5000') 'the values setup wrote go back to the defaults'
+    Check ($d.HungAppTimeout -eq '3000' -and $d.MenuShowDelay -eq '0') 'values you chose stay'
+    Restore-ShutdownDefaults "$k\d" "$k\c"; Check ($done.Count -eq 3) 'a second time does nothing'
+    Remove-Item $k -Recurse -Force
+}
+
 # ---- 5. the setup screen
 if ($env:OS -eq 'Windows_NT') {
     $dir = Join-Path $env:TEMP 'w11m-setupui'; New-Item -ItemType Directory -Force -Path $dir | Out-Null

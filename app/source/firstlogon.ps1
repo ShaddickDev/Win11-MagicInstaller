@@ -1090,13 +1090,8 @@ New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -Name Acti
 # Faster restarts (Windows Update and normal)
 # ---------------------------------------------------------------------------
 Note 'Speeding up restarts'
-# Shut down faster: don't wait long for services/apps that hang, close them automatically
-Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name WaitToKillServiceTimeout -Value '2000'
+# (Windows' own waiting times for apps and services stay: shorter ones close apps that still ask to save your work)
 Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name ClearPageFileAtShutdown -Value 0 -Type DWord
-$desk = 'HKCU:\Control Panel\Desktop'
-Set-ItemProperty $desk -Name AutoEndTasks -Value '1'
-Set-ItemProperty $desk -Name WaitToKillAppTimeout -Value '2000'
-Set-ItemProperty $desk -Name HungAppTimeout -Value '2000'
 # No boot menu wait, and no delay before startup apps (komorebi, YASB) launch
 & bcdedit.exe /timeout 0 | Out-Null
 $ser = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize'
