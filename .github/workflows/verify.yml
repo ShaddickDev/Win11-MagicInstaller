@@ -38,7 +38,7 @@ jobs:
       - name: Rebuild and validate autounattend.xml
         run: |
           python3 app/source/build.py app/autounattend.xml
-          git diff --exit-code app/autounattend.xml || echo "Note: regenerated autounattend.xml differs"
+          git diff --quiet app/autounattend.xml || { echo "::error::app/autounattend.xml is not what build.py makes. Run: python3 app/source/build.py app/autounattend.xml"; exit 1; }
       - name: Build & test Linux Rust CLI backend (win11-magic-cli)
         run: |
           (cd rust/win11-magic-cli && cargo test && cargo build --release)
