@@ -322,7 +322,7 @@ rm -f "$STAGE/sources/install.wim" "$STAGE/sources/install.esd" "$STAGE/sources/
 mark 0.45 0.55 "Splitting it into pieces under 4 GB"
 wimlib-imagex split "$WORK/install.wim" "$STAGE/sources/install.swm" 3800
 rm -f "$WORK/install.wim"
-[[ -f $APPDIR/autowipe.cmd ]] && cp "$APPDIR/autowipe.cmd" "$STAGE/autowipe.cmd"; [[ -f $APPDIR/autoinstall.exe ]] && cp "$APPDIR/autoinstall.exe" "$STAGE/autoinstall.exe"; rm -f "$STAGE/autowipe.done"; rm -rf "$STAGE/Apps"; [[ -d $HERE/Apps ]] && cp -r "$HERE/Apps" "$STAGE/Apps"
+[[ -f $APPDIR/autowipe.cmd ]] && cp "$APPDIR/autowipe.cmd" "$STAGE/autowipe.cmd"; [[ -f $APPDIR/autoinstall.exe ]] && cp "$APPDIR/autoinstall.exe" "$STAGE/autoinstall.exe"; [[ -f $APPDIR/bin/w11m-fat32.exe ]] && cp "$APPDIR/bin/w11m-fat32.exe" "$STAGE/w11m-fat32.exe"; rm -f "$STAGE/autowipe.done"; rm -rf "$STAGE/Apps"; [[ -d $HERE/Apps ]] && cp -r "$HERE/Apps" "$STAGE/Apps"
 if [[ -f $APPDIR/bin/win11-magic-wm.exe ]]; then
     mkdir -p "$STAGE/Setup" "$STAGE/sources/\$OEM\$/\$\$/Setup/Scripts"
     cp "$APPDIR/bin/win11-magic-wm.exe" "$STAGE/Setup/Win11 Magic Install WM.exe"
@@ -346,7 +346,7 @@ fi
 W11C_UILANG="$(wimlib-imagex info "$STAGE/sources/install.swm" 1 2>/dev/null | awk -F': *' '/^Default Language/{print $2; exit}' || true)" \
 run_cli answer "$HERE/profile.json" "$APPDIR/autounattend.xml" "$STAGE/autounattend.xml"
 run_cli target "$HERE/profile.json" "$STAGE"
-[[ -f $APPDIR/autowipe.cmd ]] && cp "$APPDIR/autowipe.cmd" "$STAGE/autowipe.cmd"; [[ -f $APPDIR/autoinstall.exe ]] && cp "$APPDIR/autoinstall.exe" "$STAGE/autoinstall.exe"; rm -f "$STAGE/autowipe.done"; rm -rf "$STAGE/Apps"; [[ -d $HERE/Apps ]] && cp -r "$HERE/Apps" "$STAGE/Apps"
+[[ -f $APPDIR/autowipe.cmd ]] && cp "$APPDIR/autowipe.cmd" "$STAGE/autowipe.cmd"; [[ -f $APPDIR/autoinstall.exe ]] && cp "$APPDIR/autoinstall.exe" "$STAGE/autoinstall.exe"; [[ -f $APPDIR/bin/w11m-fat32.exe ]] && cp "$APPDIR/bin/w11m-fat32.exe" "$STAGE/w11m-fat32.exe"; rm -f "$STAGE/autowipe.done"; rm -rf "$STAGE/Apps"; [[ -d $HERE/Apps ]] && cp -r "$HERE/Apps" "$STAGE/Apps"
 if [[ -f $APPDIR/bin/win11-magic-wm.exe ]]; then
     mkdir -p "$STAGE/Setup" "$STAGE/sources/\$OEM\$/\$\$/Setup/Scripts"
     cp "$APPDIR/bin/win11-magic-wm.exe" "$STAGE/Setup/Win11 Magic Install WM.exe"
@@ -507,7 +507,7 @@ say "Verifying boot files and Windows image on the stick"
 mark 0.94 1.00 "Verifying boot files and Windows image"
 bad=0
 # Byte-for-byte check on every critical boot & unattended file
-for f in efi/boot/bootx64.efi efi/microsoft/boot/bcd boot/boot.sdi bootmgr.efi sources/boot.wim autounattend.xml autowipe.cmd autoinstall.exe; do
+for f in efi/boot/bootx64.efi efi/microsoft/boot/bcd boot/boot.sdi bootmgr.efi sources/boot.wim autounattend.xml autowipe.cmd autoinstall.exe w11m-fat32.exe; do
     [[ -f $STAGE/$f ]] || continue
     cmp -s "$STAGE/$f" "$USB_MNT/$f" || { echo "  mismatch: $f"; bad=1; }
 done
@@ -518,6 +518,7 @@ done || bad=1
 # Single integrity pass over split Windows image
 wimlib-imagex verify "$USB_MNT/sources/install.swm" --ref="$USB_MNT/sources/install*.swm" >/dev/null 2>&1 || bad=1
 ((bad == 0)) || die "the USB copy doesn't match. Try another stick or port and run this again."
+echo "Install script on the stick: v$(sed -n 's/^set "AWVER=\([0-9.]*\)".*/\1/p' "$USB_MNT/autowipe.cmd")"
 echo "On the stick now:"
 ls -la "$USB_MNT" | sed 's/^/  /'
 echo "  sources/: $(find "$USB_MNT/sources" -type f | wc -l) files, including $(find "$USB_MNT/sources" -name 'install*.swm' | wc -l) install.swm part(s)"

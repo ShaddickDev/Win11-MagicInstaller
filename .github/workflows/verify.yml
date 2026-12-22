@@ -84,10 +84,31 @@ jobs:
           & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "win11-magic-wm.exe --version failed" }
 
+  build-fat32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build w11m-fat32.exe
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-mingw-w64-x86-64
+          mkdir -p app/bin
+          x86_64-w64-mingw32-gcc -O2 -s -static -Wall -Wextra -Werror -o app/bin/w11m-fat32.exe app/source/Format-EFI.c
+      - name: An old .run must not replace a newer installed copy
+        run: bash scripts/test-launcher.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w11m-fat32
+          path: app/bin/w11m-fat32.exe
+
   verify-windows-autowipe:
+    needs: build-fat32
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: w11m-fat32
+          path: app/bin
       - name: Run autowipe.cmd on real cmd.exe with fake disk tools
         shell: powershell
         run: scripts\test-autowipe.ps1

@@ -23,6 +23,7 @@ function Invoke-Case([string]$Faults, [string[]]$Target, [string]$Cmd, [string]$
     if ($Target) { Set-Content "$root\g\target.txt" $Target -Encoding ASCII }
     if (-not $NoImage) { Set-Content "$root\g\sources\install.wim" 'x' }
     if ($Faults -notmatch 'noxml') { Set-Content "$root\g\autounattend.xml" '<x/>' }
+    if ($Faults -match 'own') { Copy-Item "$tmp\fake.exe" "$root\g\w11m-fat32.exe" }
     if ($Done) { Set-Content "$root\g\autowipe.done" 'x' }
     if ($Faults -notmatch 'blank') { Set-Content "$root\partitioned" '' }
     Set-Content "$root\x\aw-answer.txt" 'Y' -Encoding ASCII
@@ -65,6 +66,8 @@ $cases = @(
     @{ N = 'EFI format needs layout 2'; F = 'blank,efifail1'; Want = 'DONE'; Log = 'Layout 2' }
     @{ N = 'EFI format needs NoTrim'; F = 'neednotrim'; Want = 'DONE'; Log = 'Layout 3' }
     @{ N = 'EFI format needs a full format'; F = 'needfull'; Want = 'DONE'; Log = 'Layout 3' }
+    @{ N = 'EFI format needs our own formatter'; F = 'efifail,own'; Want = 'DONE'; Log = 'our own formatter ended with code 0' }
+    @{ N = 'our own formatter refused too'; F = 'efifail,ntfsfail,own,rawfail'; Want = 'W11M-E316'; Report = 'our own formatter ended with code 3' }
     @{ N = 'drive picked in the app'; T = $picked; Want = 'DONE' }
     @{ N = 'crash before erasing'; C = $early; Want = 'W11M-E000'; NoErase = 1; Report = 'unexpected at this time' }
     @{ N = 'crash after erasing'; C = $late; F = 'efifail1'; Want = 'W11M-E001'; Report = 'unexpected at this time' }
@@ -129,6 +132,9 @@ foreach ($u in $used) {
     if (-not $doc.Contains("``$u``")) { $failed++; Write-Host "FAIL  $u is not in ERROR-CODES.md" -ForegroundColor Red }
     if (-not ($cases | Where-Object { $_.Want -match $u })) { $failed++; Write-Host "FAIL  $u has no test" -ForegroundColor Red }
 }
+# the version in the script is the newest one in the changelog
+$ver = [regex]::Match($src, 'set "AWVER=([\d.]+)"').Groups[1].Value
+if (-not ([IO.File]::ReadAllText("$PSScriptRoot\..\CHANGELOG.md") -match "^# Changelog\s+## $([regex]::Escape($ver)) ")) { $failed++; Write-Host "FAIL  AWVER $ver is not the newest version in CHANGELOG.md" -ForegroundColor Red }
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($failed) { Write-Host "$failed failed" -ForegroundColor Red; exit 1 }
 Write-Host 'All autowipe.cmd tests passed.' -ForegroundColor Green

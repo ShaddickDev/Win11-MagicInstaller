@@ -60,7 +60,9 @@ jobs:
           fi
       - name: Build static Linux Rust CLI (win11-magic-cli) and package .run / payload zip
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools gcc-mingw-w64-x86-64
+          x86_64-w64-mingw32-gcc -O2 -s -static -Wall -Wextra -o app/bin/w11m-fat32.exe app/source/Format-EFI.c
+          grep -q "AWVER=$(echo "${{ steps.meta.outputs.tag }}" | tr -d v)\"" app/autowipe.cmd || { echo "AWVER in autowipe.cmd does not match the tag"; exit 1; }
           rustup target add x86_64-unknown-linux-musl
           (cd rust/win11-magic-cli && cargo test && cargo build --release --target x86_64-unknown-linux-musl)
           cp rust/win11-magic-cli/target/x86_64-unknown-linux-musl/release/win11-magic-cli app/linux/win11-magic-cli
@@ -76,6 +78,7 @@ jobs:
           test -f /tmp/test-run-extract/app/autounattend.xml
           test -f /tmp/test-run-extract/app/autowipe.cmd
           test -f /tmp/test-run-extract/app/bin/win11-magic-wm.exe
+          test -f /tmp/test-run-extract/app/bin/w11m-fat32.exe
           test -x /tmp/test-run-extract/app/linux/win11-magic-cli
           /tmp/test-run-extract/app/linux/win11-magic-cli --version
           test -x /tmp/test-run-extract/win11-magic-install
@@ -120,7 +123,7 @@ jobs:
           Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
           .\dist\Win11-Magic-Install.exe --extract $tmp
           if ($LASTEXITCODE -ne 0) { throw "--extract failed" }
-          foreach ($f in @("app\autounattend.xml", "app\autowipe.cmd", "app\make-usb.ps1", "app\bin\win11-magic-wm.exe", "Check This PC.cmd")) {
+          foreach ($f in @("app\autounattend.xml", "app\autowipe.cmd", "app\make-usb.ps1", "app\bin\win11-magic-wm.exe", "app\bin\w11m-fat32.exe", "Check This PC.cmd")) {
             if (-not (Test-Path (Join-Path $tmp $f))) { throw "Missing extracted file: $f" }
           }
           Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue

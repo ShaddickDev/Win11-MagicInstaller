@@ -187,7 +187,7 @@ def inspect_usb(mountpoint):
         "target": {}, "winpe_drivers": 0, "post_drivers": 0,
         "winget_apps": [], "installers": [], "wifi_files": 0,
         "swm_parts": 0, "boot2023": False, "autowipe_done": False,
-        "last_log": "", "xml_ok": False, "xml_size": 0,
+        "last_log": "", "script_version": "", "xml_ok": False, "xml_size": 0,
     }
     if not mountpoint or not os.path.isdir(mountpoint):
         info["ok"] = False
@@ -253,6 +253,14 @@ def inspect_usb(mountpoint):
     wdir = os.path.join(mountpoint, "Wifi")
     if os.path.isdir(wdir):
         info["wifi_files"] = len([f for f in os.listdir(wdir) if f.lower().endswith(".xml")])
+    # which install script is on the stick
+    ac = os.path.join(mountpoint, "autowipe.cmd")
+    if os.path.isfile(ac):
+        m = re.search(r'^set "AWVER=([\d.]+)"', open(ac, encoding="utf-8", errors="replace").read(), re.M)
+        info["script_version"] = m[1] if m else ""
+        if not m:
+            info["ok"] = False
+            info["issues"].append("The install script on the stick is from v2.9.6 or older. Build the stick again.")
     # autowipe status & last log
     info["autowipe_done"] = os.path.isfile(os.path.join(mountpoint, "autowipe.done"))
     ll = os.path.join(mountpoint, "autowipe-last.log")

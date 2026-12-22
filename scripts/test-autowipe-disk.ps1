@@ -32,12 +32,18 @@ try {
     $disk = Get-DiskImage $vhd | Get-Disk
     if (-not $disk -or $disk.Size -ne 65536MB) { throw 'the virtual disk was not found' }
     $n = $disk.Number
-    foreach ($i in 1..4) {
+    $own = "$PSScriptRoot\..\app\bin\w11m-fat32.exe"
+    # 5 = layout 4 formatted by w11m-fat32.exe
+    foreach ($i in 1..5) {
         $why = @()
-        Invoke-Diskpart (Get-Block "aw-lay$i.txt" $(if ($i -eq 1) { 'rem blank drive, nothing to clean' } else { 'clean' }))
+        Invoke-Diskpart (Get-Block "aw-lay$([Math]::Min($i, 4)).txt" $(if ($i -eq 1) { 'rem blank drive, nothing to clean' } else { 'clean' }))
         if ($code) { $why += "diskpart ended with $code" }
         if ($i -ge 3) {
-            Format-Drive S '/FS:FAT32 /V:System /Y /Q /X /NoTrim'
+            if ($i -eq 5) {
+                $o = & $own W: --test; if ($LASTEXITCODE) { $why += "w11m-fat32 W: --test ended with ${LASTEXITCODE}: $o" }
+                $o = & $own S:; if ($LASTEXITCODE) { $why += "w11m-fat32 S: ended with ${LASTEXITCODE}: $o" }
+                Write-Host ($o -join "`n")
+            } else { Format-Drive S '/FS:FAT32 /V:System /Y /Q /X /NoTrim' }
             Format-Drive W '/FS:NTFS /V:Windows /Y /Q /X /NoTrim'
             Invoke-Diskpart (Get-Block 'aw-efiguid.txt' '')
             if ($code) { $why += "setting the EFI type ended with $code" }
@@ -52,6 +58,17 @@ try {
             $info = if (Test-Path "$($f[0]):\") { (New-Object IO.DriveInfo $f[0]).DriveFormat } else { 'missing' }
             if ($info -ne $f[1]) { $why += "$($f[0]): is $info, not $($f[1])" }
         }
+        if ($i -eq 5 -and -not $why) {
+            # Windows' own checker, real boot files and a large file on the FAT32 we wrote
+            $o = chkdsk S:; if ($LASTEXITCODE) { $why += "chkdsk ended with ${LASTEXITCODE}: $($o -join ' ')" }
+            $o = bcdboot C:\Windows /s S: /f UEFI; if ($LASTEXITCODE) { $why += "bcdboot ended with ${LASTEXITCODE}: $o" }
+            if (-not (Test-Path S:\EFI\Microsoft\Boot\bootmgfw.efi)) { $why += 'no boot files on S:' }
+            $rnd = New-Object byte[] 104857600; (New-Object Random 1).NextBytes($rnd)
+            [IO.File]::WriteAllBytes("$txt.big", $rnd); Copy-Item "$txt.big" S:\big.bin
+            if ((Get-FileHash S:\big.bin).Hash -ne (Get-FileHash "$txt.big").Hash) { $why += 'a 100 MB file came back different' }
+            $o = chkdsk S:; if ($LASTEXITCODE) { $why += "chkdsk after copying ended with ${LASTEXITCODE}: $($o -join ' ')" }
+            & $own W: | Out-Null; if ($LASTEXITCODE -ne 1) { $why += 'w11m-fat32 did not refuse the NTFS partition' }
+        }
         if ($why) {
             $failed++
             Write-Host "FAIL  layout ${i}: $($why -join '; ')`n$out" -ForegroundColor Red
@@ -60,8 +77,8 @@ try {
     }
 } finally {
     Invoke-Diskpart "select vdisk file=`"$vhd`"`r`ndetach vdisk`r`n"
-    Remove-Item $vhd, $txt, "$txt.out" -Force -ErrorAction SilentlyContinue
+    Remove-Item $vhd, $txt, "$txt.out", "$txt.big" -Force -ErrorAction SilentlyContinue
 }
 if ($failed) { exit 1 }
-Write-Host 'All four layouts work with the real diskpart.' -ForegroundColor Green
+Write-Host 'All four layouts and our own formatter work with the real diskpart.' -ForegroundColor Green
 exit 0

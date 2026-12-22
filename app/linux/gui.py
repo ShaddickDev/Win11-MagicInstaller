@@ -22,6 +22,11 @@ PROFILE = os.path.join(HERE, "profile.json")
 LOG = os.path.join(HERE, "make-usb.log")
 CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "win11-custom")
 APP_ID = "dev.win11magic.App"
+try:
+    with open(os.path.join(HERE, ".version"), encoding="utf-8") as _f:
+        VERSION = _f.read().strip()
+except OSError:
+    VERSION = ""
 APP_NAME = "Win11 Magic Install"
 INSTALLER_EXT = (".exe", ".msi", ".msix", ".msixbundle", ".appx", ".appxbundle")
 
@@ -1272,7 +1277,7 @@ class Win(Gtk.ApplicationWindow):
         self.p_right.set_text(f"{title} · {clock}")
         self.p_bar.set_fraction(min(1.0, self.frac))
         self.p_pct.set_text(f"{int(self.frac * 100)}%")
-        self.set_title(f"{APP_NAME} {int(self.frac * 100)}%" if self.p_state == "running" else APP_NAME)
+        self.set_title(f"{APP_NAME} {int(self.frac * 100)}%" if self.p_state == "running" else f"{APP_NAME} {VERSION}".strip())
         clear(self.p_steps)
         cur = 0
         while cur < len(self.p_stepdefs) - 1 and self.frac >= self.p_stepdefs[cur][0]:
@@ -1355,6 +1360,7 @@ class Win(Gtk.ApplicationWindow):
         rows = [
             ("Mount", mp),
             ("Boot manager", "2023-signed (KB5025885)" if info["boot2023"] else "2011-signed"),
+            ("Install script", f"v{info['script_version']}" if info["script_version"] else "Old (no version)"),
             ("Windows image", f"{info['swm_parts']} split install.swm part(s)"),
             ("Answer file", f"Valid XML ({human(info['xml_size'])})" if info["xml_ok"] else "Missing or invalid"),
             ("Target drive", tgt_txt),
@@ -2878,6 +2884,7 @@ class App(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.win = None
+        self.relaunch = None        # another copy of the app that takes over when this one closes
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
@@ -2891,6 +2898,15 @@ class App(Gtk.Application):
     def do_command_line(self, cl):
         args = cl.get_arguments()[1:]
         first = not self.win
+        # Opening a newer copy only reaches the window that is already open, and that one would go on building
+        # sticks from its own older files. So this window makes way, unless it is in the middle of something.
+        copy = next((a[7:] for a in args if a.startswith("--copy=")), "")
+        args = [a for a in args if not a.startswith("--copy=")]
+        here, _, ver = copy.partition("|")
+        if self.win and copy and (here, ver) != (HERE, VERSION) and self.win.p_state != "running":
+            self.relaunch = [os.path.join(here, "app", "linux", "gui.py"), *args]
+            self.quit()
+            return 0
         if not self.win:
             self.win = Win(self)
         self.win.present()
@@ -2912,4 +2928,8 @@ class App(Gtk.Application):
 
 
 if __name__ == "__main__":
-    sys.exit(App().run(sys.argv))
+    app = App()
+    code = app.run([*sys.argv, f"--copy={HERE}|{VERSION}"])
+    if app.relaunch and os.path.isfile(app.relaunch[0]):
+        os.execv(sys.executable, [sys.executable, "-I", *app.relaunch])
+    sys.exit(code)

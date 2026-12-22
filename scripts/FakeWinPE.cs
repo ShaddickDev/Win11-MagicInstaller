@@ -32,6 +32,9 @@ static class FakeWinPE
                 if (all.Contains("FAT32") && (Has("efifail") || (Has("needfull") && all.Contains("/Q")) || (Has("neednotrim") && !all.Contains("/NoTrim")))) { Say("Incorrect function."); return 4; }
                 if (all.Contains("NTFS") && Has("ntfsfail")) { Say("Incorrect function."); return 4; }
                 Say("Format complete."); return 0;
+            case "w11m-fat32":
+                if (Has("rawfail")) { Say("error: write test: writing failed with 1 Incorrect function."); return 3; }
+                Say("Windows sees " + a[0] + " as FAT32"); return 0;
             case "bcdboot":
                 if (Has("bcdfail")) { Say("Failure when attempting to copy boot files."); return 1; }
                 return 0;

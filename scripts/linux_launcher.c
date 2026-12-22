@@ -144,6 +144,13 @@ static int extract_payload(const char *self_path, const Footer *ft, const char *
     return (!write_err && WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
 }
 
+/* "v2.9.7" or "v2.9.7-3-gabc" as one comparable number; 0 when it isn't a version */
+static long version_number(const char *v) {
+    int a = 0, b = 0, c = 0;
+    if (!v || sscanf(v, "v%d.%d.%d", &a, &b, &c) != 3) return 0;
+    return a * 1000000L + b * 1000L + c;
+}
+
 static void link_nearby_isos(const char *self_dir, const char *install_dir) {
     DIR *d = opendir(self_dir);
     if (!d) return;
@@ -246,6 +253,20 @@ int main(int argc, char **argv) {
     snprintf(launcher, sizeof(launcher), "%s/win11-magic-install", install_dir);
     struct stat st;
     if (stat(launcher, &st) != 0) need_extract = 1;
+
+    /* An old download opened by mistake must not replace a newer copy: it would put old files on the stick. */
+    if (need_extract && stat(launcher, &st) == 0 && !getenv("W11M_ALLOW_OLDER")) {
+        char ver_path[PATH_MAX];
+        snprintf(ver_path, sizeof(ver_path), "%s/.version", install_dir);
+        char *cur_ver = read_small_file(ver_path);
+        if (cur_ver) cur_ver[strcspn(cur_ver, "\r\n")] = '\0';
+        if (version_number(cur_ver) > version_number(ft.version)) {
+            fprintf(stderr, "This file is %s, but the newer %s is already installed, so that one is opened.\n"
+                            "Delete this old file. (W11M_ALLOW_OLDER=1 installs it anyway.)\n", ft.version, cur_ver);
+            need_extract = 0;
+        }
+        free(cur_ver);
+    }
 
     if (need_extract) {
         if (extract_payload(self_path, &ft, install_dir) != 0) {

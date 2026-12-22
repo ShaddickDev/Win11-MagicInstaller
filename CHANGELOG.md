@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.7 — Our Own EFI Formatter, and No More Old Files on the Stick
+
+- **New `w11m-fat32.exe` (`app/source/Format-EFI.c`):** some NVMe drives (seen: DIGIERA CNV300512) answer `Incorrect function.` to Windows' own formatters. When those fail, this tests the drive with real writes and then writes the boot partition's FAT32 itself.
+- **Old downloads can't replace newer files:** opening an old `.run` unpacked it over the newer installed copy, so the next stick got the old install script. The newer copy is now kept and opened.
+- **A window that was already open makes way for a newer copy** instead of building sticks from its own older files.
+- **The version is visible:** in the install log, the error report, next to the error code, in the builder's output and in the USB check.
+
 ## 2.9.6 — Partitioning in Microsoft's Documented Order
 
 - **Rebuilt STEP 1 (`app/autowipe.cmd`)** after `W11M-E313` on a real NVMe drive:

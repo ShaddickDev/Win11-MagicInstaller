@@ -19,6 +19,7 @@ rem EDITING: inside a ( ) block, an unquoted ")" in an echo ends the block early
 rem scripts/test-autowipe.ps1 runs every path on real Windows with fake disk tools; it erases nothing.
 rem To skip it once: delete this file from the stick.
 setlocal EnableExtensions EnableDelayedExpansion
+set "AWVER=2.9.7"
 set "U=%~d0"
 set "LOG=X:\autowipe.log"
 set "USBLOG=%U%\autowipe-last.log"
@@ -45,7 +46,7 @@ exit /b 0
 
 :main
 rem AW_GUI=1: started hidden by autoinstall.exe, which shows the window; progress goes to %ST%
-echo autowipe started %date% %time% (stick %U%) > "%LOG%"
+echo autowipe %AWVER% started %date% %time% (stick %U%) > "%LOG%"
 echo target.txt: MODE=[%MODE%] MODEL=[%MODEL%] BUS=[%BUS%] SIZEGB=[%SIZEGB%] >> "%LOG%"
 
 reg query HKLM\System\CurrentControlSet\Control /v PEFirmwareType | find "0x2" >nul || ( echo Not UEFI: skipping. >> "%LOG%" & set "EC=W11M-E101" & goto skip )
@@ -500,7 +501,7 @@ rem ---- nothing was erased: say why and stop
 :skip
 call :explain
 call :report
->>"%ST%" echo SKIP [%EC%] !EMSG! !EFIX! Nothing was erased.
+>>"%ST%" echo SKIP [%EC% v%AWVER%] !EMSG! !EFIX! Nothing was erased.
 if not defined AW_GUI ( type "%ERRTXT%" & ping -n 31 127.0.0.1 >nul )
 exit /b 0
 
@@ -531,7 +532,7 @@ call :report
 rem the window shows four lines, about 290 characters, so the tool's own message is only in the report
 set "LOST=Nothing was erased."
 if "%ERASED%"=="yes" set "LOST=The drive may be erased."
->>"%ST%" echo FAIL [%EC%] !EMSG! !EFIX! %LOST% Paste autowipe-error.txt from the stick to an AI.
+>>"%ST%" echo FAIL [%EC% v%AWVER%] !EMSG! !EFIX! %LOST% Paste autowipe-error.txt from the stick to an AI.
 if not defined AW_GUI ( type "%ERRTXT%" & ping -n 61 127.0.0.1 >nul )
 exit /b 0
 
@@ -562,15 +563,32 @@ rem ---- format both partitions with format.com, trying Windows even if the boot
 rem takes NTFS shows if the drive or only the FAT32 format is the problem
 :format_both
 call :fmt EFI_OK %SL% FAT32 System "/Q /X /NoTrim"
+if not defined EFI_OK call :own_format
 if not defined EFI_OK call :fmt EFI_OK %SL% FAT32 System "/Q /X"
 if not defined EFI_OK call :fmt EFI_OK %SL% FAT32 System "/X"
 if not defined EFI_OK copy /y X:\aw-fmt.txt X:\aw-fmt-efi.txt >nul
 call :fmt WIN_OK %WL% NTFS Windows "/Q /X /NoTrim"
 if not defined WIN_OK call :fmt WIN_OK %WL% NTFS Windows "/Q /X"
 if not defined WIN_OK call :fmt WIN_OK %WL% NTFS Windows "/Q /X /A:4096"
+if not defined WIN_OK if exist "%U%\w11m-fat32.exe" (
+    echo --- can the drive store plain writes on %WL%: --- >> "%LOG%"
+    "%U%\w11m-fat32.exe" %WL%: --test >> "%LOG%" 2>&1
+)
 if defined EFI_OK set "EFI_EVER=1"
 if defined WIN_OK set "WIN_EVER=1"
 if not defined EFI_OK copy /y X:\aw-fmt-efi.txt X:\aw-fmt.txt >nul
+exit /b 0
+
+rem ---- our own FAT32 writer (app\source\Format-EFI.c), for drives that refuse a command Windows' formatters send.
+rem It uses plain writes only, and tests first that the drive stores them.
+:own_format
+if not exist "%U%\w11m-fat32.exe" ( echo   w11m-fat32.exe is not on the stick, so our own formatter is skipped >> "%LOG%" & exit /b 0 )
+echo --- our own FAT32 formatter on %SL%: --- >> "%LOG%"
+"%U%\w11m-fat32.exe" %SL%: > X:\aw-own.txt 2>&1
+set "FE=!errorlevel!"
+type X:\aw-own.txt >> "%LOG%"
+echo   our own formatter ended with code !FE! >> "%LOG%"
+if "!FE!"=="0" set "EFI_OK=1"
 exit /b 0
 
 rem ---- %1 = variable to set when it works, %2 = letter, %3 = file system, %4 = label, %5 = switches
@@ -633,6 +651,7 @@ rem ---- the report to paste to an AI, on the stick and in X:\. Account names, p
 (
 echo ===== WIN11 MAGIC INSTALL ERROR REPORT - paste all of this to an AI =====
 echo Code: %EC%
+echo Install script version: %AWVER%
 echo Problem: !EMSG!
 echo Try: !EFIX!
 echo Failed during: !FAILSTEP!
