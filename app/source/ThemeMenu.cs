@@ -269,7 +269,7 @@ class ThemeForm : Form
         }
         else if (r.Key == "#signalrgb")
         {
-            ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Sync-SignalRGB.ps1") + "\" -Toggle";
+            ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Sync-SignalRGB.ps1") + (signalRgbSync ? "\" -Disable" : "\" -Enable");
         }
         else ps = r.Action
             ? "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Next-Wallpaper.ps1") + "\""

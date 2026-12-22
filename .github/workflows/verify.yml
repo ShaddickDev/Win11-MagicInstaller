@@ -77,6 +77,14 @@ jobs:
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-setup-steps.ps1
 
+  verify-windows-bar-and-lights:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the native bar and the SignalRGB sync
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-bar-and-lights.ps1
+
   verify-windows-rust:
     runs-on: windows-latest
     steps:

@@ -221,6 +221,13 @@ function Apply-BarLayout([string]$name) {
     if ($name.StartsWith('native-')) {
         $edge = $name.Substring(7)
         Stop-Yasb
+        # Already on a native bar: it moves by itself, no need to close and start it again
+        if ((Get-Process -Name 'Win11 Magic Install Bar' -ErrorAction SilentlyContinue) -and (Signal-NamedEvent 'Local\Win11MagicBarReload')) {
+            Update-BarShortcut (Ensure-NativeBarBuilt) ''
+            Invoke-Retile
+            Write-Host "Bar switched to $name"
+            return
+        }
         Stop-NativeBar
         Start-Sleep -Milliseconds 200
         Start-NativeBar $edge

@@ -43,7 +43,7 @@
 󰏘	Theme	menu:theme	
 󰸉	Next background (Super+Ctrl+Space)	ps:Next-Wallpaper.ps1	
 󰔎	Match colours to wallpaper	internal:toggle-wall-match	
-󰌵	SignalRGB theme sync on/off	ps:Sync-SignalRGB.ps1	-Toggle
+󰌵	SignalRGB theme sync	ps:Sync-SignalRGB.ps1	-Toggle
 󱔓	Bar layout & screen edge	menu:bar	
 󰘸	Toggle bar (Super+Shift+Space)	ps:Set-Bar.ps1	-Toggle
 󰡸	Toggle window transparency (Super+Backspace)	ps:Toggle-Transparency.ps1	

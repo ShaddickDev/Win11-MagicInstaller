@@ -478,7 +478,7 @@ $sigSyncFlag = Join-Path $state 'signalrgb-sync'
 $sigSyncScript = Join-Path $here 'Sync-SignalRGB.ps1'
 if ((Test-Path -LiteralPath $sigSyncFlag) -and (Test-Path -LiteralPath $sigSyncScript)) {
     try {
-        Start-Process -FilePath 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$sigSyncScript`" -Sync -Background $bg -Accent $ac" -WindowStyle Hidden | Out-Null
+        Start-Process -FilePath 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$sigSyncScript`" -Sync" -WindowStyle Hidden | Out-Null
     } catch { }
 }
 if ($KeepWallpaper -and $wall) { Set-Content $synced "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)" }

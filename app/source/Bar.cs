@@ -51,6 +51,11 @@ static class BarApp
             try { SetProcessDpiAwarenessContext((IntPtr)(-4)); }
             catch { try { SetProcessDPIAware(); } catch { } }
 
+            // One bad repaint or timer tick must not take the bar down: log it and carry on
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs te) { Log(te.Exception); };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ue) { Log(ue.ExceptionObject); };
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -72,6 +77,17 @@ static class BarApp
                 Application.Run(controller);
             }
         }
+    }
+
+    public static void Log(object what)
+    {
+        try
+        {
+            string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config\\desktop-theme\\bar.log");
+            if (File.Exists(f) && new FileInfo(f).Length > 200000) File.Delete(f);
+            File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + what + Environment.NewLine);
+        }
+        catch { }
     }
 
     static void SignalEvent(string name)
@@ -322,6 +338,11 @@ sealed class BarController : ApplicationContext
 {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxLen);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
 
@@ -358,6 +379,11 @@ sealed class BarController : ApplicationContext
     System.Threading.Timer komoTimer;
     int pollingKomo;
     int fetchingWeather;
+    int scanningMedia;
+    // Filled in by background threads, picked up by the next UI tick (so it also works while the bar is hidden)
+    volatile string scannedMedia;
+    volatile Action weatherResult;
+    readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
     volatile bool exiting;
 
     public BarTheme Theme = new BarTheme();
@@ -397,7 +423,10 @@ sealed class BarController : ApplicationContext
     DateTime lastLayoutStamp = DateTime.MinValue;
     DateTime lastBellStamp = DateTime.MinValue;
     int uiTickCount;
-    bool displayDirty;
+    int lastMinute = -1;
+    string lastWeatherQuery = "";
+    volatile bool displayDirty;
+    bool edgeDirty;
 
     public BarController(string scriptsDir, string cliEdgeArg, EventWaitHandle reload, EventWaitHandle quit)
     {
@@ -433,7 +462,7 @@ sealed class BarController : ApplicationContext
 
         if (!BarHidden) RebuildBars();
 
-        komoTimer = new System.Threading.Timer(PollKomorebiCallback, null, 0, 700);
+        komoTimer = new System.Threading.Timer(PollKomorebiCallback, null, 0, 150);
 
         uiTimer = new System.Windows.Forms.Timer();
         uiTimer.Interval = 120;
@@ -446,30 +475,21 @@ sealed class BarController : ApplicationContext
         displayDirty = true;
     }
 
+    // A saved native-* layout always wins, so a bar dragged to another edge stays there after a restart even when
+    // its sign-in shortcut still says --edge top. --edge is for standing in for YASB (and for starting by hand).
     BarEdge ResolveEdge()
     {
-        string raw = cliEdge;
-        if (string.IsNullOrEmpty(raw))
+        string saved = "";
+        try
         {
-            try
-            {
-                string lf = Path.Combine(StateDir, "bar-layout");
-                if (File.Exists(lf))
-                {
-                    string v = File.ReadAllText(lf).Trim().ToLowerInvariant();
-                    if (v.StartsWith("native-")) raw = v.Substring(7);
-                    else if (v == "top" || v == "bottom" || v == "left" || v == "right") raw = v;
-                    else if (v.EndsWith("-bottom")) raw = "bottom";
-                    else if (v.EndsWith("-left")) raw = "left";
-                    else if (v.EndsWith("-right")) raw = "right";
-                    else if (v.EndsWith("-top")) raw = "top";
-                }
-            }
-            catch { }
+            string lf = Path.Combine(StateDir, "bar-layout");
+            if (File.Exists(lf)) saved = File.ReadAllText(lf).Trim().ToLowerInvariant();
         }
-        if (raw == "bottom") return BarEdge.Bottom;
-        if (raw == "left") return BarEdge.Left;
-        if (raw == "right") return BarEdge.Right;
+        catch { return Edge; }    // being written right now: keep the edge we have
+        string raw = !saved.StartsWith("native-") && !string.IsNullOrEmpty(cliEdge) ? cliEdge : saved;
+        if (raw == "bottom" || raw.EndsWith("-bottom")) return BarEdge.Bottom;
+        if (raw == "left" || raw.EndsWith("-left")) return BarEdge.Left;
+        if (raw == "right" || raw.EndsWith("-right")) return BarEdge.Right;
         return BarEdge.Top;
     }
 
@@ -505,10 +525,16 @@ sealed class BarController : ApplicationContext
         }
         catch { }
 
+        if (edgeDirty)
+        {
+            edgeDirty = false;
+            displayDirty = false;
+            if (!BarHidden) { RebuildBars(); RunKomorebic("retile"); }
+        }
         if (displayDirty)
         {
             displayDirty = false;
-            if (!BarHidden) RebuildBars();
+            if (!BarHidden) RefreshBars();
         }
 
         // Watch bar-hidden flag (Game Mode / Super+Shift+Space)
@@ -516,13 +542,21 @@ sealed class BarController : ApplicationContext
         if (nowHidden != BarHidden)
         {
             BarHidden = nowHidden;
-            if (BarHidden) DestroyBars();
+            if (BarHidden) { ClosePopup(); DestroyBars(); }
             else RebuildBars();
             return;
         }
+        if (BarHidden) return;    // nothing to draw: stay out of the way of the game
 
         uiTickCount++;
         bool dirty = false;
+
+        Action weather = weatherResult;
+        if (weather != null) { weatherResult = null; weather(); dirty = true; }
+        string media = scannedMedia;
+        if (media != null && media != MediaTitle) { MediaTitle = media; dirty = true; }
+
+        CheckFullscreen();
 
         // Watch theme/palette/layout changes roughly every ~600ms
         if ((uiTickCount % 5) == 0)
@@ -536,19 +570,16 @@ sealed class BarController : ApplicationContext
                 Theme = BarTheme.Load(StateDir, ScriptsDir);
                 dirty = true;
             }
-            if (string.IsNullOrEmpty(cliEdge))
+            DateTime ls = GetStamp(Path.Combine(StateDir, "bar-layout"));
+            if (ls != lastLayoutStamp)
             {
-                DateTime ls = GetStamp(Path.Combine(StateDir, "bar-layout"));
-                if (ls != lastLayoutStamp)
+                lastLayoutStamp = ls;
+                BarEdge nextEdge = ResolveEdge();
+                if (nextEdge != Edge)
                 {
-                    lastLayoutStamp = ls;
-                    BarEdge nextEdge = ResolveEdge();
-                    if (nextEdge != Edge)
-                    {
-                        Edge = nextEdge;
-                        if (!BarHidden) RebuildBars();
-                        return;
-                    }
+                    Edge = nextEdge;
+                    edgeDirty = true;
+                    return;
                 }
             }
         }
@@ -571,7 +602,7 @@ sealed class BarController : ApplicationContext
         if ((uiTickCount % 17) == 0)
         {
             if (UpdateSysStats()) dirty = true;
-            if (UpdateMedia()) dirty = true;
+            UpdateMedia();
         }
 
         // Network state every ~5s
@@ -580,6 +611,8 @@ sealed class BarController : ApplicationContext
             bool prevNet = NetworkUp;
             UpdateNetwork();
             if (NetworkUp != prevNet) dirty = true;
+            // Explorer came up after the bar did: move over to a real AppBar
+            foreach (BarForm f in bars) f.CheckRegistration();
         }
 
         // Weather refresh every 15 minutes
@@ -588,31 +621,53 @@ sealed class BarController : ApplicationContext
             TriggerWeatherFetch(false);
         }
 
-        // Clock refresh every ~5s
-        if ((uiTickCount % 40) == 0) dirty = true;
+        int minute = DateTime.Now.Minute;
+        if (minute != lastMinute) { lastMinute = minute; dirty = true; }
 
         if (dirty && !BarHidden) RedrawAll();
     }
 
     void ReloadAll()
     {
-        ClosePopup();
         cliEdge = null;
         Theme = BarTheme.Load(StateDir, ScriptsDir);
         CaptureThemeStamps();
-        Edge = ResolveEdge();
+        BarEdge nextEdge = ResolveEdge();
+        bool moved = nextEdge != Edge;
+        Edge = nextEdge;
         BarHidden = File.Exists(HiddenFlag);
         ReadBell(true);
         UpdateNetwork();
         UpdateSysStats();
         UpdateMedia();
-        TriggerWeatherFetch(true);
-        if (BarHidden) DestroyBars();
-        else RebuildBars();
+        TriggerWeatherFetch(false);
+        if (BarHidden) { ClosePopup(); DestroyBars(); }
+        else if (moved) { RebuildBars(); RunKomorebic("retile"); }
+        else RefreshBars();
+    }
+
+    // Recolour and reposition the bars that are there. They are only rebuilt when the screens changed: taking a bar
+    // away gives its space back for a moment, which made every window jump on each theme or wallpaper change.
+    void RefreshBars()
+    {
+        Screen[] screens = Screen.AllScreens;
+        bool same = screens.Length == bars.Count;
+        for (int i = 0; same && i < screens.Length; i++) same = !bars[i].IsDisposed && bars[i].IsOn(screens[i]);
+        if (!same) { RebuildBars(); return; }
+        foreach (BarForm f in bars) f.Reposition();
+        RedrawAll();
+    }
+
+    // Keep out of the way of full-screen video and games, per monitor
+    void CheckFullscreen()
+    {
+        IntPtr fg = GetForegroundWindow();
+        foreach (BarForm f in bars) if (!f.IsDisposed) f.CheckFullscreen(fg);
     }
 
     void RebuildBars()
     {
+        ClosePopup();
         DestroyBars();
         Screen[] screens = Screen.AllScreens;
         lock (barsLock)
@@ -655,7 +710,9 @@ sealed class BarController : ApplicationContext
         {
             IntPtr h = GetForegroundWindow();
             if (h == IntPtr.Zero) { ActiveTitle = ""; return; }
-            foreach (BarForm f in bars) if (f.Handle == h) return;
+            uint pid;
+            GetWindowThreadProcessId(h, out pid);
+            if (pid == ownPid) return;    // the bar or one of its pop-ups: keep the title of the window behind it
             StringBuilder sb = new StringBuilder(256);
             int len = GetWindowText(h, sb, sb.Capacity);
             string title = len > 0 ? sb.ToString().Trim() : "";
@@ -757,74 +814,76 @@ sealed class BarController : ApplicationContext
         return changed;
     }
 
-    bool UpdateMedia()
+    static readonly string[] MediaPlayers = { "Spotify", "AppleMusic", "TIDAL", "vlc", "foobar2000", "MusicBee", "Microsoft.Media.Player" };
+    static readonly string[] MediaBrowsers = { "chrome", "msedge", "firefox", "brave", "zen", "vivaldi" };
+    // What players call their window while nothing is playing
+    static readonly string[] MediaIdle = { "Spotify", "Spotify Free", "Spotify Premium", "Apple Music", "TIDAL", "VLC media player", "MusicBee", "Media Player" };
+
+    // Looking through every browser process takes long enough to make the bar stutter, so it happens off the UI thread
+    void UpdateMedia()
     {
-        string found = "";
-        try
+        if (Interlocked.Exchange(ref scanningMedia, 1) != 0) return;
+        ThreadPool.QueueUserWorkItem(delegate
         {
-            string[] players = new string[] { "Spotify", "AppleMusic", "TIDAL", "vlc", "foobar2000", "MusicBee", "Microsoft.Media.Player" };
-            for (int i = 0; i < players.Length && found.Length == 0; i++)
+            try { scannedMedia = ScanMedia(); }
+            catch { }
+            finally { Interlocked.Exchange(ref scanningMedia, 0); }
+        });
+    }
+
+    static string ScanMedia()
+    {
+        Dictionary<uint, int> rank = new Dictionary<uint, int>();    // process -> preference, players before browsers
+        foreach (Process p in Process.GetProcesses())
+        {
+            using (p)
             {
-                Process[] procs = Process.GetProcessesByName(players[i]);
                 try
                 {
-                    for (int j = 0; j < procs.Length; j++)
+                    string name = p.ProcessName;
+                    int r = Array.FindIndex(MediaPlayers, delegate(string x) { return string.Equals(x, name, StringComparison.OrdinalIgnoreCase); });
+                    if (r < 0)
                     {
-                        try
-                        {
-                            string t = (procs[j].MainWindowTitle ?? "").Trim();
-                            if (t.Length > 0 && !string.Equals(t, "Spotify", StringComparison.OrdinalIgnoreCase)
-                                && !string.Equals(t, "Spotify Free", StringComparison.OrdinalIgnoreCase)
-                                && !string.Equals(t, "Spotify Premium", StringComparison.OrdinalIgnoreCase)
-                                && !string.Equals(t, "VLC media player", StringComparison.OrdinalIgnoreCase))
-                            {
-                                found = t.Replace(" - VLC media player", "");
-                                break;
-                            }
-                        }
-                        catch { }
+                        r = Array.FindIndex(MediaBrowsers, delegate(string x) { return string.Equals(x, name, StringComparison.OrdinalIgnoreCase); });
+                        if (r >= 0) r += MediaPlayers.Length;
                     }
+                    if (r >= 0) rank[(uint)p.Id] = r;
                 }
-                finally
-                {
-                    for (int j = 0; j < procs.Length; j++) { try { procs[j].Dispose(); } catch { } }
-                }
-            }
-            if (found.Length == 0)
-            {
-                string[] browsers = new string[] { "chrome", "msedge", "firefox", "brave", "zen", "vivaldi" };
-                for (int i = 0; i < browsers.Length && found.Length == 0; i++)
-                {
-                    Process[] procs = Process.GetProcessesByName(browsers[i]);
-                    try
-                    {
-                        for (int j = 0; j < procs.Length; j++)
-                        {
-                            try
-                            {
-                                string t = (procs[j].MainWindowTitle ?? "").Trim();
-                                if (t.IndexOf("YouTube Music", StringComparison.OrdinalIgnoreCase) >= 0
-                                    || t.IndexOf(" - YouTube", StringComparison.OrdinalIgnoreCase) >= 0
-                                    || t.IndexOf("SoundCloud", StringComparison.OrdinalIgnoreCase) >= 0)
-                                {
-                                    found = Regex.Replace(t, @"\s*-\s*(YouTube Music|YouTube|Google Chrome|Mozilla Firefox|Brave|Microsoft Edge).*$", "", RegexOptions.IgnoreCase).Trim();
-                                    if (found.Length > 0) break;
-                                }
-                            }
-                            catch { }
-                        }
-                    }
-                    finally
-                    {
-                        for (int j = 0; j < procs.Length; j++) { try { procs[j].Dispose(); } catch { } }
-                    }
-                }
+                catch { }
             }
         }
-        catch { }
-        if (found.Length > 34) found = found.Substring(0, 33) + "\u2026";
-        if (found != MediaTitle) { MediaTitle = found; return true; }
-        return false;
+        if (rank.Count == 0) return "";
+
+        string found = "";
+        int best = int.MaxValue;
+        EnumWindows(delegate(IntPtr h, IntPtr l)
+        {
+            uint pid;
+            int r;
+            GetWindowThreadProcessId(h, out pid);
+            if (!rank.TryGetValue(pid, out r) || r >= best || !IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;
+            StringBuilder sb = new StringBuilder(512);
+            GetWindowText(h, sb, sb.Capacity);
+            string t = MediaFromTitle(sb.ToString(), r >= MediaPlayers.Length);
+            if (t.Length > 0) { found = t; best = r; }
+            return true;
+        }, IntPtr.Zero);
+        return found.Length > 34 ? found.Substring(0, 33) + "\u2026" : found;
+    }
+
+    static string MediaFromTitle(string title, bool browser)
+    {
+        string t = (title ?? "").Trim();
+        if (!browser)
+        {
+            if (t.StartsWith("foobar2000", StringComparison.OrdinalIgnoreCase)) return "";
+            foreach (string idle in MediaIdle) if (string.Equals(t, idle, StringComparison.OrdinalIgnoreCase)) return "";
+            return t.Replace(" - VLC media player", "");
+        }
+        if (t.IndexOf("YouTube Music", StringComparison.OrdinalIgnoreCase) < 0
+            && t.IndexOf(" - YouTube", StringComparison.OrdinalIgnoreCase) < 0
+            && t.IndexOf("SoundCloud", StringComparison.OrdinalIgnoreCase) < 0) return "";
+        return Regex.Replace(t, @"\s*-\s*(YouTube Music|YouTube|Google Chrome|Mozilla Firefox|Brave|Microsoft Edge).*$", "", RegexOptions.IgnoreCase).Trim();
     }
 
     static string GetUserOrProcessEnv(string name)
@@ -843,11 +902,13 @@ sealed class BarController : ApplicationContext
             return;
         }
         WeatherEnabled = true;
-        if (!force && (DateTime.UtcNow - lastWeatherFetch).TotalMinutes < 14) return;
-        if (Interlocked.Exchange(ref fetchingWeather, 1) != 0) return;
-
         string loc = GetUserOrProcessEnv("YASB_WEATHER_LOCATION");
         if (string.IsNullOrEmpty(loc)) loc = "auto:ip";
+        string query = key + "|" + loc;    // a new key or town is looked up straight away
+        if (!force && query == lastWeatherQuery && (DateTime.UtcNow - lastWeatherFetch).TotalMinutes < 14) return;
+        if (Interlocked.Exchange(ref fetchingWeather, 1) != 0) return;
+        lastWeatherQuery = query;
+        lastWeatherFetch = DateTime.UtcNow.AddMinutes(-12);    // if this one fails, try again in 2 minutes
 
         ThreadPool.QueueUserWorkItem(delegate
         {
@@ -909,29 +970,19 @@ sealed class BarController : ApplicationContext
                         string wHiLo = hilo;
                         DateTime wTime = DateTime.UtcNow;
 
-                        BarForm first = null;
-                        lock (barsLock) { if (bars.Count > 0) first = bars[0]; }
-                        if (!exiting && first != null && !first.IsDisposed && first.IsHandleCreated)
+                        weatherResult = delegate
                         {
-                            try
-                            {
-                                first.BeginInvoke(new MethodInvoker(delegate
-                                {
-                                    WeatherTemp = wTemp;
-                                    WeatherIcon = wIcon;
-                                    WeatherLocation = wLoc;
-                                    WeatherCondition = wCond;
-                                    WeatherFeels = wFeels;
-                                    WeatherHumidity = wHum;
-                                    WeatherWind = wWind;
-                                    WeatherRain = wRain;
-                                    WeatherHiLo = wHiLo;
-                                    lastWeatherFetch = wTime;
-                                    RedrawAll();
-                                }));
-                            }
-                            catch { }
-                        }
+                            WeatherTemp = wTemp;
+                            WeatherIcon = wIcon;
+                            WeatherLocation = wLoc;
+                            WeatherCondition = wCond;
+                            WeatherFeels = wFeels;
+                            WeatherHumidity = wHum;
+                            WeatherWind = wWind;
+                            WeatherRain = wRain;
+                            WeatherHiLo = wHiLo;
+                            lastWeatherFetch = wTime;
+                        };
                     }
                 }
             }
@@ -972,9 +1023,9 @@ sealed class BarController : ApplicationContext
         Point anchor = ownerBar.PointToScreen(new Point(zoneRect.Left + zoneRect.Width / 2, zoneRect.Top + zoneRect.Height / 2));
         Screen scr = Screen.FromPoint(anchor);
         Form f = null;
-        if (kind == "calendar") f = new BarCalendarForm(this, anchor, scr);
-        else if (kind == "weather") f = new BarWeatherForm(this, anchor, scr);
-        else if (kind == "home") f = new BarHomeForm(this, anchor, scr);
+        if (kind == "calendar") f = new BarCalendarForm(this, anchor, scr, ownerBar.ScaleFactor);
+        else if (kind == "weather") f = new BarWeatherForm(this, anchor, scr, ownerBar.ScaleFactor);
+        else if (kind == "home") f = new BarHomeForm(this, anchor, scr, ownerBar.ScaleFactor);
         if (f == null) return;
         activePopup = f;
         activePopupKind = kind;
@@ -986,10 +1037,12 @@ sealed class BarController : ApplicationContext
     void PollKomorebiCallback(object state)
     {
         if (exiting) return;
+        if (BarHidden && komoPolls > 0) return;
         if (Interlocked.Exchange(ref pollingKomo, 1) != 0) return;
         try
         {
             KomorebiSnapshot snap = FetchKomorebiState();
+            if (snap == null) return;    // nothing new
             bool changed = snap.Online != Komo.Online
                 || snap.ActiveWorkspace != Komo.ActiveWorkspace
                 || snap.LayoutName != Komo.LayoutName;
@@ -1015,18 +1068,41 @@ sealed class BarController : ApplicationContext
         }
     }
 
+    // Only touched by the poll, which never runs twice at once
+    int komoPolls;
+    bool rustWmSeen;
+    DateTime lastWmStamp = DateTime.MinValue;
+
+    static bool IsRunning(string name)
+    {
+        Process[] ps = Process.GetProcessesByName(name);
+        foreach (Process p in ps) p.Dispose();
+        return ps.Length > 0;
+    }
+
+    // Runs every 150 ms, so the workspace buttons follow at once. Reading the built-in WM's file is cheap and only done
+    // when it changed; the rest (is it running, asking komorebi through its command line) stays at about once a second.
+    // Returns null when there is nothing new.
     KomorebiSnapshot FetchKomorebiState()
     {
+        bool slow = (komoPolls++ % 6) == 0;
+        string sf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Win11MagicWM\state.json");
+        if (slow)
+        {
+            bool up = IsRunning("Win11 Magic Install WM");
+            if (up != rustWmSeen) lastWmStamp = DateTime.MinValue;
+            rustWmSeen = up;
+        }
+        else if (!rustWmSeen) return null;
+        DateTime stamp = GetStamp(sf);
+        if (rustWmSeen && stamp != DateTime.MinValue && stamp == lastWmStamp) return null;
+
         KomorebiSnapshot snap = new KomorebiSnapshot();
         // Fast path: Rust Safe WM writes %LOCALAPPDATA%\Win11MagicWM\state.json (0.1 ms read, zero subprocess)
         try
         {
-            Process[] wmProcs = Process.GetProcessesByName("Win11 Magic Install WM");
-            bool rustWmUp = wmProcs.Length > 0;
-            for (int i = 0; i < wmProcs.Length; i++) { try { wmProcs[i].Dispose(); } catch { } }
-            if (rustWmUp)
+            if (rustWmSeen)
             {
-                string sf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Win11MagicWM\state.json");
                 if (File.Exists(sf))
                 {
                     string raw = File.ReadAllText(sf, Encoding.UTF8);
@@ -1046,13 +1122,16 @@ sealed class BarController : ApplicationContext
                             for (int i = 0; i < cnt; i++)
                                 snap.Populated[i] = pops[i] is bool && (bool)pops[i];
                         }
+                        lastWmStamp = stamp;
                         return snap;
                     }
                 }
+                return null;
             }
         }
-        catch { }
+        catch { return null; }    // being written right now: next time
 
+        if (!IsRunning("komorebi")) return snap;
         try
         {
             ProcessStartInfo psi = new ProcessStartInfo(KomorebicPath, "state");
@@ -1186,12 +1265,7 @@ sealed class BarController : ApplicationContext
     {
         // Prefer Rust Safe WM Named Pipe IPC (<1 ms, zero subprocess) when running
         bool rustWmUp = false;
-        try
-        {
-            Process[] ps = Process.GetProcessesByName("Win11 Magic Install WM");
-            rustWmUp = ps.Length > 0;
-            for (int i = 0; i < ps.Length; i++) { try { ps[i].Dispose(); } catch { } }
-        }
+        try { rustWmUp = IsRunning("Win11 Magic Install WM"); }
         catch { }
 
         if (rustWmUp)
@@ -1206,6 +1280,8 @@ sealed class BarController : ApplicationContext
                         byte[] data = Encoding.UTF8.GetBytes(args ?? "");
                         pipe.Write(data, 0, data.Length);
                         pipe.Flush();
+                        // Wait for the answer: hanging up first can lose the command
+                        pipe.Read(new byte[4096], 0, 4096);
                     }
                 }
                 catch { }
@@ -1317,8 +1393,7 @@ sealed class BarController : ApplicationContext
         }
         catch { }
         cliEdge = null;
-        if (!BarHidden) RebuildBars();
-        RunKomorebic("retile");
+        edgeDirty = true;    // rebuilt on the next tick: the bar that was dragged is still handling its mouse event
     }
 
     public void Shutdown()
@@ -1386,6 +1461,14 @@ sealed class BarForm : Form
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string lpString);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref RECT pvParam, uint fWinIni);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rc);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr hWnd, int index);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int w, int h, uint flags);
+    const int WM_DPICHANGED = 0x02E0;
     static readonly int WM_TASKBARCREATED = (int)RegisterWindowMessage("TaskbarCreated");
 
     readonly BarController ctrl;
@@ -1396,6 +1479,7 @@ sealed class BarForm : Form
     Point dragStartScreen;
     bool registered;
     bool usedSpiWorkArea;
+    IntPtr fullscreenWnd = IntPtr.Zero;    // the full-screen window this bar is keeping under
     float scale = 1f;
     Font fText, fBold, fIcon, fSmall;
 
@@ -1414,7 +1498,7 @@ sealed class BarForm : Form
         Cursor = Cursors.Default;
 
         using (Graphics g = CreateGraphics()) scale = Math.Max(1f, g.DpiX / 96f);
-        UpdateFonts();
+        UpdateFonts();    // done again if this bar's monitor turns out to have another scale
 
         MouseMove += OnMouseMoveZone;
         MouseLeave += delegate { if (!draggingBar && hoveredId.Length > 0) { hoveredId = ""; Invalidate(); } };
@@ -1423,14 +1507,45 @@ sealed class BarForm : Form
         MouseWheel += OnMouseWheelBar;
     }
 
+    public float ScaleFactor { get { return scale; } }
+
+    void SetScale(uint dpi)
+    {
+        float next = Math.Max(1f, dpi / 96f);
+        if (dpi == 0 || next == scale) return;
+        scale = next;
+        UpdateFonts();
+    }
+
+    // Sized in pixels from the bar's own monitor: point sizes follow the main monitor's scale, so text on a second
+    // monitor with another scale came out too big or too small for the bar
+    public static Font ScaledFont(string family, float points, FontStyle style, float scale)
+    {
+        return new Font(family, points * 96f / 72f * scale, style, GraphicsUnit.Pixel);
+    }
+
+    static string uiFamily, iconFamily;
+
     void UpdateFonts()
     {
-        string ui = FontOr("Segoe UI Variable Text", FontOr("Segoe UI", "Arial"));
-        string icon = FontOr("JetBrainsMono Nerd Font", FontOr("JetBrainsMono NFP", "Segoe UI Symbol"));
-        fText = new Font(ui, 9.2f, FontStyle.Regular);
-        fBold = new Font(ui, 9.2f, FontStyle.Bold);
-        fSmall = new Font(ui, 8.0f, FontStyle.Bold);
-        fIcon = new Font(icon, 10.8f, FontStyle.Regular);
+        if (uiFamily == null)
+        {
+            uiFamily = FontOr("Segoe UI Variable Text", FontOr("Segoe UI", "Arial"));
+            iconFamily = FontOr("JetBrainsMono Nerd Font", FontOr("JetBrainsMono NFP", "Segoe UI Symbol"));
+        }
+        DisposeFonts();
+        fText = ScaledFont(uiFamily, 9.2f, FontStyle.Regular, scale);
+        fBold = ScaledFont(uiFamily, 9.2f, FontStyle.Bold, scale);
+        fSmall = ScaledFont(uiFamily, 8.0f, FontStyle.Bold, scale);
+        fIcon = ScaledFont(iconFamily, 10.8f, FontStyle.Regular, scale);
+    }
+
+    void DisposeFonts()
+    {
+        if (fText != null) { fText.Dispose(); fText = null; }
+        if (fBold != null) { fBold.Dispose(); fBold = null; }
+        if (fSmall != null) { fSmall.Dispose(); fSmall = null; }
+        if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
     }
 
     static string FontOr(string want, string fallback)
@@ -1465,12 +1580,58 @@ sealed class BarForm : Form
         Show();
         try
         {
-            uint dpi = GetDpiForWindow(Handle);
-            if (dpi >= 96) scale = dpi / 96f;
+            SetScale(GetDpiForWindow(Handle));
         }
         catch { }
         RegisterAppBar();
         PositionAppBar();
+    }
+
+    public bool IsOn(Screen s) { return s.DeviceName == screen.DeviceName && s.Bounds == screen.Bounds; }
+
+    public void Reposition() { PositionAppBar(); }
+
+    // Started before Explorer (or its "taskbar created" message was missed): swap the reserved strip for a real AppBar
+    public void CheckRegistration()
+    {
+        if (!IsDisposed && registered && usedSpiWorkArea && HasExplorerShell()) PositionAppBar();
+    }
+
+    bool Covers(IntPtr h)
+    {
+        RECT r;
+        if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h, out r)) return false;
+        Rectangle b = screen.Bounds;
+        return r.left <= b.Left && r.top <= b.Top && r.right >= b.Right && r.bottom >= b.Bottom;
+    }
+
+    static bool IsDesktopOrTool(IntPtr h)
+    {
+        if ((GetWindowLong(h, -20) & WS_EX_TOOLWINDOW) != 0) return true;
+        StringBuilder sb = new StringBuilder(64);
+        GetClassName(h, sb, sb.Capacity);
+        string cls = sb.ToString();
+        if (cls == "Progman" || cls == "WorkerW") return true;
+        sb.Length = 0;
+        GetWindowText(h, sb, sb.Capacity);
+        return sb.ToString() == "Win11MagicShellCanvas";
+    }
+
+    // Called every tick with the active window. A video left playing full screen here keeps the bar down while
+    // you work on another monitor; another window coming to the front on this one brings it back.
+    public void CheckFullscreen(IntPtr foreground)
+    {
+        if (foreground == IntPtr.Zero || !IsHandleCreated || foreground == Handle) return;
+        IntPtr next = IntPtr.Zero;
+        if (Covers(foreground) && !IsDesktopOrTool(foreground)) next = foreground;
+        else if (fullscreenWnd != IntPtr.Zero && Covers(fullscreenWnd)
+            && Screen.FromHandle(foreground).DeviceName != screen.DeviceName) next = fullscreenWnd;
+        if ((next != IntPtr.Zero) != (fullscreenWnd != IntPtr.Zero))
+        {
+            // HWND_BOTTOM under a full-screen window, HWND_TOPMOST otherwise; never moves, resizes or activates
+            SetWindowPos(Handle, next != IntPtr.Zero ? (IntPtr)1 : (IntPtr)(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        }
+        fullscreenWnd = next;
     }
 
     Rectangle ComputeBounds(Rectangle b, int thick)
@@ -1524,6 +1685,13 @@ sealed class BarForm : Form
             else wa.right -= thick;
             SystemParametersInfo(SPI_SETWORKAREA, 0, ref wa, SPIF_SENDCHANGE);
             return;
+        }
+
+        if (usedSpiWorkArea)
+        {
+            // Explorer wasn't up when this bar registered, so Windows doesn't know it yet
+            UnregisterAppBar();
+            RegisterAppBar();
         }
 
         APPBARDATA abd = new APPBARDATA();
@@ -1609,6 +1777,13 @@ sealed class BarForm : Form
             return;
         }
         base.WndProc(ref m);
+        // The monitor's scale was changed in Settings (while a bar is being created, ShowAndRegister sets it)
+        if (m.Msg == WM_DPICHANGED && registered)
+        {
+            SetScale((uint)(m.WParam.ToInt64() & 0xFFFF));
+            PositionAppBar();
+            Invalidate();
+        }
     }
 
     HitZone FindZone(Point pt)
@@ -2093,10 +2268,7 @@ sealed class BarForm : Form
         if (disposing)
         {
             UnregisterAppBar();
-            if (fText != null) { fText.Dispose(); fText = null; }
-            if (fBold != null) { fBold.Dispose(); fBold = null; }
-            if (fSmall != null) { fSmall.Dispose(); fSmall = null; }
-            if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
+            DisposeFonts();
         }
         base.Dispose(disposing);
     }
@@ -2149,12 +2321,12 @@ sealed class BarCalendarForm : Form
 
     int S(int px) { return (int)Math.Round(px * k); }
 
-    public BarCalendarForm(BarController controller, Point anchor, Screen scr)
+    public BarCalendarForm(BarController controller, Point anchor, Screen scr, float scale)
     {
         ctrl = controller;
         viewMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
         BarTheme t = ctrl.Theme;
-        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
+        k = scale;
 
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -2167,9 +2339,9 @@ sealed class BarCalendarForm : Form
         KeyPreview = true;
         DoubleBuffered = true;
 
-        fTitle = new Font("Segoe UI", 10f, FontStyle.Bold);
-        fBody = new Font("Segoe UI", 8.8f, FontStyle.Regular);
-        fSmall = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+        fTitle = BarForm.ScaledFont("Segoe UI", 10f, FontStyle.Bold, k);
+        fBody = BarForm.ScaledFont("Segoe UI", 8.8f, FontStyle.Regular, k);
+        fSmall = BarForm.ScaledFont("Segoe UI", 7.8f, FontStyle.Bold, k);
 
         Paint += delegate(object s, PaintEventArgs pe)
         {
@@ -2293,11 +2465,9 @@ sealed class BarWeatherForm : Form
 {
     readonly Font fLoc, fBtn, fBig, fDet;
 
-    public BarWeatherForm(BarController ctrl, Point anchor, Screen scr)
+    public BarWeatherForm(BarController ctrl, Point anchor, Screen scr, float k)
     {
         BarTheme t = ctrl.Theme;
-        float k;
-        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
         Func<int, int> S = delegate(int px) { return (int)Math.Round(px * k); };
 
         FormBorderStyle = FormBorderStyle.None;
@@ -2310,10 +2480,10 @@ sealed class BarWeatherForm : Form
         Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
         KeyPreview = true;
 
-        fLoc = new Font("Segoe UI", 10.5f, FontStyle.Bold);
-        fBtn = new Font("Segoe UI", 8f, FontStyle.Bold);
-        fBig = new Font("Segoe UI", 12.5f, FontStyle.Bold);
-        fDet = new Font("Segoe UI", 8.8f, FontStyle.Regular);
+        fLoc = BarForm.ScaledFont("Segoe UI", 10.5f, FontStyle.Bold, k);
+        fBtn = BarForm.ScaledFont("Segoe UI", 8f, FontStyle.Bold, k);
+        fBig = BarForm.ScaledFont("Segoe UI", 12.5f, FontStyle.Bold, k);
+        fDet = BarForm.ScaledFont("Segoe UI", 8.8f, FontStyle.Regular, k);
 
         Paint += delegate(object s, PaintEventArgs pe)
         {
@@ -2372,11 +2542,9 @@ sealed class BarHomeForm : Form
 {
     readonly Font fItem;
 
-    public BarHomeForm(BarController ctrl, Point anchor, Screen scr)
+    public BarHomeForm(BarController ctrl, Point anchor, Screen scr, float k)
     {
         BarTheme t = ctrl.Theme;
-        float k;
-        using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
         Func<int, int> S = delegate(int px) { return (int)Math.Round(px * k); };
 
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -2401,7 +2569,7 @@ sealed class BarHomeForm : Form
         Size = new Size(S(204), items.GetLength(0) * rowH + S(14));
         Location = PopupPlacement.Compute(ctrl.Edge, anchor, Size, scr);
         KeyPreview = true;
-        fItem = new Font("Segoe UI", 9f, FontStyle.Regular);
+        fItem = BarForm.ScaledFont("Segoe UI", 9f, FontStyle.Regular, k);
 
         Paint += delegate(object s, PaintEventArgs pe)
         {

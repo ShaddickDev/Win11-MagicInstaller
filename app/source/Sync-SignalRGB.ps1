@@ -4,52 +4,54 @@
 #   Sync-SignalRGB.ps1 -Disable          disable sync
 #   Sync-SignalRGB.ps1 -Toggle           toggle sync on/off (applies if turned on)
 #   Sync-SignalRGB.ps1 -Sync             apply current theme if sync is enabled
+#   Sync-SignalRGB.ps1 -Sync -Wait       the same, then keep the effect on until SignalRGB's first-run screens are done
+# Log: ~\.config\desktop-theme\signalrgb-sync.log
 param(
     [switch]$Sync,
     [switch]$Enable,
     [switch]$Disable,
     [switch]$Toggle,
+    [switch]$Wait,
     [string]$Background = '',
     [string]$Accent = ''
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
+$effectName = 'Win11 Magic Theme'
 
 $stateDir = Join-Path $env:USERPROFILE '.config\desktop-theme'
 $flagFile = Join-Path $stateDir 'signalrgb-sync'
+$logFile = Join-Path $stateDir 'signalrgb-sync.log'
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 
-$shouldSync = $false
+function Write-Log([string]$text) {
+    try {
+        if ((Test-Path -LiteralPath $logFile) -and (Get-Item -LiteralPath $logFile).Length -gt 100KB) {
+            [IO.File]::WriteAllLines($logFile, [string[]]@(Get-Content -LiteralPath $logFile -Tail 200))
+        }
+        [IO.File]::AppendAllText($logFile, "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $text`r`n")
+    } catch { }
+}
 
+if ($Toggle) { if (Test-Path -LiteralPath $flagFile) { $Disable = $true } else { $Enable = $true } }
 if ($Disable) {
-    if (Test-Path -LiteralPath $flagFile) {
-        Remove-Item -LiteralPath $flagFile -Force -ErrorAction SilentlyContinue
-    }
+    Remove-Item -LiteralPath $flagFile -Force -ErrorAction SilentlyContinue
+    Write-Log 'Sync turned off.'
     return
 }
-elseif ($Enable) {
-    Set-Content -LiteralPath $flagFile -Value '1' -Encoding ASCII
-    $shouldSync = $true
+if ($Enable) {
+    Set-Content -LiteralPath $flagFile -Value 'on' -Encoding ASCII
+    Write-Log 'Sync turned on.'
 }
-elseif ($Toggle) {
-    if (Test-Path -LiteralPath $flagFile) {
-        Remove-Item -LiteralPath $flagFile -Force -ErrorAction SilentlyContinue
-        return
-    }
-    else {
-        Set-Content -LiteralPath $flagFile -Value '1' -Encoding ASCII
-        $shouldSync = $true
-    }
-}
-elseif ($Sync -or (Test-Path -LiteralPath $flagFile)) {
-    if (Test-Path -LiteralPath $flagFile) {
-        $shouldSync = $true
-    }
-}
+if (-not (Test-Path -LiteralPath $flagFile)) { return }
 
-if (-not $shouldSync) {
-    return
-}
+# One at a time. Picking themes quickly starts several of these: each reads the colours only once it is its turn,
+# so the last one always ends on the theme that is really on.
+$turn = $null
+try {
+    $turn = New-Object System.Threading.Mutex($false, 'Local\Win11MagicSignalRgbSync')
+    try { [void]$turn.WaitOne(60000) } catch [System.Threading.AbandonedMutexException] { }
+} catch { $turn = $null }
 
 function Normalize-Hex {
     param([string]$Value, [string]$Fallback)
@@ -126,9 +128,12 @@ if (-not $bg -or -not $ac) {
 $bg = Normalize-Hex $bg '#2e3440'
 $ac = Normalize-Hex $ac '#88c0d0'
 
-$effectsDir = Join-Path $env:USERPROFILE 'Documents\WhirlwindFX\Effects'
+# SignalRGB looks in the real Documents folder, which OneDrive may have moved
+$docs = [Environment]::GetFolderPath('MyDocuments')
+if (-not $docs) { $docs = Join-Path $env:USERPROFILE 'Documents' }
+$effectsDir = Join-Path $docs 'WhirlwindFX\Effects'
 New-Item -ItemType Directory -Force -Path $effectsDir | Out-Null
-$effectFile = Join-Path $effectsDir 'Win11 Magic Theme.html'
+$effectFile = Join-Path $effectsDir "$effectName.html"
 
 $html = @"
 <!DOCTYPE html>
@@ -147,6 +152,7 @@ $html = @"
     var canvas = document.getElementById("exCanvas");
     var ctx = canvas.getContext("2d");
     var phase = 0;
+    var last = 0;
 
     function hexToRgb(hex, fallback) {
       if (typeof hex !== "string") return fallback;
@@ -169,11 +175,13 @@ $html = @"
       return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
     }
 
-    function render() {
+    function render(now) {
       var c1 = hexToRgb(typeof color1 !== "undefined" ? color1 : "$bg", [46, 52, 64]);
       var c2 = hexToRgb(typeof color2 !== "undefined" ? color2 : "$ac", [136, 192, 208]);
       var sp = (typeof speed !== "undefined" && !isNaN(Number(speed))) ? Number(speed) : 3;
-      phase += 0.008 * sp;
+      // by the clock, not per frame: the same speed on a 60 Hz and a 280 Hz screen
+      phase += 0.008 * sp * Math.min((now - last) / 16.67, 6);
+      last = now;
 
       var w = canvas.width;
       var h = canvas.height;
@@ -204,31 +212,80 @@ $html = @"
 </html>
 "@
 
-[System.IO.File]::WriteAllText($effectFile, $html, (New-Object System.Text.UTF8Encoding($false)))
+$isNew = -not (Test-Path -LiteralPath $effectFile)
+try { [System.IO.File]::WriteAllText($effectFile, $html, (New-Object System.Text.UTF8Encoding($false))) }
+catch { Write-Log "Could not write ${effectFile}: $_" }
+
+function Get-SignalRgb { Get-Process -Name 'SignalRgb' -ErrorAction SilentlyContinue | Select-Object -First 1 }
 
 # Locate SignalRgbLauncher.exe (preferred) or locate it alongside running SignalRgb.exe
-$launcher = Join-Path $env:LOCALAPPDATA 'VortxEngine\SignalRgbLauncher.exe'
-if (-not (Test-Path -LiteralPath $launcher)) {
-    $launcher = $null
-    $proc = Get-Process -Name 'SignalRgb' -ErrorAction SilentlyContinue | Select-Object -First 1
+function Find-Launcher {
+    $l = Join-Path $env:LOCALAPPDATA 'VortxEngine\SignalRgbLauncher.exe'
+    if (Test-Path -LiteralPath $l) { return $l }
+    $proc = Get-SignalRgb
     if ($proc -and $proc.Path) {
         $dir1 = Split-Path -Parent $proc.Path
-        $dir2 = Split-Path -Parent $dir1
-        foreach ($cand in @((Join-Path $dir1 'SignalRgbLauncher.exe'), (Join-Path $dir2 'SignalRgbLauncher.exe'))) {
-            if (Test-Path -LiteralPath $cand) {
-                $launcher = $cand
-                break
-            }
+        foreach ($d in $dir1, (Split-Path -Parent $dir1)) {
+            $l = Join-Path $d 'SignalRgbLauncher.exe'
+            if (Test-Path -LiteralPath $l) { return $l }
         }
     }
 }
 
-if ($launcher -and (Test-Path -LiteralPath $launcher)) {
-    $bgHex = $bg.TrimStart('#')
-    $acHex = $ac.TrimStart('#')
-    $urlArg = "--url=`"effect/apply/Win11%20Magic%20Theme?color1=$bgHex&color2=$acHex&-silentlaunch-`""
+# The effect SignalRGB is showing now ('' when it can't be read)
+function Get-CurrentEffect {
+    [string](Get-ItemProperty 'HKCU:\Software\WhirlwindFX\SignalRgb\effects\selected' -ErrorAction SilentlyContinue).name
+}
+
+function Send-Effect {
+    $urlArg = "--url=`"effect/apply/$([uri]::EscapeDataString($effectName))?color1=$($bg.TrimStart('#'))&color2=$($ac.TrimStart('#'))&-silentlaunch-`""
     try {
-        Start-Process -FilePath $launcher -ArgumentList $urlArg -WindowStyle Hidden | Out-Null
+        # As you, never elevated: setup runs this as administrator, and SignalRGB would inherit that
+        $asUser = Join-Path $PSScriptRoot 'Launch-AsUser.ps1'
+        if (Test-Path -LiteralPath $asUser) { & $asUser -Target $launcher -Arguments $urlArg | Out-Null }
+        else { Start-Process -FilePath $launcher -ArgumentList $urlArg -WindowStyle Hidden -ErrorAction Stop | Out-Null }
+        Write-Log "Sent $bg / $ac to SignalRGB."
     }
-    catch { }
+    catch { Write-Log "Could not start ${launcher}: $_" }
+}
+
+$launcher = Find-Launcher
+if (-not $launcher) {
+    Write-Log 'SignalRGB is not installed. The effect is saved and is used once it is.'
+}
+else {
+    $running = [bool](Get-SignalRgb)
+    if ($isNew -and $running) {
+        # SignalRGB only finds new effects when it starts, so the first time it has to be restarted
+        Write-Log 'New effect: restarting SignalRGB so it finds it.'
+        Get-Process -Name 'SignalRgb' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        for ($i = 0; $i -lt 20 -and (Get-SignalRgb); $i++) { Start-Sleep -Milliseconds 250 }
+        $running = [bool](Get-SignalRgb)
+        if ($running) { Write-Log 'SignalRGB could not be closed. Restart it once yourself to see the effect.' }
+    }
+    Send-Effect
+    if (-not $running) {
+        # It was starting up, and may have missed that: send it once more when it is ready
+        for ($i = 0; $i -lt 60 -and -not (Get-SignalRgb); $i++) { Start-Sleep -Milliseconds 500 }
+        if (Get-SignalRgb) { Start-Sleep -Seconds 8; Send-Effect }
+        else { Write-Log 'SignalRGB did not start.' }
+    }
+}
+if ($turn) { try { $turn.ReleaseMutex() } catch { } }
+
+# Fresh install: SignalRGB's welcome screens hold the request back and then pick an effect of their own. For up to
+# 15 minutes, put ours back whenever another one shows, until it has stayed on for a minute.
+if ($Wait -and $launcher) {
+    $kept = 0
+    for ($i = 0; $i -lt 90 -and $kept -lt 6; $i++) {
+        Start-Sleep -Seconds 10
+        if (-not (Test-Path -LiteralPath $flagFile)) { break }       # turned off meanwhile
+        $shown = Get-CurrentEffect
+        if ($shown -eq $effectName) { $kept++; continue }
+        $kept = 0
+        if (-not $shown -and $i % 6 -ne 5) { continue }               # nothing picked yet: once a minute is enough
+        # through a normal sync, so it uses the colours of the theme that is on by now
+        if (Get-SignalRgb) { & $PSCommandPath -Sync }
+    }
+    Write-Log "First-run wait finished; SignalRGB shows '$(Get-CurrentEffect)'."
 }

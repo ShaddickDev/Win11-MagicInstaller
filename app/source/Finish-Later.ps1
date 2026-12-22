@@ -323,7 +323,8 @@ try { if (Test-Path "$S\Set-Autostart.ps1") { & "$S\Set-Autostart.ps1" | Out-Nul
 # SignalRGB theme sync: if enabled, push the active theme palette once SignalRGB is installed
 $srgbMarker = Join-Path $env:USERPROFILE '.config\desktop-theme\signalrgb-sync'
 if ((Test-Path $srgbMarker) -and (Test-Path "$S\Sync-SignalRGB.ps1")) {
-    try { & "$S\Sync-SignalRGB.ps1" -Sync | Out-Null } catch { }
+    # On its own, because it waits for SignalRGB's welcome screens
+    try { Start-Process 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$S\Sync-SignalRGB.ps1`" -Sync -Wait" -WindowStyle Hidden } catch { }
 }
 
 # The tiling desktop, if setup couldn't switch it on (its apps weren't in yet): komorebi, whkd, active bar (YASB or

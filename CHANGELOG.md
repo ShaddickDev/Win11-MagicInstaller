@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.9.10 — A Calmer Native Bar, and Lights That Follow the Theme
+
+- **The native bar no longer blinks (`Bar.cs`):** every theme or wallpaper change took the bar away and put it back, so all windows jumped. It now recolours in place, and changing the edge moves it without a restart.
+- **Full-screen video and games cover the bar**, per monitor, and it comes back afterwards.
+- **A bar dragged to another edge stays there** after signing in again.
+- **Text fits on monitors with different scaling**, and pop-ups open at the right size.
+- **Faster and lighter:** workspace buttons update within about 0.2 seconds instead of 0.7, looking for the song that is playing no longer makes the bar stutter, `komorebic` isn't started over and over when komorebi isn't running, and the clock changes on the minute.
+- **The bar claims its space properly when it starts before Explorer**, and writes errors to `~\.config\desktop-theme\bar.log`.
+- **SignalRGB sync works the first time (`Sync-SignalRGB.ps1`):** SignalRGB only finds new effects when it starts, so it is restarted once when the effect is new. On a fresh install the effect is put back after SignalRGB's welcome screens.
+- **Changing themes quickly ends on the right lights:** the syncs now take turns and use the theme that is on.
+- **SignalRGB shows a tick when it is on** in the system menu, and both menus switch it to the state you picked instead of blindly flipping it.
+- **SignalRGB is no longer started as administrator by setup**, the effect goes to the real Documents folder when OneDrive has moved it, and every sync is logged in `~\.config\desktop-theme\signalrgb-sync.log`.
+- **New test:** `scripts/test-bar-and-lights.ps1` runs the real bar and the sync on Windows.
+
 ## 2.9.9 — A Smoother First Sign-In
 
 - **The setup screen opens first:** the answer file starts it before the setup script has loaded, so the bare desktop shows for less time.

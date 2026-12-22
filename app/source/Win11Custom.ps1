@@ -593,8 +593,9 @@ while ($true) {
             $srgbScript = Join-Path $S 'Sync-SignalRGB.ps1'
             if (Test-Path $srgbScript) {
                 $script:busyText = 'Toggling SignalRGB theme sync...'
-                [void](Run-Hidden $srgbScript '-Toggle')
-                $note = if (Get-SignalRgbSync) { 'SignalRGB theme sync is on.' } else { 'SignalRGB theme sync is off.' }
+                [void](Run-Hidden $srgbScript $(if (Get-SignalRgbSync) { '-Disable' } else { '-Enable' }))
+                $note = if ((Get-SignalRgbSync) -and -not (Test-Path (Join-Path $env:LOCALAPPDATA 'VortxEngine\SignalRgbLauncher.exe'))) { 'Sync is on, but SignalRGB is not installed yet.' }
+                elseif (Get-SignalRgbSync) { 'SignalRGB theme sync is on.' } else { 'SignalRGB theme sync is off.' }
             } else { $note = 'Sync-SignalRGB.ps1 is missing. Run setup again.' }
         }
         'hardware' {

@@ -303,6 +303,12 @@ class MenuForm : Form
                         if (arg.Equals(currentBar, StringComparison.OrdinalIgnoreCase)) row.Ticked = true;
                     }
                     if (row.File == "internal:toggle-wall-match") row.Ticked = matchWall;
+                    if (row.File.Equals("ps:Sync-SignalRGB.ps1", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Shows whether it is on, and does what it showed even if that changed meanwhile
+                        row.Ticked = File.Exists(Path.Combine(stateDir, "signalrgb-sync"));
+                        row.Args = row.Ticked ? "-Disable" : "-Enable";
+                    }
                     EnsureSection(sec, "").Add(row);
                     if (!row.IsSubmenu) allLeaves.Add(row);
                 }
