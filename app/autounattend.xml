@@ -4418,7 +4418,7 @@ try {
     [Tune.Native]::SystemParametersInfo(0x101B, 0, [IntPtr]::Zero, 3) | Out-Null        # SPI_SETCURSORSHADOW off
 } catch { }
 
-# Up to 2.9.23 setup made a restart close every app after 2 seconds, also one that was asking to save your work, and
+# Up to 2.9.21 setup made a restart close every app after 2 seconds, also one that was asking to save your work, and
 # stop services just as fast. Back to Windows' own behaviour, but only where the value is still the one setup wrote.
 function Restore-ShutdownDefaults([string]$desktop, [string]$control) {
     foreach ($v in @(@('AutoEndTasks', '1'), @('WaitToKillAppTimeout', '2000'), @('HungAppTimeout', '2000'))) {
