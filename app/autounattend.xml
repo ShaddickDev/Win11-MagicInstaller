@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Win11 Magic Install: local account, no OOBE, no bloat, no Edge, komorebi + YASB/Native Bar desktop.
+<!-- Win11 Magic Install: local account, no OOBE, no bloat, no Edge, Rust Safe WM + Native Bar desktop.
      Put this file in the root of the Windows install USB. Scripts are embedded at the bottom. -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="offlineServicing"></settings>
@@ -110,11 +110,6 @@
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Description>Setup screen</Description>
-          <CommandLine>conhost.exe --headless cmd.exe /d /c if exist "C:\Windows\Setup\Scripts\Win11 Magic Install Setup.exe" start "" "C:\Windows\Setup\Scripts\Win11 Magic Install Setup.exe"</CommandLine>
-        </SynchronousCommand>
-        <SynchronousCommand wcm:action="add">
-          <Order>2</Order>
           <Description>Install apps and desktop</Description>
           <CommandLine>conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\firstlogon.ps1</CommandLine>
         </SynchronousCommand>
@@ -2436,15 +2431,19 @@ Get-ChildItem 'C:\Users\*\Desktop\Microsoft Edge.lnk', 'C:\ProgramData\Microsoft
 #   Set-Theme.ps1 tokyo-night        apply a theme (and one of its wallpapers)
 #   Set-Theme.ps1 -List              list themes
 #   Set-Theme.ps1 -KeepWallpaper     recolour everything for the wallpaper that's on screen now, without changing it
-#                                    (Desktop-Shell runs this with -Auto whenever the wallpaper changes, from the
-#                                    bar's wallpaper picker, "Next wallpaper", Windows Settings or anything else)
-# Applies the palette to: komorebi borders, the YASB bar, Flow Launcher, Windows Terminal, the wallpaper,
-# Windows light/dark mode and accent colour, and Spotify (Spicetify) when installed.
-# Palettes are the popular community colour schemes. Like pywal on Linux, the bar, borders, launcher, terminal
-# and Windows accent then take their background tint and accent colour from the wallpaper itself, so the two
-# always match (the theme still decides light or dark, the text colour and the terminal's other colours).
-# Turn that off with the theme dropdown's "Match bar to wallpaper" (or create ~\.config\desktop-theme\no-wallpaper-match).
-param([string]$Name, [switch]$List, [switch]$NoSpotify, [switch]$KeepWallpaper, [switch]$Auto)
+#                                    (-Auto: only when that wallpaper is new; the wallpaper watchers use it)
+#   Set-Theme.ps1 -Next              the theme's next wallpaper
+#   Set-Theme.ps1 nord -Rest -Id n   only the slow part of change n (ThemeSwitch.cs starts this, nobody else should)
+# A theme change has two parts:
+#   1. ThemeSwitch.cs, well under a second: the bar, borders, dock, wallpaper, Windows light/dark and accent, the lights.
+#      The menus run it as "Win11 Magic Install ThemeSwitch.exe"; this script loads the same code.
+#   2. The rest, below: komorebi, Windows Terminal, Flow Launcher, the lock screen and, last because it is by far the
+#      slowest, Spotify (Spicetify). A newer change takes over from an older one that is still busy here.
+# Palettes are the popular community colour schemes. Like pywal on Linux, the background tint and accent colour are
+# then taken from the wallpaper, so the two always match (the theme still decides light or dark, the text colour and
+# the terminal's other colours). Turn that off with the theme dropdown's "Match bar to wallpaper"
+# (or create ~\.config\desktop-theme\no-wallpaper-match).
+param([string]$Name, [switch]$List, [switch]$NoSpotify, [switch]$KeepWallpaper, [switch]$Auto, [switch]$Next, [switch]$Rest, [string]$Id, [switch]$NoLights)
 
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -2452,9 +2451,8 @@ $themes = Get-Content (Join-Path $here 'themes.json') -Raw | ConvertFrom-Json
 $cfg = Join-Path $env:USERPROFILE '.config'
 $state = Join-Path $cfg 'desktop-theme'
 New-Item -ItemType Directory -Force -Path $state | Out-Null
-$matchWall = -not (Test-Path (Join-Path $state 'no-wallpaper-match'))
 
-if ($KeepWallpaper -and -not $Name) {
+if (($KeepWallpaper -or $Next) -and -not $Name) {
     $Name = (Get-Content (Join-Path $state 'current-theme') -ErrorAction SilentlyContinue | Select-Object -First 1)
     if (-not $Name) { $Name = 'nord' }
 }
@@ -2471,179 +2469,53 @@ function Mix([string]$a, [string]$b, [double]$f) {
     $x = Rgb $a; $y = Rgb $b
     '#{0:x2}{1:x2}{2:x2}' -f [int]($x[0] + ($y[0] - $x[0]) * $f), [int]($x[1] + ($y[1] - $x[1]) * $f), [int]($x[2] + ($y[2] - $x[2]) * $f)
 }
-function ToHsl([double]$r, [double]$g, [double]$b) {
-    $r /= 255; $g /= 255; $b /= 255
-    $mx = [Math]::Max($r, [Math]::Max($g, $b)); $mn = [Math]::Min($r, [Math]::Min($g, $b)); $l = ($mx + $mn) / 2
-    if ($mx -eq $mn) { return @(0.0, 0.0, $l) }
-    $d = $mx - $mn
-    $s = if ($l -gt 0.5) { $d / (2 - $mx - $mn) } else { $d / ($mx + $mn) }
-    $h = if ($mx -eq $r) { ($g - $b) / $d + $(if ($g -lt $b) { 6 } else { 0 }) } elseif ($mx -eq $g) { ($b - $r) / $d + 2 } else { ($r - $g) / $d + 4 }
-    return @(($h * 60), $s, $l)
-}
-function FromHsl([double]$h, [double]$s, [double]$l) {
-    $c = (1 - [Math]::Abs(2 * $l - 1)) * $s; $hp = (($h % 360) + 360) % 360 / 60; $x = $c * (1 - [Math]::Abs($hp % 2 - 1)); $m = $l - $c / 2
-    $rgb = switch ([int][Math]::Floor($hp)) { 0 { $c, $x, 0 } 1 { $x, $c, 0 } 2 { 0, $c, $x } 3 { 0, $x, $c } 4 { $x, 0, $c } default { $c, 0, $x } }
-    '#{0:x2}{1:x2}{2:x2}' -f [int][Math]::Round(($rgb[0] + $m) * 255), [int][Math]::Round(($rgb[1] + $m) * 255), [int][Math]::Round(($rgb[2] + $m) * 255)
-}
-function Luma([string]$c) {
-    $v = Rgb $c | ForEach-Object { $x = $_ / 255; if ($x -le 0.03928) { $x / 12.92 } else { [Math]::Pow(($x + 0.055) / 1.055, 2.4) } }
-    0.2126 * $v[0] + 0.7152 * $v[1] + 0.0722 * $v[2]
-}
-function Contrast([string]$a, [string]$b) { $x = Luma $a; $y = Luma $b; ([Math]::Max($x, $y) + 0.05) / ([Math]::Min($x, $y) + 0.05) }
 
-# The wallpaper's colours, pywal-style: shrink the picture, then take
-#   tint   - the hue of its darkest third (brightest third on light themes): the bar's background
-#   accent - its most common vivid hue: borders, the bar's highlights, the launcher, the Windows accent
-# Returns $null for a picture that can't be read; accent is $null for a black-and-white one (the theme's is kept).
-function Get-WallColours([string]$path) {
-    try { $img = [System.Drawing.Image]::FromFile($path) } catch { return $null }
+# ---------------------------------------------------------------- part 1: what you see
+if (-not ('ThemeSwitch' -as [type])) {
+    # The built program when there is one (read into memory, so an update can still replace the file), or else its source
+    $swExe = Join-Path $here 'Win11 Magic Install ThemeSwitch.exe'; $swCs = Join-Path $here 'ThemeSwitch.cs'
+    $built = Get-Item -LiteralPath $swExe -ErrorAction SilentlyContinue
+    $source = Get-Item -LiteralPath $swCs -ErrorAction SilentlyContinue
     try {
-        $sw = 96; $sh = 54
-        $bmp = New-Object System.Drawing.Bitmap $sw, $sh
-        $gr = [System.Drawing.Graphics]::FromImage($bmp)
-        $gr.InterpolationMode = 'HighQualityBilinear'
-        $gr.DrawImage($img, 0, 0, $sw, $sh); $gr.Dispose()
-    } catch { return $null } finally { $img.Dispose() }
-    $px = New-Object 'System.Collections.Generic.List[double[]]'
-    $bins = @{}
-    for ($y = 0; $y -lt $sh; $y++) {
-        for ($x = 0; $x -lt $sw; $x++) {
-            $p = $bmp.GetPixel($x, $y)
-            $mx = [Math]::Max($p.R, [Math]::Max($p.G, $p.B)); $mn = [Math]::Min($p.R, [Math]::Min($p.G, $p.B))
-            $px.Add([double[]]@($p.R, $p.G, $p.B, (0.299 * $p.R + 0.587 * $p.G + 0.114 * $p.B)))
-            $sat = if ($mx -gt 0) { ($mx - $mn) / $mx } else { 0 }; $val = $mx / 255
-            if ($sat -ge 0.18 -and $val -ge 0.25) {
-                $k = [int][Math]::Floor($p.GetHue() / 20) % 18; $wgt = $sat * $val
-                if (-not $bins[$k]) { $bins[$k] = [double[]]@(0, 0, 0, 0) }
-                $bins[$k][0] += $p.R * $wgt; $bins[$k][1] += $p.G * $wgt; $bins[$k][2] += $p.B * $wgt; $bins[$k][3] += $wgt
-            }
-        }
+        if (-not $built -or ($source -and $source.LastWriteTime -gt $built.LastWriteTime)) { throw 'not built yet' }
+        [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($swExe))
+    } catch {
+        Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Core -TypeDefinition ([IO.File]::ReadAllText($swCs))
     }
-    $bmp.Dispose()
-    $sorted = @($px | Sort-Object { $_[3] })
-    $third = [int]($sorted.Count / 3)
-    $part = if ($t.light) { $sorted[($sorted.Count - $third)..($sorted.Count - 1)] } else { $sorted[0..($third - 1)] }
-    $r = ($part | ForEach-Object { $_[0] } | Measure-Object -Average).Average
-    $g = ($part | ForEach-Object { $_[1] } | Measure-Object -Average).Average
-    $b = ($part | ForEach-Object { $_[2] } | Measure-Object -Average).Average
-    $accent = $null
-    $top = $bins.GetEnumerator() | Sort-Object { $_.Value[3] } -Descending | Select-Object -First 1
-    if ($top -and $top.Value[3] -ge $px.Count * 0.004) {    # enough of the picture is coloured (not a black-and-white one)
-        $w = $top.Value[3]; $accent = ToHsl ($top.Value[0] / $w) ($top.Value[1] / $w) ($top.Value[2] / $w)
-    }
-    [pscustomobject]@{ Tint = (ToHsl $r $g $b); Accent = $accent }
+}
+if (-not $Rest) {
+    # A theme without its own wallpapers yet: fetch them first, so it starts with one of those
+    $getWalls = Join-Path $here 'Get-Wallpapers.ps1'
+    if (-not $KeepWallpaper -and -not $Next -and -not [ThemeSwitch]::HasCommunity($here, $Name) -and (Test-Path $getWalls)) { &amp; $getWalls $Name | Out-Null }
+    $ask = New-Object ThemeRequest
+    $ask.Theme = $Name; $ask.Keep = [bool]$KeepWallpaper; $ask.Auto = [bool]$Auto; $ask.Next = [bool]$Next; $ask.StartRest = $false
+    $Id = [ThemeSwitch]::Apply($here, $ask)
+    if (-not $Id) { return }      # -Auto, and these colours are already on
 }
 
-# ---------------------------------------------------------------- wallpaper
-# Picked first, so the colours below can be taken from it.
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
-if (-not ('Wall.Native' -as [type])) {
-    Add-Type -Namespace Wall -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d);'
+# ---------------------------------------------------------------- part 2: the rest, one change at a time
+function Get-Palette {
+    # (being replaced at this very moment: look again)
+    for ($n = 0; $n -lt 5; $n++) {
+        try { return [IO.File]::ReadAllText((Join-Path $state 'palette.json')) | ConvertFrom-Json } catch { Start-Sleep -Milliseconds 20 }
+    }
 }
-function Set-LockScreen([string]$file) {
-    # Same picture on the lock screen and the sign-in screen (Windows' own per-user lock screen API, no admin needed)
-    if ($PSVersionTable.PSEdition -ne 'Desktop') { return }
+function Test-Newest { "$((Get-Palette).id)" -eq $Id }
+$restClock = [Diagnostics.Stopwatch]::StartNew()
+$turn = [ThemeSwitch]::Take('Win11MagicThemeRest', 60000)
+$pal = Get-Palette
+$bg = $pal.background; $fg = $pal.foreground; $ac = $pal.accent; $wall = $pal.wallpaper
+$newest = "$($pal.id)" -eq $Id
+if ($newest) {
+
+# SignalRGB: ThemeSwitch has usually sent the colours already; this covers a first run, an updated effect or SignalRGB being closed
+# (-NoLights: ThemeSwitch has started this sync itself)
+$sigSyncScript = Join-Path $here 'Sync-SignalRGB.ps1'
+if (-not $NoLights -and (Test-Path -LiteralPath (Join-Path $state 'signalrgb-sync')) -and (Test-Path -LiteralPath $sigSyncScript)) {
     try {
-        Add-Type -AssemblyName System.Runtime.WindowsRuntime
-        $asTaskOp = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
-        $asTaskAct = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
-        [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-        [void][Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
-        $fileTask = $asTaskOp.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($file)))
-        [void]$fileTask.Wait(15000)
-        $setTask = $asTaskAct.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
-        [void]$setTask.Wait(15000)
-    } catch { Write-Host "Lock screen picture skipped: $_" -ForegroundColor Yellow }
+        Start-Process -FilePath 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$sigSyncScript`" -Sync" -WindowStyle Hidden | Out-Null
+    } catch { }
 }
-$synced = Join-Path $state 'synced-wallpaper'
-if ($KeepWallpaper) {
-    # The wallpaper that's on screen now (Windows keeps a copy of it when the original isn't a plain file)
-    $wall = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallPaper -ErrorAction SilentlyContinue).WallPaper
-    if (-not $wall -or -not (Test-Path -LiteralPath $wall)) { $wall = Join-Path $env:APPDATA 'Microsoft\Windows\Themes\TranscodedWallpaper' }
-    if (-not (Test-Path -LiteralPath $wall)) { $wall = $null }
-    if ($Auto) {
-        # Desktop-Shell saw the wallpaper change: nothing to do if matching is off or these colours are already on
-        if (-not $matchWall -or -not $wall) { return }
-        $stamp = "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)"
-        if ((Get-Content $synced -ErrorAction SilentlyContinue | Select-Object -First 1) -eq $stamp) { return }
-        Set-LockScreen $wall
-    }
-} else {
-    # A wallpaper generated in the theme's colours (part of "Next wallpaper"'s rotation)
-    $screens = [System.Windows.Forms.Screen]::AllScreens
-    # [int]: Measure-Object returns doubles, and New-Object then picks Bitmap(string, bool) ("Parameter is not valid")
-    [int]$w = ($screens | ForEach-Object { $_.Bounds.Width } | Measure-Object -Maximum).Maximum
-    [int]$h = ($screens | ForEach-Object { $_.Bounds.Height } | Measure-Object -Maximum).Maximum
-    if ($w -lt 640 -or $h -lt 480) { $w = 2560; $h = 1440 }
-    $bmp = New-Object System.Drawing.Bitmap -ArgumentList ([int]$w), ([int]$h)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = 'AntiAlias'
-    $c = { param($hex) $v = Rgb $hex; [System.Drawing.Color]::FromArgb($v[0], $v[1], $v[2]) }
-    $rect = New-Object System.Drawing.Rectangle 0, 0, $w, $h
-    $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, (&amp; $c $t.background), (&amp; $c (Mix $t.background $t.accent 0.18)), 60
-    $g.FillRectangle($grad, $rect)
-    # soft accent glow, bottom right
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $path.AddEllipse([int]($w * 0.45), [int]($h * 0.35), [int]($w * 0.9), [int]($h * 1.1))
-    $glow = New-Object System.Drawing.Drawing2D.PathGradientBrush $path
-    $glow.CenterColor = [System.Drawing.Color]::FromArgb(70, (&amp; $c $t.accent))
-    $glow.SurroundColors = @([System.Drawing.Color]::FromArgb(0, (&amp; $c $t.accent)))
-    $g.FillPath($glow, $path)
-    $glow.Dispose(); $path.Dispose(); $grad.Dispose()
-    $wall = Join-Path $state "wallpaper-$Name.png"
-    $bmp.Save($wall, [System.Drawing.Imaging.ImageFormat]::Png)
-    $pics = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Wallpapers'
-    New-Item -ItemType Directory -Force -Path $pics | Out-Null
-    Copy-Item $wall (Join-Path $pics "theme-$Name.png") -Force
-    $g.Dispose(); $bmp.Dispose()
-    Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
-    Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
-    # Community wallpapers for this theme (e.g. nord-*.png from linuxdotexe/nordic-wallpapers) win over the generated one
-    # (fetched for this theme first if there are none yet; "catppuccin-*" doesn't count "catppuccin-latte-*")
-    $longer = @($themes.PSObject.Properties.Name | Where-Object { $_ -like "$Name-*" })
-    $isMine = { param($f) $f.Name -like "$Name-*" -and $f.Extension -match '^\.(png|jpe?g)$' -and -not ($longer | Where-Object { $f.Name -like "$_-*" }) }
-    $community = @(Get-ChildItem $pics -File -ErrorAction SilentlyContinue | Where-Object { &amp; $isMine $_ })
-    if (-not $community -and (Test-Path (Join-Path $PSScriptRoot 'Get-Wallpapers.ps1'))) {
-        &amp; (Join-Path $PSScriptRoot 'Get-Wallpapers.ps1') $Name | Out-Null
-        $community = @(Get-ChildItem $pics -File -ErrorAction SilentlyContinue | Where-Object { &amp; $isMine $_ })
-    }
-    if ($community) { $wall = ($community | Get-Random).FullName }
-    # Marked as synced + current-theme written BEFORE changing wallpaper so Desktop-Shell's watcher matches the new theme
-    Set-Content (Join-Path $state 'current-theme') $Name
-    Set-Content $synced "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)"
-    [Wall.Native]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
-    Set-LockScreen $wall
-}
-
-# ---------------------------------------------------------------- colours (the theme's, tinted by the wallpaper)
-$bg = $t.background; $fg = $t.foreground; $ac = $t.accent
-if ($matchWall -and $wall) {
-    $wc = Get-WallColours $wall
-    if ($wc) {
-        $tb = Rgb $t.background; $base = ToHsl $tb[0] $tb[1] $tb[2]
-        # Background: the theme's own lightness, in the wallpaper's hue (kept gentle, so text stays easy to read)
-        $tintS = [Math]::Min($wc.Tint[1] * 1.4, 0.38)
-        if ($tintS -lt 0.04) { $tintS = 0 }
-        $bg = FromHsl $wc.Tint[0] $tintS $base[2]
-        if ($wc.Accent) {
-            $aS = [Math]::Min([Math]::Max($wc.Accent[1], 0.45), 0.85)
-            $aL = if ($t.light) { [Math]::Min([Math]::Max($wc.Accent[2], 0.32), 0.48) } else { [Math]::Min([Math]::Max($wc.Accent[2], 0.6), 0.78) }
-            $cand = FromHsl $wc.Accent[0] $aS $aL
-            # Readable on the bar: push it lighter (darker on light themes) until it stands out from the background
-            for ($i = 0; $i -lt 10 -and (Contrast $cand $bg) -lt 3.0; $i++) {
-                $aL = if ($t.light) { $aL - 0.04 } else { $aL + 0.03 }
-                $cand = FromHsl $wc.Accent[0] $aS ([Math]::Min([Math]::Max($aL, 0.05), 0.95))
-            }
-            $ac = $cand
-        }
-        if ((Contrast $fg $bg) -lt 4.5) { $bg = $t.background }   # never at the cost of readable text
-    }
-}
-$surface = Mix $bg $fg 0.08
-$muted = Mix $bg $fg 0.45
 
 # ---------------------------------------------------------------- komorebi borders
 $komo = Join-Path $cfg 'komorebi\komorebi.json'
@@ -2665,40 +2537,6 @@ if (Test-Path $komo) {
     $komorebic = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
     if (-not $komorebic -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $komorebic = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
     if ($komorebic -and (Get-Process komorebi -ErrorAction SilentlyContinue)) { &amp; $komorebic reload-configuration | Out-Null }
-}
-
-# ---------------------------------------------------------------- YASB bar (Shibumi layout, recoloured)
-$yasbDir = Join-Path $cfg 'yasb'
-New-Item -ItemType Directory -Force -Path $yasbDir | Out-Null
-$yasbCss = Join-Path $yasbDir 'styles.css'
-$shipped = 'C:\Windows\Setup\Files\yasb\styles.css'
-$barLayout = (Get-Content (Join-Path $state 'bar-layout') -ErrorAction SilentlyContinue | Select-Object -First 1)
-if ($barLayout) { $barLayout = $barLayout.Trim() }
-try {
-    $cssText = if (Test-Path $yasbCss) { [IO.File]::ReadAllText($yasbCss) } else { '' }
-    if ($cssText -notmatch 'theme-colors-start' -and (Test-Path $shipped)) { $cssText = [IO.File]::ReadAllText($shipped) }
-    if ($cssText -match 'theme-colors-start') {
-        $vars = @"
-    /* theme-colors-start (Set-Theme.ps1 rewrites this block; now: $Name) */
-    --background: $bg;
-    --background2: $(Mix $bg $fg 0.15);
-    --accent: $ac;
-    --text: $fg;
-    --accentText: $bg;
-    --hover: $(Mix $bg $fg 0.25);
-    --mutedBG: $surface;
-    --border: $(Mix $bg $fg 0.15);
-    --redFlash: $($t.color1);
-    --subtext: $(Mix $bg $fg 0.7);
-    /* theme-colors-end */
-"@
-        $cssText = [regex]::Replace($cssText, '(?s)[ \t]*/\* theme-colors-start.*?theme-colors-end \*/\r?\n', ($vars -replace '\$', '$$$$') + "`n")
-        [IO.File]::WriteAllText($yasbCss, $cssText, (New-Object System.Text.UTF8Encoding($false)))
-    } elseif ($barLayout -notlike 'native-*') {
-        Write-Host 'YASB styles.css has no colour block; bar left as it is.'
-    }
-} catch {
-    if ($barLayout -notlike 'native-*') { Write-Host "YASB styles.css update skipped: $_" -ForegroundColor Yellow }
 }
 
 # ---------------------------------------------------------------- Windows Terminal
@@ -2821,7 +2659,9 @@ $xaml = @"
     &lt;Style x:Key="PreviewGlyph" BasedOn="{StaticResource BasePreviewGlyph}" TargetType="{x:Type TextBlock}"&gt;&lt;Setter Property="Foreground" Value="$fg" /&gt;&lt;/Style&gt;
 &lt;/ResourceDictionary&gt;
 "@
-[IO.File]::WriteAllText((Join-Path $flowThemes 'Minimal.xaml'), $xaml, (New-Object System.Text.UTF8Encoding($false)))
+$flowXaml = Join-Path $flowThemes 'Minimal.xaml'
+$flowSame = (Test-Path $flowXaml) -and [IO.File]::ReadAllText($flowXaml) -eq $xaml
+if (-not $flowSame) { [IO.File]::WriteAllText($flowXaml, $xaml, (New-Object System.Text.UTF8Encoding($false))) }
 # Flow loads its theme when it starts: restart it if it's running (through its own shortcut, so never elevated)
 $flowSettings = Join-Path $env:APPDATA 'FlowLauncher\Settings\Settings.json'
 if (Test-Path $flowSettings) {
@@ -2830,11 +2670,13 @@ if (Test-Path $flowSettings) {
         $look = [ordered]@{ Theme = 'Minimal'; UseDropShadowEffect = $false; UseClock = $false; UseDate = $false; WindowSize = 644; MaxResultsToShow = 6
             QueryBoxFont = 'JetBrainsMono Nerd Font'; ResultFont = 'JetBrainsMono Nerd Font'; ResultSubFont = 'JetBrainsMono Nerd Font'
             QueryBoxFontSize = 20; ResultItemFontSize = 17; ResultSubItemFontSize = 12 }
+        foreach ($k in $look.Keys) { if ("$($fsj.$k)" -ne "$($look[$k])") { $flowSame = $false } }
         foreach ($k in $look.Keys) { $fsj | Add-Member -NotePropertyName $k -NotePropertyValue $look[$k] -Force }
     } catch { $fsj = $null }
 }
 $flowProc = Get-Process Flow.Launcher -ErrorAction SilentlyContinue
-if ($flowProc) {
+if ($flowSame) { }      # already looks like this
+elseif ($flowProc) {
     $flowProc | Stop-Process -Force; Start-Sleep -Milliseconds 400
     if ($fsj) { [IO.File]::WriteAllText($flowSettings, ($fsj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false))) }
     $fl = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart\flow.lnk'
@@ -2842,20 +2684,57 @@ if ($flowProc) {
     if (Test-Path $fl) { &amp; "$here\Launch-AsUser.ps1" -Target $fl }
 } elseif ($fsj) { [IO.File]::WriteAllText($flowSettings, ($fsj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false))) }
 
-# ---------------------------------------------------------------- Windows light/dark + accent
-$pers = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
-Set-ItemProperty $pers -Name AppsUseLightTheme -Value ([int]$t.light) -Type DWord
-Set-ItemProperty $pers -Name SystemUsesLightTheme -Value ([int]$t.light) -Type DWord
-$a = Rgb $ac
-$abgr = [BitConverter]::ToInt32([byte[]]@($a[0], $a[1], $a[2], 0xff), 0)
-Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\DWM' -Name AccentColor -Value $abgr -Type DWord -ErrorAction SilentlyContinue
+}
+[ThemeSwitch]::Release($turn)
+
+# ---------------------------------------------------------------- lock screen
+function Set-LockScreen([string]$file) {
+    # Same picture on the lock screen and the sign-in screen (Windows' own per-user lock screen API, no admin needed)
+    if ($PSVersionTable.PSEdition -ne 'Desktop') { return }
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        $asTaskOp = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+        $asTaskAct = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
+        [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+        [void][Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
+        $fileTask = $asTaskOp.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($file)))
+        [void]$fileTask.Wait(15000)
+        $setTask = $asTaskAct.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
+        [void]$setTask.Wait(15000)
+    } catch { Write-Host "Lock screen picture skipped: $_" -ForegroundColor Yellow }
+}
+# (the wallpaper you picked, or a new one the watcher saw; skipped when yet another one is on screen by now)
+if ((-not $KeepWallpaper -or $Auto) -and $wall -and $newest -and "$((Get-Palette).wallpaper)" -eq $wall) { Set-LockScreen $wall }
+
+# The next switch shouldn't have to read a big picture: get the colours of all wallpapers ready, in the background
+$swExe = Join-Path $here 'Win11 Magic Install ThemeSwitch.exe'
+if (Test-Path -LiteralPath $swExe) { try { Start-Process -FilePath $swExe -ArgumentList '-Prewarm' | Out-Null } catch { } }
+[ThemeSwitch]::Log("$Name ${Id}: terminal, launcher and lock screen $(if ($newest) { "done after another $($restClock.ElapsedMilliseconds) ms" } else { 'left to a newer change' })")
+
+# A theme without its own wallpapers yet started with a plain one: fetch them now and switch to one of them
+if ($Rest -and -not $KeepWallpaper -and $newest -and -not [ThemeSwitch]::HasCommunity($here, $Name) -and (Test-Path (Join-Path $here 'Get-Wallpapers.ps1'))) {
+    &amp; (Join-Path $here 'Get-Wallpapers.ps1') $Name | Out-Null
+    if ([ThemeSwitch]::HasCommunity($here, $Name) -and (Test-Newest)) {
+        $ask = New-Object ThemeRequest
+        $ask.Theme = $Name; $ask.NoSpotify = [bool]$NoSpotify
+        [void][ThemeSwitch]::Apply($here, $ask)      # starts its own slow part, Spotify included
+        return
+    }
+}
 
 # ---------------------------------------------------------------- Spotify (Spicetify)
 $spicetify = Get-Command spicetify.exe -ErrorAction SilentlyContinue
 if (-not $spicetify -and (Test-Path "$env:LOCALAPPDATA\spicetify\spicetify.exe")) { $spicetify = Get-Item "$env:LOCALAPPDATA\spicetify\spicetify.exe" }
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-# (Spotify keeps the theme's own palette: re-applying it restarts Spotify, so a wallpaper change leaves it alone)
-if ($spicetify -and -not $NoSpotify -and -not $KeepWallpaper) {
+# (Spotify keeps the theme's own palette, so a wallpaper change leaves it alone)
+# -n: Spotify is not restarted, so music never stops. It has the new colours the next time it is opened.
+# Last, and on its own turn: it takes 10 seconds or more, and nothing else waits for it.
+if ($spicetify -and -not $NoSpotify -and -not $KeepWallpaper -and -not $Next) {
+    $spotTurn = [ThemeSwitch]::Take('Win11MagicThemeSpotify', 120000)
+    if ("$((Get-Palette).theme)" -ne $Name) { [ThemeSwitch]::Release($spotTurn); return }      # another theme was picked meanwhile
+    $restClock.Restart()
     $exe = if ($spicetify.Source) { $spicetify.Source } else { $spicetify.FullName }
     $themeDir = Join-Path $env:APPDATA 'spicetify\Themes\Desktop'
     New-Item -ItemType Directory -Force -Path $themeDir | Out-Null
@@ -2889,40 +2768,11 @@ misc               = $(Hex (Mix $x.background $x.foreground 0.35))
     if (-not (Test-Path (Join-Path $themeDir 'user.css'))) { Set-Content (Join-Path $themeDir 'user.css') '/* theme colours only */' -Encoding ASCII }
     $bypass = @(); if ($isAdmin) { $bypass = @('--bypass-admin') }
     &amp; $exe config current_theme Desktop color_scheme $Name @bypass | Out-Null
-    &amp; $exe apply @bypass 2&gt;&amp;1 | Out-Null
+    &amp; $exe apply -n @bypass 2&gt;&amp;1 | Out-Null
+    [ThemeSwitch]::Log("$Name ${Id}: Spotify done after another $($restClock.ElapsedMilliseconds) ms")
+    [ThemeSwitch]::Release($spotTurn)
 }
-
-Set-Content (Join-Path $state 'current-theme') $Name
-# What the bar has now, for the theme dropdown; and which wallpaper these colours were made from
-$palette = [ordered]@{ theme = $Name; background = $bg; foreground = $fg; accent = $ac; wallpaper = "$wall"; fromWallpaper = [bool]($matchWall -and $wall) }
-[IO.File]::WriteAllText((Join-Path $state 'palette.json'), ($palette | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-# Signal the native multi-edge bar (Bar.cs), custom shell canvas (Shell.cs), and Rust Safe WM to recolour immediately
-foreach ($evName in @('Local\Win11MagicBarReload', 'Local\Win11MagicShellReload')) {
-    try {
-        $ev = [System.Threading.EventWaitHandle]::OpenExisting($evName)
-        [void]$ev.Set()
-        $ev.Dispose()
-    } catch { }
-}
-if ((Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $here 'Set-WM.ps1'))) {
-    try { &amp; (Join-Path $here 'Set-WM.ps1') -Cmd 'reload-theme' | Out-Null } catch { }
-}
-# Sync SignalRGB asynchronously when enabled so theme switching stays instant
-$sigSyncFlag = Join-Path $state 'signalrgb-sync'
-$sigSyncScript = Join-Path $here 'Sync-SignalRGB.ps1'
-if ((Test-Path -LiteralPath $sigSyncFlag) -and (Test-Path -LiteralPath $sigSyncScript)) {
-    try {
-        Start-Process -FilePath 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$sigSyncScript`" -Sync" -WindowStyle Hidden | Out-Null
-    } catch { }
-}
-if ($KeepWallpaper -and $wall) { Set-Content $synced "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)" }
-# Refresh Explorer colours without signing out
-if (-not ('Wall.Bcast' -as [type])) {
-    Add-Type -Namespace Wall -Name Bcast -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern System.IntPtr SendMessageTimeout(System.IntPtr h, uint m, System.UIntPtr w, string l, uint f, uint t, out System.UIntPtr r);'
-}
-$r = [UIntPtr]::Zero
-[Wall.Bcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'ImmersiveColorSet', 2, 2000, [ref]$r) | Out-Null
-Write-Host "Theme: $($t.name)$(if ($matchWall -and $wall) { ' (colours from the wallpaper)' })"
+Write-Host "Theme: $($t.name)$(if ($pal.fromWallpaper) { ' (colours from the wallpaper)' })"
 </File>
     <File path="C:\Windows\Setup\Scripts\Theme-Menu.ps1"># Theme-Menu.ps1 - Super+Ctrl+Shift+Space: the theme dropdown, in the middle of the screen
 # (every theme with its colours; Enter applies it). Falls back to the Win11 Magic Install app's theme page.
@@ -3657,7 +3507,9 @@ public static class DesktopShell {
         if (now != wallPending) { wallPending = now; return; }           // changed: wait one more tick
         wallSeen = now; wallPending = null;
         try {
-            Process.Start(new ProcessStartInfo("conhost.exe", "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Setup\\Scripts\\Set-Theme.ps1 -KeepWallpaper -Auto -NoSpotify")
+            const string fast = @"C:\Windows\Setup\Scripts\Win11 Magic Install ThemeSwitch.exe";
+            bool direct = System.IO.File.Exists(fast);
+            Process.Start(new ProcessStartInfo(direct ? fast : "conhost.exe", (direct ? "" : "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Setup\\Scripts\\Set-Theme.ps1 ") + "-KeepWallpaper -Auto -NoSpotify")
                 { UseShellExecute = false, CreateNoWindow = true });
         } catch { }
     }
@@ -4649,15 +4501,53 @@ foreach ($r in $targets) { [void](Await ($r.SetStateAsync([Windows.Devices.Radio
 # the privacy/speed settings, and restarts the desktop helpers. Apps are not reinstalled and nothing restarts
 # the PC. (For a full re-run of setup, use "Run setup again".)
 #   &lt;folder&gt; is the build's app\source folder, or the extracted win11-magic-install folder, or a win11-magic-install zip.
-param([Parameter(Mandatory)][string]$Source)
+# A build older than the one on this PC is refused, and nothing changes. -AllowOlder puts it on anyway.
+param([Parameter(Mandatory)][string]$Source, [switch]$AllowOlder)
 $ErrorActionPreference = 'Continue'
 $S = 'C:\Windows\Setup\Scripts'; $F = 'C:\Windows\Setup\Files'
 $log = Join-Path $S 'update-desktop.log'
 $result = Join-Path $S 'update-desktop.done'
+
+# One update at a time: two at once leave a mix of both. The lock is an open file, which Windows closes by itself when
+# the update that holds it ends in any way, so a crashed one never blocks the next.
+function Lock-Update([string]$file) {
+    try { [IO.File]::Open($file, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { $null }
+}
+# Copies up to 2.9.18 don't take the lock, so look for one that is running too. After 15 minutes it counts as stuck.
+function Find-OtherUpdate($processes, [int]$me, [datetime]$now) {
+    $mine = @(); $id = $me     # this process, and the ones that started it
+    while ($id -and $mine -notcontains $id) { $mine += $id; $id = [int]($processes | Where-Object { $_.ProcessId -eq $id } | Select-Object -First 1).ParentProcessId }
+    $processes | Where-Object { $_.Name -in 'powershell.exe', 'pwsh.exe' -and $_.CommandLine -match 'Apply-Update\.ps1' -and $mine -notcontains $_.ProcessId -and
+        $_.CreationDate -and ($now - $_.CreationDate).TotalMinutes -lt 15 } | Select-Object -First 1
+}
+$lock = Lock-Update (Join-Path $S 'update.lock')
+$other = if ($lock) { try { Find-OtherUpdate @(Get-CimInstance Win32_Process -ErrorAction Stop) $PID (Get-Date) } catch { } }
+if (-not $lock -or $other) {
+    if ($lock) { $lock.Dispose() }
+    $text = 'not updated: another update is running on this PC. Nothing was changed. Wait a minute until it has finished, then try again.'
+    Write-Host $text; Set-Content $result $text
+    exit 1
+}
+
 Remove-Item $result -Force -ErrorAction SilentlyContinue
 Start-Transcript -Path $log -Force | Out-Null
 $problems = New-Object System.Collections.Generic.List[string]
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+$versionFile = Join-Path $S 'version.txt'     # written by autowipe.cmd on a new install, and below
+$refused = ''
+# The version of a build, from the autowipe.cmd next to its source folder; $null when there is none
+function Get-BuildVersion([string]$sourceDir) {
+    $f = Join-Path (Split-Path -Parent $sourceDir) 'autowipe.cmd'
+    if ((Test-Path -LiteralPath $f) -and [IO.File]::ReadAllText($f) -match '(?m)^set "AWVER=(\d+(\.\d+){1,3})"') { [version]$Matches[1] }
+}
+# Why this build may not go on this PC, or nothing when it may
+function Get-OlderReason($new, [string]$installedFile) {
+    if (-not $new -or -not (Test-Path -LiteralPath $installedFile)) { return }
+    $have = $null
+    if (-not [version]::TryParse(([IO.File]::ReadAllText($installedFile)).Trim(), [ref]$have)) { return }
+    if ($new -lt $have) { "not updated: this copy is version $new, and this PC already has the newer $have. Nothing was changed. To go back to $new on purpose, run Apply-Update.ps1 with -AllowOlder." }
+}
 
 try {
     # ---------------------------------------------------------------- find the build
@@ -4670,7 +4560,10 @@ try {
     $src = Get-ChildItem -LiteralPath $Source -Recurse -Filter 'firstlogon.ps1' -ErrorAction SilentlyContinue |
         Where-Object { $_.Directory.Name -eq 'source' } | Select-Object -First 1 | ForEach-Object { $_.DirectoryName }
     if (-not $src) { throw "No build found in $Source (expected app\source\firstlogon.ps1)" }
-    Write-Host "Updating from $src"
+    $newVersion = Get-BuildVersion $src
+    Write-Host "Updating from $src (version $newVersion)"
+    $refused = if (-not $AllowOlder) { Get-OlderReason $newVersion $versionFile }
+    if ($refused) { throw $refused }
 
     # ---------------------------------------------------------------- scripts and stored settings
     New-Item -ItemType Directory -Force -Path $S, "$F\komorebi", "$F\whkd", "$F\yasb" | Out-Null
@@ -4744,6 +4637,10 @@ try {
     }
     try { &amp; "$S\Set-Weather.ps1" | Out-Host } catch { }   # weather shown only when a key is set
     Write-Host 'Desktop settings copied.'
+    if ($newVersion) { [IO.File]::WriteAllText($versionFile, "$newVersion", $utf8) }
+    else { Remove-Item -LiteralPath $versionFile -Force -ErrorAction SilentlyContinue }     # unknown now
+    # OBS: the start-up error older versions caused, and the graphics card for recording once its driver is in
+    if (Test-Path "$S\Setup-OBS.ps1") { try { &amp; "$S\Setup-OBS.ps1" -Upgrade | Out-Host } catch { $problems.Add("OBS: $_") } }
 
     # Your theme again (recolours the new komorebi/bar files). Your wallpaper and Spotify are left alone.
     $theme = (Get-Content "$cfg\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -4887,10 +4784,11 @@ try {
     }
 } catch { $problems.Add("$_") }
 
-$text = if ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }
+$text = if ($refused) { $refused } elseif ($problems.Count) { 'problems: ' + ($problems -join '; ') } else { 'ok' }
 Write-Host $text
 Stop-Transcript | Out-Null
 Set-Content $result $text
+$lock.Dispose()
 </File>
     <File path="C:\Windows\Setup\Scripts\Game-Mode.ps1"># Game-Mode.ps1 on|off - started by Desktop-Shell when a full-screen game (or full-screen app) starts and stops.
 #   on : pauses komorebi tiling and hides the bar, so nothing redraws or steals focus while you play
@@ -8158,6 +8056,8 @@ sealed class BarController : ApplicationContext
 
     public void RunScript(string scriptName, string args)
     {
+        string fast = Path.Combine(ScriptsDir, "Win11 Magic Install ThemeSwitch.exe");
+        if (scriptName == "Next-Wallpaper.ps1" &amp;&amp; File.Exists(fast)) { RunExe(fast, "-Next", true); return; }
         string path = Path.Combine(ScriptsDir, scriptName);
         if (!File.Exists(path)) path = Path.Combine(@"C:\Windows\Setup\Scripts", scriptName);
         if (!File.Exists(path)) return;
@@ -9919,2515 +9819,6 @@ sealed class BarHomeForm : Form
     }
 }
 </File>
-    <File path="C:\Windows\Setup\Scripts\Dock.cs">// Dock.cs - the floating dock, the Alt+Tab switcher and the desktop widgets.
-// The dock shows your pinned and open apps and what is playing. It slides away when a window covers it and comes back
-// when the mouse rests on the bottom edge. Explorer stays the real shell underneath: while a game is full screen (or the
-// window manager's anti-cheat shield is up) everything here is hidden and Alt+Tab goes back to Windows' own switcher.
-// No keyboard or mouse hooks: RegisterHotKey for Alt+Tab, and polling for the rest.
-// Built on the PC by Build-Tools.ps1 into "Win11 Magic Install Dock.exe" (strict C# 5).
-//   --settings                       the settings window (SettingsForm)
-//   --set size=52                    change one setting; DockSettings lists them all
-//   --toggle dock|widgets|switcher|explorer   turn one part on or off
-//   --hide smart|always|never, --explorer-key win+s   the same as --set hide=... and --set explorer-key=...
-// Settings and pins: ~\.config\desktop-theme\dock.txt and dock-pins.txt. Errors: dock.log beside them.
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
-using System.Drawing.Text;
-using System.IO;
-using System.IO.Pipes;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Threading;
-using System.Windows.Forms;
-using Microsoft.Win32;
-
-static class DockApp
-{
-    public const string ReloadEventName = "Local\\Win11MagicDockReload";
-    public const string QuitEventName = "Local\\Win11MagicDockQuit";
-    public const string SettingsEventName = "Local\\Win11MagicDockSettings";
-    public static readonly string StateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config\\desktop-theme");
-
-    [STAThread]
-    static void Main(string[] args)
-    {
-        DockSettings settings = DockSettings.Load();
-        bool open = Array.IndexOf(args, "--settings") &gt;= 0, change = false;
-        for (int i = 0; i + 1 &lt; args.Length; i++)
-        {
-            string a = args[i].ToLowerInvariant(), v = args[i + 1].ToLowerInvariant();
-            int eq = v.IndexOf('=');
-            if (a == "--toggle") { settings.Toggle(v); change = true; }
-            else if (a == "--set" &amp;&amp; eq &gt; 0) change |= settings.Set(v.Substring(0, eq), v.Substring(eq + 1));
-            else if (a == "--hide" || a == "--explorer-key") change |= settings.Set(a.Substring(2), v);
-        }
-        if (change) settings.Save();
-
-        bool fresh;
-        using (Mutex m = new Mutex(true, "Local\\Win11MagicDock", out fresh))
-        {
-            if (!fresh)
-            {
-                Native.AllowSetForegroundWindow(-1);
-                try { using (EventWaitHandle ev = EventWaitHandle.OpenExisting(open ? SettingsEventName : ReloadEventName)) ev.Set(); } catch { }
-                return;
-            }
-            if (settings.AllOff &amp;&amp; !open) return;
-            try { Native.SetProcessDpiAwarenessContext((IntPtr)(-4)); } catch { }
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs te) { Log(te.Exception); };
-            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ue) { Log(ue.ExceptionObject); };
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            using (EventWaitHandle reload = new EventWaitHandle(false, EventResetMode.AutoReset, ReloadEventName))
-            using (EventWaitHandle quit = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName))
-            using (EventWaitHandle window = new EventWaitHandle(open, EventResetMode.AutoReset, SettingsEventName))
-            using (DockController c = new DockController(settings, reload, quit, window))
-                Application.Run(c);
-        }
-    }
-
-    // Never half a file, also when the PC stops at that moment
-    public static void WriteLines(string file, List&lt;string&gt; lines)
-    {
-        Directory.CreateDirectory(StateDir);
-        File.WriteAllLines(file + ".new", lines.ToArray());
-        // Another program may have the old one open for a moment
-        for (int i = 0; !Native.MoveFileEx(file + ".new", file, 9 /* replace, write through */); i++)
-        {
-            if (i == 10) throw new IOException("Could not save " + file, new System.ComponentModel.Win32Exception());
-            Thread.Sleep(30);
-        }
-    }
-
-    public static void Log(object what)
-    {
-        try
-        {
-            Directory.CreateDirectory(StateDir);
-            string f = Path.Combine(StateDir, "dock.log");
-            if (File.Exists(f) &amp;&amp; new FileInfo(f).Length &gt; 200000) File.Delete(f);
-            File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + what + Environment.NewLine);
-        }
-        catch { }
-    }
-}
-
-static class Native
-{
-    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; public POINT(int x, int y) { X = x; Y = y; } }
-    [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int W, H; public SIZE(int w, int h) { W = w; H = h; } }
-    [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLENDFUNCTION { public byte Op, Flags, Alpha, Format; }
-    [StructLayout(LayoutKind.Sequential)]
-    public struct BITMAPINFO { public int Size, Width, Height; public short Planes, Bits; public int Compression, ImageSize, X, Y, Used, Important, Mask; }
-    [StructLayout(LayoutKind.Sequential)] public struct BITMAP { public int Type, Width, Height, Stride; public short Planes, Bits; public IntPtr Data; }
-    [StructLayout(LayoutKind.Sequential)]
-    public struct THUMB { public int Flags; public RECT Dest, Source; public byte Opacity; public int Visible, ClientOnly; }
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MEMORYSTATUSEX { public uint Length, Load; public ulong TotalPhys, AvailPhys, TotalPage, AvailPage, TotalVirt, AvailVirt, Ext; }
-    public delegate bool EnumProc(IntPtr h, IntPtr l);
-
-    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
-    [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr mon, int type, out uint x, out uint y);
-    [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, uint flags);
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
-    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc cb, IntPtr l);
-    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] public static extern int GetWindowLong(IntPtr h, int i);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-    [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
-    [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool alt);
-    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
-    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
-    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
-    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
-    [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
-    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
-    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
-    [DllImport("user32.dll")]
-    public static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pos, ref SIZE size, IntPtr src, ref POINT srcPos, int key, ref BLENDFUNCTION blend, int flags);
-    [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
-    [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr dc);
-    [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
-    [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr o);
-    [DllImport("gdi32.dll", EntryPoint = "GetObjectW")] public static extern int GetObject(IntPtr o, int size, out BITMAP b);
-    [DllImport("gdi32.dll")] public static extern int GetDIBits(IntPtr dc, IntPtr bmp, uint start, uint lines, IntPtr bits, ref BITMAPINFO bi, uint usage);
-    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
-    [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
-    [DllImport("dwmapi.dll")] public static extern int DwmRegisterThumbnail(IntPtr dst, IntPtr src, out IntPtr id);
-    [DllImport("dwmapi.dll")] public static extern int DwmUnregisterThumbnail(IntPtr id);
-    [DllImport("dwmapi.dll")] public static extern int DwmQueryThumbnailSourceSize(IntPtr id, out SIZE s);
-    [DllImport("dwmapi.dll")] public static extern int DwmUpdateThumbnailProperties(IntPtr id, ref THUMB p);
-    [DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int s);
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
-    public static extern void SHCreateItemFromParsingName(string path, IntPtr ctx, [In] ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory item);
-    [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string from, string to, int flags);
-    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder s, ref int n);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetApplicationUserModelId(IntPtr h, ref int n, StringBuilder s);
-    [DllImport("kernel32.dll")] public static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
-    [DllImport("kernel32.dll")] public static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
-
-    public static string Text(IntPtr h) { StringBuilder b = new StringBuilder(400); GetWindowText(h, b, 400); return b.ToString(); }
-    public static string Class(IntPtr h) { StringBuilder b = new StringBuilder(200); GetClassName(h, b, 200); return b.ToString(); }
-    public static bool Down(int vk) { return (GetAsyncKeyState(vk) &amp; 0x8000) != 0; }
-}
-
-[ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IShellItemImageFactory
-{
-    [PreserveSig] int GetImage(Native.SIZE size, int flags, out IntPtr bitmap);
-}
-
-// What can be set, and what it is until you change it. The settings window (SettingsForm) shows these; "--set key=value" sets one.
-sealed class DockSettings
-{
-    // The key, what it may be, the standard value. "10-20" is a number; "colour" is "theme" or #rrggbb; "screen" is "all", "main" or a number.
-    static readonly string[,] Known =
-    {
-        { "dock", "on|off", "on" }, { "widgets", "on|off", "on" }, { "switcher", "on|off", "on" },
-        { "explorer", "on|off", "on" }, { "explorer-key", "key", "win+s" },    // Explorer: only through its shortcut
-        // Look
-        { "size", "24-80", "44" }, { "gap", "2-24", "8" }, { "padding", "8-24", "12" }, { "corner", "0-40", "18" }, { "opacity", "20-100", "91" }, { "zoom", "0-60", "0" },
-        { "stretch", "on|off", "off" }, { "names", "on|off", "on" }, { "lines", "on|off", "on" }, { "border", "on|off", "on" }, { "dots", "on|off", "on" },
-        { "background", "colour", "theme" }, { "accent", "colour", "theme" }, { "text", "colour", "theme" },
-        // Place
-        { "edge", "bottom|top|left|right", "bottom" }, { "align", "start|center|end", "center" }, { "margin", "0-60", "12" }, { "screen", "screen", "all" },
-        // What it shows
-        { "launcher", "on|off", "on" }, { "open-apps", "on|off", "on" }, { "this-screen", "on|off", "off" }, { "clock", "on|off", "off" }, { "music", "on|off", "on" },
-        // Behaviour
-        { "hide", "smart|always|never", "smart" }, { "delay", "0-1000", "160" }, { "speed", "off|slow|normal|fast", "normal" }, { "middle", "new|close", "new" },
-        // Widgets
-        { "widget-clock", "on|off", "on" }, { "widget-system", "on|off", "on" }, { "widget-corner", "top-left|top-right|bottom-left|bottom-right", "top-left" }, { "widget-size", "60-200", "100" },
-        { "hours", "windows|12|24", "windows" }
-    };
-    readonly Dictionary&lt;string, string&gt; values = new Dictionary&lt;string, string&gt;();
-    readonly List&lt;string&gt; others = new List&lt;string&gt;();    // from a newer version: kept
-    static string FilePath { get { return Path.Combine(DockApp.StateDir, "dock.txt"); } }
-
-    static int Find(string key) { for (int i = 0; i &lt; Known.GetLength(0); i++) if (Known[i, 0] == key) return i; return -1; }
-    public static void Range(string key, out int min, out int max)
-    {
-        string[] p = Known[Find(key), 1].Split('-');
-        min = int.Parse(p[0]); max = int.Parse(p[1]);
-    }
-
-    public string Get(string key) { string v; return values.TryGetValue(key, out v) ? v : Known[Find(key), 2]; }
-    public bool On(string key) { return Get(key) == "on"; }
-    public int Num(string key) { return int.Parse(Get(key)); }
-    public Color Colour(string key, Color theme) { string v = Get(key); return v == "theme" ? theme : Color.FromArgb(Convert.ToInt32(v.Substring(1), 16) | unchecked((int)0xFF000000)); }
-
-    // False when it can't be that
-    public bool Set(string key, string value)
-    {
-        int i = Find(key), n;
-        if (i &lt; 0) return false;
-        string kind = Known[i, 1];
-        if (kind == "key") { if (HotKey.Parse(value) == null) return false; }
-        else if (kind == "colour") { if (value != "theme" &amp;&amp; !Regex.IsMatch(value, "^#[0-9a-f]{6}$")) return false; }
-        else if (kind == "screen") { if (!Regex.IsMatch(value, "^(all|main|[1-9][0-9]?)$")) return false; }
-        else if (char.IsDigit(kind[0]))
-        {
-            if (!int.TryParse(value, out n)) return false;
-            int min, max;
-            Range(key, out min, out max);
-            value = Math.Max(min, Math.Min(max, n)).ToString();
-        }
-        else if (Array.IndexOf(kind.Split('|'), value) &lt; 0) return false;
-        values[key] = value;
-        return true;
-    }
-    public void Toggle(string key) { if (Find(key) &gt;= 0 &amp;&amp; Known[Find(key), 1] == "on|off") Set(key, On(key) ? "off" : "on"); }
-
-    public bool AllOff { get { return !On("dock") &amp;&amp; !On("widgets") &amp;&amp; !On("switcher") &amp;&amp; !On("explorer"); } }
-
-    public Dictionary&lt;string, string&gt; Copy() { return new Dictionary&lt;string, string&gt;(values); }
-    public void Replace(Dictionary&lt;string, string&gt; with) { values.Clear(); foreach (KeyValuePair&lt;string, string&gt; v in with) values[v.Key] = v.Value; }
-
-    public static DockSettings Load()
-    {
-        DockSettings s = new DockSettings();
-        try
-        {
-            foreach (string line in File.ReadAllLines(FilePath))
-            {
-                int eq = line.IndexOf('=');
-                if (eq &lt;= 0) continue;
-                string key = line.Substring(0, eq).Trim().ToLowerInvariant();
-                if (Find(key) &lt; 0) s.others.Add(line); else s.Set(key, line.Substring(eq + 1).Trim().ToLowerInvariant());
-            }
-        }
-        catch (IOException) { }
-        return s;
-    }
-
-    public void Save()
-    {
-        List&lt;string&gt; lines = new List&lt;string&gt;();
-        for (int i = 0; i &lt; Known.GetLength(0); i++) if (values.ContainsKey(Known[i, 0])) lines.Add(Known[i, 0] + "=" + values[Known[i, 0]]);
-        lines.AddRange(others);
-        DockApp.WriteLines(FilePath, lines);
-    }
-}
-
-// The bar's colours (BarTheme in Bar.cs), so everything matches
-sealed class DockTheme
-{
-    public Color Bg = Color.FromArgb(46, 52, 64), Fg = Color.FromArgb(216, 222, 233), Accent = Color.FromArgb(136, 192, 208);
-    public Color Bg2, Border, Hover, Sub;
-
-    static Color Mix(Color a, Color b, double f) { return Color.FromArgb((int)(a.R + (b.R - a.R) * f), (int)(a.G + (b.G - a.G) * f), (int)(a.B + (b.B - a.B) * f)); }
-    void Pick(string json)
-    {
-        Bg = Hex(json, "background", Bg); Fg = Hex(json, "foreground", Fg); Accent = Hex(json, "accent", Accent);
-    }
-    static Color Hex(string text, string key, Color or)
-    {
-        Match m = Regex.Match(text, "\"" + key + "\"\\s*:\\s*\"#([0-9a-fA-F]{6})\"");
-        return m.Success ? Color.FromArgb(Convert.ToInt32(m.Groups[1].Value, 16) | unchecked((int)0xFF000000)) : or;
-    }
-
-    public static DockTheme Load(string scriptsDir, DockSettings own)
-    {
-        DockTheme t = new DockTheme();
-        string cur = "nord";
-        try { cur = File.ReadAllText(Path.Combine(DockApp.StateDir, "current-theme")).Trim(); } catch { }
-        try
-        {
-            string all = Path.Combine(scriptsDir, "themes.json");
-            if (!File.Exists(all)) all = @"C:\Windows\Setup\Scripts\themes.json";
-            Match b = Regex.Match(File.ReadAllText(all), "\"" + Regex.Escape(cur) + "\"\\s*:\\s*\\{([^}]*)\\}");
-            if (b.Success) t.Pick(b.Groups[1].Value);
-        }
-        catch { }
-        try
-        {
-            string p = File.ReadAllText(Path.Combine(DockApp.StateDir, "palette.json"));
-            Match m = Regex.Match(p, "\"theme\"\\s*:\\s*\"([^\"]*)\"");
-            if (m.Success &amp;&amp; m.Groups[1].Value == cur) t.Pick(p);
-        }
-        catch { }
-        t.Bg = own.Colour("background", t.Bg); t.Accent = own.Colour("accent", t.Accent); t.Fg = own.Colour("text", t.Fg);
-        t.Bg2 = Mix(t.Bg, t.Fg, 0.08); t.Border = Mix(t.Bg, t.Fg, 0.16); t.Hover = Mix(t.Bg, t.Fg, 0.22); t.Sub = Mix(t.Bg, t.Fg, 0.58);
-        return t;
-    }
-}
-
-static class Draw
-{
-    static string ui, icons;
-    static string FontOr(params string[] names)
-    {
-        foreach (string n in names)
-            foreach (FontFamily f in FontFamily.Families)
-                if (string.Equals(f.Name, n, StringComparison.OrdinalIgnoreCase)) return f.Name;
-        return "Arial";
-    }
-    public static Font Ui(float px, bool bold) { if (ui == null) ui = FontOr("Segoe UI Variable Text", "Segoe UI"); return new Font(ui, px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel); }
-    public static Font Icon(float px) { if (icons == null) icons = FontOr("JetBrainsMono Nerd Font", "JetBrainsMono NF", "JetBrainsMono NFP", "Segoe UI Symbol"); return new Font(icons, px, FontStyle.Regular, GraphicsUnit.Pixel); }
-
-    public static GraphicsPath Round(RectangleF r, float rad)
-    {
-        GraphicsPath p = new GraphicsPath();
-        float d = Math.Max(.1f, Math.Min(rad * 2, Math.Min(r.Width, r.Height)));    // 0 isn't allowed
-        p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-        p.CloseFigure();
-        return p;
-    }
-    public static void Fill(Graphics g, RectangleF r, float rad, Color c) { using (GraphicsPath p = Round(r, rad)) using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, p); }
-    public static void Line(Graphics g, RectangleF r, float rad, Color c, float w) { using (GraphicsPath p = Round(r, rad)) using (Pen b = new Pen(c, w)) g.DrawPath(b, p); }
-    public static void Text(Graphics g, string s, Font f, Color c, RectangleF r, StringAlignment align)
-    {
-        using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
-        using (SolidBrush b = new SolidBrush(c))
-        {
-            sf.Alignment = align; sf.LineAlignment = StringAlignment.Center; sf.Trimming = StringTrimming.EllipsisCharacter;
-            g.DrawString(s, f, b, r, sf);
-        }
-    }
-    public static void Prepare(Graphics g)
-    {
-        g.SmoothingMode = SmoothingMode.AntiAlias; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-    }
-    public static float Scale(Screen s)
-    {
-        try
-        {
-            uint x, y;
-            Point c = new Point(s.Bounds.X + s.Bounds.Width / 2, s.Bounds.Y + s.Bounds.Height / 2);
-            if (Native.GetDpiForMonitor(Native.MonitorFromPoint(new Native.POINT(c.X, c.Y), 2), 0, out x, out y) == 0) return Math.Max(1f, x / 96f);
-        }
-        catch { }
-        return 1f;
-    }
-}
-
-// The icon of a program or Store app, at any size, as Explorer would show it
-static class AppIcons
-{
-    static readonly Dictionary&lt;string, Bitmap&gt; cache = new Dictionary&lt;string, Bitmap&gt;();
-
-    public static Bitmap Get(string path)
-    {
-        Bitmap b;
-        if (cache.TryGetValue(path, out b)) return b;
-        try { b = Load(path); } catch { b = null; }
-        cache[path] = b;
-        return b;
-    }
-
-    static Bitmap Load(string path)
-    {
-        if (Regex.IsMatch(path, @"\.(png|jpe?g|bmp)$", RegexOptions.IgnoreCase) &amp;&amp; File.Exists(path))    // the picture itself, not the icon of its file type
-            using (Image i = Image.FromStream(new MemoryStream(File.ReadAllBytes(path))))
-            {
-                Bitmap p = new Bitmap(128, 128, PixelFormat.Format32bppPArgb);
-                float f128 = Math.Min(128f / i.Width, 128f / i.Height);
-                using (Graphics g = Graphics.FromImage(p)) { Draw.Prepare(g); g.DrawImage(i, (128 - i.Width * f128) / 2, (128 - i.Height * f128) / 2, i.Width * f128, i.Height * f128); }
-                return p;
-            }
-        Guid iid = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
-        IShellItemImageFactory f;
-        Native.SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out f);
-        IntPtr h = IntPtr.Zero;
-        try
-        {
-            if (f.GetImage(new Native.SIZE(96, 96), 4 /* icon only */, out h) != 0) return null;
-            Native.BITMAP info;
-            Native.GetObject(h, Marshal.SizeOf(typeof(Native.BITMAP)), out info);
-            Native.BITMAPINFO bi = new Native.BITMAPINFO();
-            bi.Size = 40; bi.Width = info.Width; bi.Height = -info.Height; bi.Planes = 1; bi.Bits = 32;
-            Bitmap b = new Bitmap(info.Width, info.Height, PixelFormat.Format32bppPArgb);
-            BitmapData d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
-            IntPtr dc = Native.GetDC(IntPtr.Zero);
-            Native.GetDIBits(dc, h, 0, (uint)info.Height, d.Scan0, ref bi, 0);
-            Native.ReleaseDC(IntPtr.Zero, dc);
-            b.UnlockBits(d);
-            return b;
-        }
-        finally { if (h != IntPtr.Zero) Native.DeleteObject(h); Marshal.ReleaseComObject(f); }
-    }
-
-    public static void Paint(Graphics g, AppRef app, RectangleF r, DockTheme t)
-    {
-        Bitmap b = (app.Icon == null ? null : Get(app.Icon)) ?? Get(app.IconPath);
-        if (b != null) { g.DrawImage(b, r); return; }
-        Draw.Fill(g, r, r.Width * .27f, t.Hover);
-        using (Font f = Draw.Ui(r.Width * .5f, true)) Draw.Text(g, app.Name.Length &gt; 0 ? app.Name.Substring(0, 1).ToUpperInvariant() : "?", f, t.Fg, r, StringAlignment.Center);
-    }
-}
-
-// A program: what it is recognised by, and how to start it
-sealed class AppRef
-{
-    public string Key, Name, Target, Args = "";
-    public string IconPath, Icon;    // its own picture, and the one you chose instead
-    public static readonly string FilesExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Files\\Files.App.Launcher.exe");
-
-    // The Files app, whichever edition is installed
-    public static AppRef Files()
-    {
-        AppRef a = new AppRef();
-        a.Key = "files-app"; a.Name = "Files"; a.Target = a.IconPath = FilesExe;
-        return a;
-    }
-
-    public static AppRef FromExe(string path)
-    {
-        AppRef a = new AppRef();
-        a.Target = a.IconPath = path;
-        // Discord and similar live in app-1.2.3 folders that change with every update, and are started by Update.exe
-        a.Key = Regex.Replace(path.ToLowerInvariant(), @"\\app-[\d.]+\\", @"\app-*\");
-        a.Name = Path.GetFileNameWithoutExtension(path);
-        try
-        {
-            string d = FileVersionInfo.GetVersionInfo(path).FileDescription;
-            if (!string.IsNullOrEmpty(d) &amp;&amp; d.Trim().Length &gt; 0 &amp;&amp; d.Length &lt; 40) a.Name = d.Trim();
-        }
-        catch { }
-        if (a.Key.EndsWith("\\windows\\explorer.exe")) a.Name = "Files";
-        Match m = Regex.Match(path, @"^(.*)\\app-[\d.]+\\([^\\]+)$");
-        if (m.Success &amp;&amp; File.Exists(m.Groups[1].Value + "\\Update.exe")) { a.Target = m.Groups[1].Value + "\\Update.exe"; a.Args = "--processStart " + m.Groups[2].Value; }
-        return a;
-    }
-
-    public static AppRef FromStore(string id, string name)
-    {
-        if (Regex.IsMatch(id, "^Files[A-Za-z]*_[a-z0-9]+!", RegexOptions.IgnoreCase) &amp;&amp; File.Exists(FilesExe)) return Files();
-        AppRef a = new AppRef();
-        a.Key = id.ToLowerInvariant(); a.Name = name; a.IconPath = "shell:AppsFolder\\" + id;
-        a.Target = "explorer.exe"; a.Args = a.IconPath;
-        return a;
-    }
-
-    // From a shortcut. Null when it isn't simply a program: then it has to be started the way it came.
-    public static AppRef FromLink(string name, string target, string args)
-    {
-        if (string.IsNullOrEmpty(target) || !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(target)) return null;
-        AppRef a = null;
-        Match m = Regex.Match(args ?? "", "^--processStart \"?([^\" ]+\\.exe)\"?$");
-        if (m.Success &amp;&amp; target.EndsWith("\\Update.exe", StringComparison.OrdinalIgnoreCase))    // Discord and similar
-        {
-            string exe = Pins.Newest(Path.GetDirectoryName(target), m.Groups[1].Value);
-            if (exe != null) a = FromExe(exe);
-        }
-        else if (string.IsNullOrEmpty(args)) a = FromExe(target);
-        if (a != null &amp;&amp; !string.IsNullOrEmpty(name)) a.Name = name;
-        return a;
-    }
-
-    // A program, shortcut, folder, file or web address
-    public static AppRef FromAnything(string path)
-    {
-        AppRef a = null;
-        bool web = Regex.IsMatch(path, "^https?://", RegexOptions.IgnoreCase);
-        if (!web &amp;&amp; path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return FromExe(path);
-        if (!web &amp;&amp; path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
-            try
-            {
-                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")), link = shell.CreateShortcut(path);
-                a = FromLink(Path.GetFileNameWithoutExtension(path), link.TargetPath as string, link.Arguments as string);
-                if (a != null) return a;
-            }
-            catch (Exception e) { DockApp.Log(path + ": " + e.Message); }
-        a = new AppRef();
-        a.Key = "item:" + path.ToLowerInvariant(); a.Target = path;
-        if (web)
-        {
-            a.Name = Regex.Replace(path, "^https?://(www\\.)?|/$", "", RegexOptions.IgnoreCase);
-            a.IconPath = Pins.DefaultBrowser() ?? path;
-        }
-        else
-        {
-            a.Name = Directory.Exists(path) ? Path.GetFileName(path.TrimEnd('\\')) : Path.GetFileNameWithoutExtension(path);
-            if (a.Name.Length == 0) a.Name = path;    // a drive
-            a.IconPath = path;
-        }
-        return a;
-    }
-
-    public string ToLine() { return string.Join("\t", new string[] { Key, Name, Target, Args, IconPath, Icon ?? "" }).TrimEnd('\t'); }
-    public static AppRef FromLine(string line)
-    {
-        string[] p = line.Split('\t');
-        if (p.Length &lt; 5) return null;
-        AppRef a = new AppRef();
-        a.Key = p[0]; a.Name = p[1]; a.Target = p[2]; a.Args = p[3]; a.IconPath = p[4];
-        if (p.Length &gt; 5 &amp;&amp; p[5].Length &gt; 0) a.Icon = p[5];
-        // The versioned folder of the icon may be gone after an update: take the newest
-        if (!a.IconPath.StartsWith("shell:") &amp;&amp; !File.Exists(a.IconPath))
-        {
-            Match m = Regex.Match(a.IconPath, @"^(.*)\\app-[\d.]+\\([^\\]+)$");
-            if (m.Success &amp;&amp; Directory.Exists(m.Groups[1].Value))
-                foreach (string d in Directory.GetDirectories(m.Groups[1].Value, "app-*"))
-                    if (File.Exists(Path.Combine(d, m.Groups[2].Value))) a.IconPath = Path.Combine(d, m.Groups[2].Value);
-        }
-        return a;
-    }
-
-    public void Start()
-    {
-        try
-        {
-            ProcessStartInfo i = new ProcessStartInfo(Target, Args);
-            i.UseShellExecute = true;
-            i.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            using (Process p = Process.Start(i)) { }
-        }
-        catch (Exception e) { DockApp.Log("Could not start " + Target + ": " + e.Message); }
-    }
-}
-
-sealed class AppWindow
-{
-    public IntPtr Handle;
-    public string Title;
-    public AppRef App;
-    public Rectangle Rect;
-    public bool Minimised, OtherWorkspace;
-    public int Workspace = -1;
-    // Full screen has no title bar; a maximised window can be just as big when nothing reserves space
-    public bool FullScreen { get { return !Minimised &amp;&amp; !OtherWorkspace &amp;&amp; Rect.Contains(Screen.FromRectangle(Rect).Bounds) &amp;&amp; (Native.GetWindowLong(Handle, -16) &amp; 0xC00000) != 0xC00000; } }
-}
-
-sealed class DockItem
-{
-    public AppRef App;
-    public bool Pinned;
-    public List&lt;AppWindow&gt; Windows = new List&lt;AppWindow&gt;();
-}
-
-// Finds the app windows, with the ones the window manager has hidden on other workspaces (listed in its state.json)
-sealed class WindowList
-{
-    static readonly string[] OwnTools = { "bar", "dock", "shell", "setup", "launcher", "menu", "themes", "keybinds", "quicksettings", "wm", "capture", "f11" };
-    static readonly string WmState = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Win11MagicWM\\state.json");
-    readonly Dictionary&lt;uint, AppRef&gt; byPid = new Dictionary&lt;uint, AppRef&gt;();
-    readonly Dictionary&lt;long, int&gt; managed = new Dictionary&lt;long, int&gt;();
-    readonly List&lt;IntPtr&gt; recent = new List&lt;IntPtr&gt;();
-    readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
-    DateTime wmStamp;
-
-    public List&lt;AppWindow&gt; Windows = new List&lt;AppWindow&gt;();
-    public bool Shield, SetupRunning;
-    public IntPtr LastForeground;
-
-    public void Refresh()
-    {
-        ReadWindowManager();
-        List&lt;AppWindow&gt; found = new List&lt;AppWindow&gt;();
-        HashSet&lt;uint&gt; pids = new HashSet&lt;uint&gt;();
-        SetupRunning = false;
-        Native.EnumWindows(delegate(IntPtr h, IntPtr l)
-        {
-            AppWindow w = Look(h, pids);
-            if (w != null) found.Add(w);
-            return true;
-        }, IntPtr.Zero);
-        foreach (uint gone in new List&lt;uint&gt;(byPid.Keys)) if (!pids.Contains(gone)) byPid.Remove(gone);
-
-        IntPtr fg = Native.GetForegroundWindow();
-        if (found.Exists(delegate(AppWindow w) { return w.Handle == fg; }))
-        {
-            LastForeground = fg;
-            if (recent.Count == 0 || recent[0] != fg) { recent.Remove(fg); recent.Insert(0, fg); }
-        }
-        recent.RemoveAll(delegate(IntPtr h) { return !Native.IsWindow(h); });
-        Windows = found;
-    }
-
-    // Most recently used first; windows never focused since the dock started keep their stacking order
-    public List&lt;AppWindow&gt; ByRecent()
-    {
-        List&lt;AppWindow&gt; r = new List&lt;AppWindow&gt;();
-        foreach (IntPtr h in recent) { AppWindow w = Windows.Find(delegate(AppWindow x) { return x.Handle == h; }); if (w != null) r.Add(w); }
-        foreach (AppWindow w in Windows) if (!r.Contains(w)) r.Add(w);
-        return r;
-    }
-
-    void ReadWindowManager()
-    {
-        try
-        {
-            DateTime st = File.Exists(WmState) ? File.GetLastWriteTimeUtc(WmState) : DateTime.MinValue;
-            if (st == wmStamp) return;
-            string json = "";
-            if (st != DateTime.MinValue)
-                using (FileStream f = new FileStream(WmState, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (StreamReader r = new StreamReader(f)) json = r.ReadToEnd();
-            wmStamp = st;
-            Shield = Regex.IsMatch(json, "\"shield\"\\s*:\\s*true");
-            managed.Clear();
-            Match list = Regex.Match(json, "\"windows\"\\s*:\\s*\\[([^\\]]*)\\]");
-            if (!list.Success) return;
-            foreach (Match o in Regex.Matches(list.Groups[1].Value, "\\{[^}]*\\}"))
-            {
-                Match id = Regex.Match(o.Value, "\"id\"\\s*:\\s*(\\d+)"), ws = Regex.Match(o.Value, "\"workspace\"\\s*:\\s*(\\d+)");
-                if (id.Success &amp;&amp; ws.Success) managed[long.Parse(id.Groups[1].Value)] = int.Parse(ws.Groups[1].Value);
-            }
-        }
-        catch (IOException) { }    // being written right now: next time
-    }
-
-    AppWindow Look(IntPtr h, HashSet&lt;uint&gt; pids)
-    {
-        int ws;
-        bool known = managed.TryGetValue(h.ToInt64(), out ws);
-        bool visible = Native.IsWindowVisible(h);
-        if (!visible &amp;&amp; !known) return null;
-        int ex = Native.GetWindowLong(h, -20);
-        bool appWindow = (ex &amp; 0x40000) != 0;
-        if (!appWindow &amp;&amp; ((ex &amp; 0x80) != 0 || (ex &amp; 0x08000000) != 0 || Native.GetWindow(h, 4) != IntPtr.Zero)) return null;
-        uint pid;
-        Native.GetWindowThreadProcessId(h, out pid);
-        if (pid == ownPid) return null;
-        int cloaked;
-        if (Native.DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 &amp;&amp; cloaked != 0) return null;
-        string title = Native.Text(h);
-        if (title.Length == 0) return null;
-        string cls = Native.Class(h);
-        if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || cls == "Windows.UI.Core.CoreWindow") return null;
-        if (cls == "ApplicationFrameWindow")    // a Store app: the frame belongs to Windows, the app is inside
-        {
-            uint frame = pid, inner = 0;
-            Native.EnumChildWindows(h, delegate(IntPtr c, IntPtr l) { uint p; Native.GetWindowThreadProcessId(c, out p); if (p != frame) { inner = p; return false; } return true; }, IntPtr.Zero);
-            if (inner == 0) return null;
-            pid = inner;
-        }
-        pids.Add(pid);
-        AppRef app;
-        if (!byPid.TryGetValue(pid, out app)) { app = Identify(pid, title); byPid[pid] = app; }
-        if (app == null) return null;
-        string exe = Path.GetFileNameWithoutExtension(app.Key);
-        if (exe == "yasb") return null;
-        if (exe.StartsWith("win11 magic install "))
-        {
-            string tool = exe.Substring(20);
-            if (tool == "setup" &amp;&amp; visible) SetupRunning = true;
-            if (Array.IndexOf(OwnTools, tool) &gt;= 0) return null;
-        }
-        AppWindow w = new AppWindow();
-        Native.RECT r;
-        Native.GetWindowRect(h, out r);
-        w.Handle = h; w.Title = title; w.App = app; w.Rect = Rectangle.FromLTRB(r.L, r.T, r.R, r.B);
-        w.Minimised = Native.IsIconic(h); w.OtherWorkspace = !visible; w.Workspace = known ? ws : -1;
-        return w;
-    }
-
-    static AppRef Identify(uint pid, string title)
-    {
-        IntPtr p = Native.OpenProcess(0x1000, false, pid);
-        if (p == IntPtr.Zero) return null;
-        try
-        {
-            int n = 1024;
-            StringBuilder path = new StringBuilder(n);
-            if (!Native.QueryFullProcessImageName(p, 0, path, ref n)) return null;
-            int idLen = 300;
-            StringBuilder id = new StringBuilder(idLen);
-            AppRef a = AppRef.FromExe(path.ToString());
-            if (path.ToString().IndexOf("\\WindowsApps\\", StringComparison.OrdinalIgnoreCase) &gt;= 0 || path.ToString().IndexOf("\\SystemApps\\", StringComparison.OrdinalIgnoreCase) &gt;= 0)
-                if (Native.GetApplicationUserModelId(p, ref idLen, id) == 0)
-                    return AppRef.FromStore(id.ToString(), a.Name.IndexOf(".exe", StringComparison.OrdinalIgnoreCase) &gt;= 0 ? title : a.Name);
-            return a;
-        }
-        finally { Native.CloseHandle(p); }
-    }
-}
-
-static class Pins
-{
-    static string FilePath { get { return Path.Combine(DockApp.StateDir, "dock-pins.txt"); } }
-
-    public static List&lt;AppRef&gt; Load()
-    {
-        List&lt;AppRef&gt; pins = new List&lt;AppRef&gt;();
-        if (File.Exists(FilePath))
-        {
-            foreach (string line in File.ReadAllLines(FilePath)) { AppRef a = AppRef.FromLine(line); if (a != null) pins.Add(a); }
-            return pins;
-        }
-        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        if (File.Exists(AppRef.FilesExe)) pins.Add(AppRef.Files());
-        else AddExe(pins, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"));
-        AddExe(pins, DefaultBrowser());
-        if (File.Exists(local + @"\Microsoft\WindowsApps\wt.exe")) pins.Add(AppRef.FromStore("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "Terminal"));
-        AddExe(pins, Newest(local + @"\Discord", "Discord.exe"));
-        AddExe(pins, roaming + @"\Spotify\Spotify.exe");
-        AddExe(pins, pf86 + @"\Steam\steam.exe");
-        AddExe(pins, pf + @"\obs-studio\bin\64bit\obs64.exe");
-        return pins;    // saved once you change something, so apps installed later in setup still turn up by themselves
-    }
-
-    static void AddExe(List&lt;AppRef&gt; pins, string path)
-    {
-        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
-        AppRef a = AppRef.FromExe(path);
-        if (!pins.Exists(delegate(AppRef x) { return x.Key == a.Key; })) pins.Add(a);
-    }
-
-    public static string Newest(string dir, string exe)
-    {
-        string best = null;
-        DateTime when = DateTime.MinValue;
-        if (Directory.Exists(dir))
-            foreach (string d in Directory.GetDirectories(dir, "app-*"))
-            {
-                string f = Path.Combine(d, exe);
-                if (File.Exists(f) &amp;&amp; Directory.GetLastWriteTimeUtc(d) &gt; when) { best = f; when = Directory.GetLastWriteTimeUtc(d); }
-            }
-        return best;
-    }
-
-    public static string DefaultBrowser()
-    {
-        try
-        {
-            string id;
-            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice")) id = k == null ? null : k.GetValue("ProgId") as string;
-            if (id == null) return null;
-            using (RegistryKey k = Registry.ClassesRoot.OpenSubKey(id + @"\shell\open\command"))
-            {
-                Match m = Regex.Match((k == null ? null : k.GetValue(null) as string) ?? "", "^\"([^\"]+)\"|^(\\S+)");
-                return m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
-            }
-        }
-        catch { return null; }
-    }
-
-    public static void Save(List&lt;AppRef&gt; pins)
-    {
-        DockApp.WriteLines(FilePath, pins.ConvertAll&lt;string&gt;(delegate(AppRef a) { return a.ToLine(); }));
-    }
-}
-
-// What is playing, read from window titles like the bar does. Kept while paused, when the player's title loses the song.
-sealed class NowPlaying
-{
-    static readonly string[] Players = { "spotify", "tidal", "applemusic", "musicbee", "foobar2000", "vlc" };
-    public string Title = "", Artist = "";
-    public AppRef App;
-    public bool Playing;
-
-    public void Update(List&lt;AppWindow&gt; windows)
-    {
-        bool alive = false;
-        Playing = false;
-        foreach (AppWindow w in windows)
-        {
-            if (App != null &amp;&amp; w.App.Key == App.Key) alive = true;
-            string exe = Path.GetFileNameWithoutExtension(w.App.Key), t = w.Title;
-            if (exe.Contains("!")) exe = exe.Substring(0, exe.IndexOf('!'));
-            bool player = Array.Exists(Players, delegate(string p) { return exe.Contains(p); });
-            Match yt = Regex.Match(t, @"^(?:\(\d+\) )?(.+) - YouTube(?: Music)?\b");
-            if (Playing || (!player &amp;&amp; !yt.Success)) continue;
-            if (!player) t = yt.Groups[1].Value;
-            t = t.Replace(" - VLC media player", "").Replace(" [foobar2000]", "");
-            int dash = t.IndexOf(" - ");
-            if (player &amp;&amp; dash &lt; 0 &amp;&amp; exe != "vlc") continue;    // "Spotify Premium": nothing playing
-            if (player &amp;&amp; t == "VLC media player") continue;
-            Artist = dash &gt; 0 ? t.Substring(0, dash).Trim() : (player ? "" : "YouTube");
-            Title = dash &gt; 0 ? t.Substring(dash + 3).Trim() : t;
-            App = w.App; Playing = alive = true;
-        }
-        if (!alive) { App = null; Title = Artist = ""; }
-    }
-}
-
-// A window drawn from a bitmap with real transparency
-class LayeredForm : Form
-{
-    protected Bitmap picture;
-    byte shownAlpha;
-    readonly bool clickThrough;
-
-    public LayeredForm(string title, bool throughClicks)
-    {
-        clickThrough = throughClicks;
-        Text = title; FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual;
-    }
-    protected override bool ShowWithoutActivation { get { return true; } }
-    protected override CreateParams CreateParams
-    {
-        get
-        {
-            CreateParams cp = base.CreateParams;
-            cp.ExStyle |= 0x80000 | 0x80 | 0x08000000 | (clickThrough ? 0x20 : 0);    // layered, tool window, never takes focus
-            return cp;
-        }
-    }
-    protected override void WndProc(ref Message m)
-    {
-        if (m.Msg == 0x21) { m.Result = (IntPtr)3; return; }    // a click must not take the focus
-        base.WndProc(ref m);
-    }
-
-    public void Present(Point at, byte alpha)
-    {
-        if (picture == null || IsDisposed) return;
-        IntPtr screen = Native.GetDC(IntPtr.Zero), mem = Native.CreateCompatibleDC(screen);
-        IntPtr bmp = picture.GetHbitmap(Color.FromArgb(0)), old = Native.SelectObject(mem, bmp);
-        try
-        {
-            Native.POINT p = new Native.POINT(at.X, at.Y), src = new Native.POINT(0, 0);
-            Native.SIZE s = new Native.SIZE(picture.Width, picture.Height);
-            Native.BLENDFUNCTION b = new Native.BLENDFUNCTION();
-            b.Alpha = shownAlpha = alpha; b.Format = 1;
-            Native.UpdateLayeredWindow(Handle, screen, ref p, ref s, mem, ref src, 0, ref b, 2);
-        }
-        finally { Native.SelectObject(mem, old); Native.DeleteObject(bmp); Native.DeleteDC(mem); Native.ReleaseDC(IntPtr.Zero, screen); }
-    }
-    public byte ShownAlpha { get { return shownAlpha; } }
-    protected override void Dispose(bool disposing) { if (disposing &amp;&amp; picture != null) { picture.Dispose(); picture = null; } base.Dispose(disposing); }
-}
-
-sealed class DockForm : LayeredForm
-{
-    sealed class Cell { public object What; public int Length; public bool Split; }
-
-    readonly DockController c;
-    public readonly Screen Screen;
-    readonly float k;
-    readonly List&lt;KeyValuePair&lt;Rectangle, object&gt;&gt; zones = new List&lt;KeyValuePair&lt;Rectangle, object&gt;&gt;();
-    readonly System.Windows.Forms.Timer slide = new System.Windows.Forms.Timer();
-    object hover;
-    string drawn = "";
-    Rectangle body;      // the visible dock, on the screen
-    Rectangle bd;        // the same inside the window
-    Point home;          // where the window sits when the dock is out
-    string edge;         // the side of the screen it is on
-    bool upright;        // on the left or right: everything runs downwards
-    float shown;         // 0 = away, 1 = out
-    bool wanted;
-    int edgeTicks, awayTicks;
-    Point pressed;
-    string dragged;      // the pinned app under the pressed mouse button
-    bool dragging;
-    public bool MenuOpen;
-
-    public DockForm(DockController controller, Screen screen) : base("Win11MagicDock", false)
-    {
-        c = controller; Screen = screen; k = Draw.Scale(screen); TopMost = true;
-        slide.Interval = 10;
-        slide.Tick += delegate { Step(); };
-        MouseDown += delegate(object s, MouseEventArgs e)
-        {
-            DockItem it = At(e.Location) as DockItem;
-            pressed = e.Location; dragging = false;
-            dragged = e.Button == MouseButtons.Left &amp;&amp; it != null &amp;&amp; it.Pinned ? it.App.Key : null;
-        };
-        MouseMove += OnMove;
-        MouseLeave += delegate { SetHover(null); };
-        MouseUp += OnClick;
-        MouseWheel += delegate(object s, MouseEventArgs e) { if ((At(e.Location) as string ?? "").StartsWith("media")) c.Key(e.Delta &gt; 0 ? (byte)0xAF : (byte)0xAE); };
-        AllowDrop = true;
-        DragEnter += delegate(object s, DragEventArgs e) { e.Effect = Dropped(e.Data).Count &gt; 0 ? (e.AllowedEffect &amp; DragDropEffects.Link) != 0 ? DragDropEffects.Link : e.AllowedEffect &amp; DragDropEffects.Copy : DragDropEffects.None; };
-        DragDrop += delegate(object s, DragEventArgs e) { foreach (string path in Dropped(e.Data)) c.AddPin(AppRef.FromAnything(path)); };
-    }
-
-    static List&lt;string&gt; Dropped(IDataObject d)
-    {
-        List&lt;string&gt; r = new List&lt;string&gt;();
-        string[] files = d.GetData(DataFormats.FileDrop) as string[];
-        string text = d.GetData(DataFormats.UnicodeText) as string;
-        if (files != null) r.AddRange(files);
-        else if (text != null &amp;&amp; Regex.IsMatch(text.Trim(), "^https?://\\S+$")) r.Add(text.Trim());
-        return r;
-    }
-
-    int S(float v) { return (int)Math.Round(v * k); }
-    object At(Point p) { foreach (KeyValuePair&lt;Rectangle, object&gt; z in zones) if (z.Key.Contains(p)) return z.Value; return null; }
-    static string Id(object o) { DockItem i = o as DockItem; return i != null ? i.App.Key : o == null ? "" : o.ToString(); }
-    void SetHover(object o) { if (Id(o) != Id(hover)) { hover = o; Redraw(); } }
-    public void Restyle() { drawn = ""; Redraw(); }
-
-    // Drag a pinned app along the dock to give it another place
-    void OnMove(object sender, MouseEventArgs e)
-    {
-        if (dragged != null &amp;&amp; !dragging &amp;&amp; Math.Abs(e.X - pressed.X) + Math.Abs(e.Y - pressed.Y) &gt; S(8)) dragging = true;
-        if (!dragging) { SetHover(At(e.Location)); return; }
-        // Anywhere beside the dock counts too, as long as it is at the height of another pinned app
-        DockItem over = At(upright ? new Point(bd.X + bd.Width / 2, e.Y) : new Point(e.X, bd.Y + bd.Height / 2)) as DockItem;
-        if (over != null &amp;&amp; over.Pinned &amp;&amp; over.App.Key != dragged) c.MovePin(dragged, over.App.Key);
-    }
-
-    // What this dock shows: on request without the apps that aren't pinned, or without the windows of other screens
-    List&lt;DockItem&gt; View()
-    {
-        bool open = c.Settings.On("open-apps"), here = c.Settings.On("this-screen");
-        List&lt;DockItem&gt; r = new List&lt;DockItem&gt;();
-        foreach (DockItem i in c.Items)
-        {
-            DockItem n = new DockItem();
-            n.App = i.App; n.Pinned = i.Pinned;
-            foreach (AppWindow w in i.Windows) if (!here || w.Minimised || Screen.FromRectangle(w.Rect).Equals(Screen)) n.Windows.Add(w);
-            if (n.Pinned || (open &amp;&amp; n.Windows.Count &gt; 0)) r.Add(n);
-        }
-        return r;
-    }
-
-    public void Redraw()
-    {
-        List&lt;DockItem&gt; items = View();
-        StringBuilder sig = new StringBuilder(Id(hover)).Append('|').Append(c.ThemeVersion).Append('|').Append(Screen.WorkingArea);
-        foreach (DockItem i in items) sig.Append('|').Append(i.App.Key).Append(i.App.Name).Append(i.App.Icon).Append(i.Pinned).Append(i.Windows.Count).Append(i.Windows.Exists(c.IsFocused));
-        if (c.Settings.On("music")) sig.Append('|').Append(c.Media.Title).Append(c.Media.Artist).Append(c.Media.Playing);
-        if (c.Settings.On("clock")) sig.Append('|').Append(DateTime.Now.ToString("yyyyMMddHHmm"));
-        if (sig.ToString() == drawn) return;
-        drawn = sig.ToString();
-        Render(items);
-        if (shown &gt; 0) Place();
-    }
-
-    // From a place along the dock and one across it to a rectangle in the window
-    Rectangle Box(int along, int across, int length, int thickness)
-    {
-        return upright ? new Rectangle(bd.X + across, bd.Y + along, thickness, length) : new Rectangle(bd.X + along, bd.Y + across, length, thickness);
-    }
-
-    void Render(List&lt;DockItem&gt; items)
-    {
-        DockTheme t = c.Theme;
-        DockSettings s = c.Settings;
-        edge = s.Get("edge");
-        upright = edge == "left" || edge == "right";
-        bool far = edge == "bottom" || edge == "right";    // the edge of the screen is on the far side of "across"
-        int gap = S(s.Num("gap")), pad = S(s.Num("padding")), sep = s.On("lines") ? S(9) + gap : 0, margin = S(s.Num("margin"));
-        int icon = S(s.Num("size"));
-
-        List&lt;Cell&gt; cells = new List&lt;Cell&gt;();
-        int pinned = items.FindAll(delegate(DockItem i) { return i.Pinned; }).Count;
-        if (s.On("launcher") || (items.Count == 0 &amp;&amp; !s.On("clock"))) Add(cells, "start", 0, false);
-        for (int i = 0; i &lt; items.Count; i++) Add(cells, items[i], 0, i == 0 || i == pinned);
-        if (s.On("clock")) Add(cells, "clock", upright ? S(40) : S(78), true);
-        if (s.On("music") &amp;&amp; c.Media.App != null) Add(cells, "media", upright ? S(126) : S(236), true);
-        int fix = pad * 2 - gap, icons = 0;
-        foreach (Cell cell in cells) { if (cell.Length == 0) icons++; else fix += cell.Length + gap; if (cell.Split) fix += sep; }
-        Rectangle wa = Screen.WorkingArea;
-        int side = upright ? wa.Height : wa.Width, room = (int)(side * .94) - fix;
-        if (icons &gt; 0 &amp;&amp; (icon + gap) * icons &gt; room) icon = Math.Max(S(20), room / icons - gap);    // many apps: smaller icons
-        int length = fix + (icon + gap) * icons, thick = icon + pad * 2, grow = icon * s.Num("zoom") / 100;
-        int whole = s.On("stretch") ? Math.Max(length, side - margin * 2) : length;
-
-        // The window is larger than the dock, for the names and for icons that grow
-        int beside = (upright ? S(250) : S(38)) + Math.Max(0, grow - pad), ends = upright ? S(20) : S(90);
-        bd = upright ? new Rectangle(far ? beside : 0, ends, thick, whole) : new Rectangle(ends, far ? beside : 0, whole, thick);
-        Bitmap b = new Bitmap(upright ? thick + beside : whole + ends * 2, upright ? whole + ends * 2 : thick + beside, PixelFormat.Format32bppPArgb);
-        zones.Clear();
-        using (Graphics g = Graphics.FromImage(b))
-        using (Font glyph = Draw.Icon(icon * .5f)) using (Font small = Draw.Ui(S(11.5f), false))
-        {
-            Draw.Prepare(g);
-            RectangleF line = new RectangleF(bd.X + .5f, bd.Y + .5f, bd.Width - 1, bd.Height - 1);
-            Draw.Fill(g, line, S(s.Num("corner")), Color.FromArgb(255 * s.Num("opacity") / 100, t.Bg));
-            if (s.On("border")) Draw.Line(g, line, S(s.Num("corner")), t.Border, 1);
-            string align = s.Get("align");
-            int at = pad + (align == "start" ? 0 : align == "end" ? whole - length : (whole - length) / 2), mid = (thick - icon) / 2;
-            DockItem hot = null;
-            int hotAt = 0;
-            foreach (Cell cell in cells)
-            {
-                int size = cell.Length == 0 ? icon : cell.Length;
-                if (cell.Split &amp;&amp; sep &gt; 0)
-                {
-                    using (SolidBrush brush = new SolidBrush(t.Hover)) g.FillRectangle(brush, Box(at + (sep - gap) / 2, thick / 4, Math.Max(1, S(1)), thick / 2));
-                    at += sep;
-                }
-                DockItem it = cell.What as DockItem;
-                if (it != null)
-                {
-                    if (Id(hover) == it.App.Key) { hot = it; hotAt = at; }    // last, over its neighbours
-                    else PaintItem(g, t, it, at, mid, icon, thick, far, 0, 0);
-                }
-                else if ((string)cell.What == "start")
-                {
-                    Rectangle r = Box(at, mid, icon, icon);
-                    Draw.Fill(g, r, S(12), Id(hover) == "start" ? t.Hover : t.Bg2);
-                    Draw.Text(g, "\U000F003B", glyph, t.Accent, r, StringAlignment.Center);
-                }
-                else if ((string)cell.What == "clock") PaintClock(g, t, Box(at, 0, size, thick), icon);
-                else PaintMedia(g, t, at, size, thick);
-                zones.Add(new KeyValuePair&lt;Rectangle, object&gt;(Box(at - gap / 2, 0, size + gap, thick), cell.What));
-                at += size + gap;
-            }
-            if (hot != null)
-            {
-                PaintItem(g, t, hot, hotAt, mid, icon, thick, far, grow, grow &gt; 0 ? 0 : S(3));
-                if (s.On("names") &amp;&amp; !dragging) Label(g, t, small, hot.App.Name, Box(hotAt, 0, icon, thick), Math.Max(0, grow - pad), b.Size);
-            }
-            zones.Add(new KeyValuePair&lt;Rectangle, object&gt;(bd, "body"));
-        }
-        int from = Start(s.Get("align"), side, whole, margin);
-        body = upright ? new Rectangle(far ? wa.Right - margin - thick : wa.X + margin, wa.Y + from, thick, whole)
-                       : new Rectangle(wa.X + from, far ? wa.Bottom - margin - thick : wa.Y + margin, whole, thick);
-        home = new Point(body.X - bd.X, body.Y - bd.Y);
-        Bitmap before = picture;
-        picture = b;
-        if (before != null) before.Dispose();
-    }
-    static int Start(string align, int side, int whole, int margin) { return align == "start" ? margin : align == "end" ? side - whole - margin : (side - whole) / 2; }
-    static void Add(List&lt;Cell&gt; cells, object what, int length, bool split)
-    {
-        Cell n = new Cell();
-        n.What = what; n.Length = length; n.Split = split &amp;&amp; cells.Count &gt; 0;
-        cells.Add(n);
-    }
-
-    void PaintItem(Graphics g, DockTheme t, DockItem it, int at, int mid, int icon, int thick, bool far, int grow, int lift)
-    {
-        bool hot = grow &gt; 0 || lift &gt; 0, focus = it.Windows.Exists(c.IsFocused);
-        Rectangle r = Box(at - grow / 2, far ? mid - grow - lift : mid + lift, icon + grow, icon + grow);
-        if (hot || focus) Draw.Fill(g, RectangleF.Inflate(r, S(3), S(3)), S(12), Color.FromArgb(hot ? 150 : 90, t.Hover));
-        AppIcons.Paint(g, it.App, r, t);
-        if (!c.Settings.On("dots")) return;
-        int dots = Math.Min(3, it.Windows.Count), y = far ? thick - S(8) : S(4), middle = at + icon / 2;
-        if (focus) Draw.Fill(g, Box(middle - S(9), y, S(18), S(4)), S(2), t.Accent);
-        else for (int d = 0; d &lt; dots; d++) Draw.Fill(g, Box((int)(middle - S(2) - (dots - 1) * S(3.5f) + d * S(7)), y, S(4), S(4)), S(2), t.Sub);
-    }
-
-    void PaintClock(Graphics g, DockTheme t, Rectangle r, int icon)
-    {
-        DateTime now = DateTime.Now;
-        string time = c.Time(now);
-        float half = Math.Min(S(20), r.Height / 2f), y = r.Y + r.Height / 2f - half;
-        using (Font big = Draw.Ui(upright ? Math.Min(S(17), r.Width * .3f) : Math.Min(S(17), half * .9f), true)) using (Font small = Draw.Ui(Math.Min(S(11.5f), half * .62f), false))
-        {
-            if (upright)    // hours over minutes
-            {
-                Match m = Regex.Match(time, "^(\\d+)\\D(\\d+)");
-                Draw.Text(g, m.Groups[1].Value, big, t.Fg, new RectangleF(r.X, y, r.Width, half), StringAlignment.Center);
-                Draw.Text(g, m.Groups[2].Value, big, t.Accent, new RectangleF(r.X, y + half, r.Width, half), StringAlignment.Center);
-                return;
-            }
-            Draw.Text(g, time, big, t.Fg, new RectangleF(r.X, y, r.Width, half), StringAlignment.Center);
-            Draw.Text(g, now.ToString("ddd d MMM"), small, t.Sub, new RectangleF(r.X, y + half, r.Width, half), StringAlignment.Center);
-        }
-    }
-
-    void PaintMedia(Graphics g, DockTheme t, int at, int length, int thick)
-    {
-        string[] ids = { "media-prev", "media-play", "media-next" }, glyphs = { "\U000F04AE", c.Media.Playing ? "\U000F03E4" : "\U000F040A", "\U000F04AD" };
-        int high = Math.Min(S(48), thick - S(8)), off = (thick - high) / 2, art = Math.Min(S(32), high - S(8)), button = Math.Min(S(26), high);
-        Rectangle box = Box(at, off, length, high);
-        Draw.Fill(g, box, Math.Min(S(12), high / 3), t.Bg2);
-        AppIcons.Paint(g, c.Media.App, Box(at + S(7), off + (high - art) / 2, art, art), t);
-        if (!upright)
-        {
-            float line = Math.Min(S(18), high / 2f - 2);
-            RectangleF words = new RectangleF(box.X + art + S(14), box.Y + high / 2f - line, length - art - S(14) - S(84), line);
-            bool artist = c.Media.Artist.Length &gt; 0;
-            if (!artist) words.Y += line / 2;
-            using (Font bold = Draw.Ui(Math.Min(S(13), line * .75f), true)) using (Font small = Draw.Ui(Math.Min(S(11.5f), line * .66f), false))
-            {
-                Draw.Text(g, c.Media.Title, bold, t.Fg, words, StringAlignment.Near);
-                if (artist) Draw.Text(g, c.Media.Artist, small, t.Sub, new RectangleF(words.X, words.Bottom, words.Width, line), StringAlignment.Near);
-            }
-        }
-        using (Font ctl = Draw.Icon(button * .62f))
-            for (int i = 0; i &lt; 3; i++)
-            {
-                Rectangle r = Box(at + length - S(82) + i * S(26), off + (high - button) / 2, S(26), button);
-                if (Id(hover) == ids[i]) Draw.Fill(g, r, S(7), t.Hover);
-                Draw.Text(g, glyphs[i], ctl, t.Fg, r, StringAlignment.Center);
-                zones.Add(new KeyValuePair&lt;Rectangle, object&gt;(r, ids[i]));
-            }
-    }
-
-    void Label(Graphics g, DockTheme t, Font f, string text, Rectangle of, int past, Size room)
-    {
-        float w = Math.Min(S(240), g.MeasureString(text, f).Width + S(18)), h = S(26), x = of.X + of.Width / 2f - w / 2, y = of.Y + of.Height / 2f - h / 2;
-        if (edge == "bottom") y = bd.Y - past - S(9) - h;
-        else if (edge == "top") y = bd.Bottom + past + S(9);
-        else if (edge == "left") x = bd.Right + past + S(8);
-        else x = bd.X - past - S(8) - w;
-        RectangleF r = new RectangleF(Math.Max(0, Math.Min(room.Width - w - 1, x)), Math.Max(0, Math.Min(room.Height - h - 1, y)), w, h);
-        Draw.Fill(g, r, S(8), t.Bg); Draw.Line(g, r, S(8), t.Border, 1);
-        Draw.Text(g, text, f, t.Fg, r, StringAlignment.Center);
-    }
-
-    // Is the mouse resting on the edge of the screen, or on the line where the bar ends?
-    bool AtEdge(Point m)
-    {
-        Rectangle b = Screen.Bounds, wa = Screen.WorkingArea;
-        if (!b.Contains(m) || (upright ? m.Y &lt; body.Y || m.Y &gt; body.Bottom : m.X &lt; body.X || m.X &gt; body.Right)) return false;
-        if (edge == "bottom") return m.Y &gt;= wa.Bottom - 2;
-        if (edge == "top") return wa.Y == b.Y ? m.Y &lt;= b.Y + 1 : Math.Abs(m.Y - wa.Y) &lt;= 3;
-        if (edge == "left") return wa.X == b.X ? m.X &lt;= b.X + 1 : Math.Abs(m.X - wa.X) &lt;= 3;
-        return wa.Right == b.Right ? m.X &gt;= b.Right - 2 : Math.Abs(m.X - wa.Right) &lt;= 3;
-    }
-
-    // Called about 12 times a second: should the dock be out?
-    public void Check(Point mouse, bool button)
-    {
-        if (picture == null) return;
-        Rectangle b = Screen.Bounds, reach = Rectangle.Inflate(body, S(10), S(12));
-        // Up to the edge of the screen
-        if (edge == "bottom") reach.Height = b.Bottom - reach.Y;
-        else if (edge == "top") reach = Rectangle.FromLTRB(reach.X, b.Y, reach.Right, reach.Bottom);
-        else if (edge == "left") reach = Rectangle.FromLTRB(b.X, reach.Y, reach.Right, reach.Bottom);
-        else reach.Width = b.Right - reach.X;
-        bool covered = false, full = false;
-        foreach (AppWindow w in c.List.Windows)
-        {
-            if (w.Minimised || w.OtherWorkspace) continue;
-            if (w.Rect.IntersectsWith(body)) covered = true;
-            if (w.FullScreen &amp;&amp; w.Rect.Contains(b)) full = true;
-        }
-        string hide = c.Settings.Get("hide");
-        bool over = shown &gt; 0 &amp;&amp; reach.Contains(mouse);
-        edgeTicks = !button &amp;&amp; !full &amp;&amp; AtEdge(mouse) ? edgeTicks + 1 : 0;
-        bool free = hide == "never" ? !full : hide == "smart" &amp;&amp; !covered;
-        bool want = free || MenuOpen || c.SettingsOpen || dragging || (over &amp;&amp; !full) || edgeTicks &gt; c.Settings.Num("delay") / 81;
-        awayTicks = want ? 0 : awayTicks + 1;
-        if (want &amp;&amp; !wanted) { wanted = true; slide.Start(); }
-        else if (!want &amp;&amp; wanted &amp;&amp; awayTicks &gt;= 4) { wanted = false; slide.Start(); }
-    }
-
-    public void HideNow() { slide.Stop(); wanted = false; shown = 0; hover = null; dragged = null; dragging = false; if (Visible) Hide(); }
-
-    void Step()
-    {
-        string speed = c.Settings.Get("speed");
-        float step = speed == "off" ? 1 : speed == "fast" ? .25f : speed == "slow" ? .06f : .12f;
-        shown = Math.Max(0, Math.Min(1, shown + (wanted ? step : -step)));
-        if (shown &gt; 0 &amp;&amp; !Visible) { Place(); Show(); Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x13); }
-        Place();
-        if (shown &lt;= 0) { slide.Stop(); SetHover(null); Hide(); }
-        else if (shown &gt;= 1) slide.Stop();
-    }
-    void Place()
-    {
-        float e = 1 - (1 - shown) * (1 - shown);
-        int off = (int)((1 - e) * S(28));
-        if (edge == "top" || edge == "left") off = -off;
-        Present(upright ? new Point(home.X + off, home.Y) : new Point(home.X, home.Y + off), (byte)(255 * e));
-    }
-
-    void OnClick(object sender, MouseEventArgs e)
-    {
-        bool moved = dragging;
-        dragged = null; dragging = false;
-        if (moved) { c.SavePins(); Restyle(); return; }
-        object what = At(e.Location);
-        DockItem it = what as DockItem;
-        if (e.Button == MouseButtons.Right) { ShowMenu(it); return; }
-        if (it != null)
-        {
-            if (e.Button == MouseButtons.Middle &amp;&amp; it.Windows.Count &gt; 0 &amp;&amp; c.Settings.Get("middle") == "close") { CloseAll(it); return; }
-            if (e.Button == MouseButtons.Middle || it.Windows.Count == 0) { it.App.Start(); return; }
-            int at = it.Windows.FindIndex(c.IsFocused);
-            if (at &gt;= 0 &amp;&amp; it.Windows.Count == 1) { Native.ShowWindowAsync(it.Windows[0].Handle, 6); return; }
-            c.Focus(it.Windows[(at + 1) % it.Windows.Count]);
-            return;
-        }
-        string id = what as string;
-        if (id == "start") c.RunTool("Launcher", "");
-        else if (id == "clock") c.RunTool("QuickSettings", "");
-        else if (id == "media-prev") c.Key(0xB1);
-        else if (id == "media-play") c.Key(0xB3);
-        else if (id == "media-next") c.Key(0xB0);
-        else if (id == "media" &amp;&amp; c.Media.App != null)
-        {
-            AppWindow w = c.List.Windows.Find(delegate(AppWindow x) { return x.App.Key == c.Media.App.Key; });
-            if (w != null) c.Focus(w);
-        }
-    }
-    static void CloseAll(DockItem it) { foreach (AppWindow w in it.Windows) Native.PostMessage(w.Handle, 0x10, IntPtr.Zero, IntPtr.Zero); }
-
-    void ShowMenu(DockItem it)
-    {
-        ContextMenuStrip m = new ContextMenuStrip();
-        m.Renderer = new MenuLook(c.Theme); m.ForeColor = c.Theme.Fg; m.BackColor = c.Theme.Bg; m.ShowImageMargin = false; m.ShowCheckMargin = it == null;
-        if (it != null)
-        {
-            foreach (AppWindow w in it.Windows) { AppWindow one = w; Add(m, w.Title.Length &gt; 48 ? w.Title.Substring(0, 47) + "\u2026" : w.Title, false, delegate { c.Focus(one); }); }
-            if (it.Windows.Count &gt; 0) m.Items.Add(new ToolStripSeparator());
-            Add(m, it.Windows.Count &gt; 0 ? "New window" : "Open", false, delegate { it.App.Start(); });
-            Add(m, it.Pinned ? "Unpin" : "Pin to dock", false, delegate { c.TogglePin(it.App); });
-            if (it.Pinned) Add(m, "Name, icon and order\u2026", false, delegate { c.OpenSettings("Apps"); });
-            if (it.Windows.Count &gt; 0) Add(m, it.Windows.Count &gt; 1 ? "Close all windows" : "Close", false, delegate { CloseAll(it); });
-        }
-        else
-        {
-            Add(m, "Dock settings\u2026", false, delegate { c.OpenSettings(null); });
-            Add(m, "Add an app\u2026", false, delegate { c.OpenSettings("Add"); });
-            m.Items.Add(new ToolStripSeparator());
-            string hide = c.Settings.Get("hide");
-            Add(m, "Hide when a window covers it", hide == "smart", delegate { c.Change("hide", "smart"); });
-            Add(m, "Always hide", hide == "always", delegate { c.Change("hide", "always"); });
-            Add(m, "Never hide", hide == "never", delegate { c.Change("hide", "never"); });
-            m.Items.Add(new ToolStripSeparator());
-            Add(m, "Themes", false, delegate { c.RunTool("Themes", ""); });
-            Add(m, "System menu", false, delegate { c.RunTool("Menu", ""); });
-        }
-        MenuOpen = true;
-        m.Closed += delegate { MenuOpen = false; BeginInvoke((MethodInvoker)delegate { m.Dispose(); }); };
-        Native.SetForegroundWindow(Handle);    // so a click elsewhere closes the menu
-        Point p = Cursor.Position;
-        if (edge == "bottom") m.Show(new Point(p.X, body.Y - S(6)), ToolStripDropDownDirection.AboveRight);
-        else if (edge == "top") m.Show(new Point(p.X, body.Bottom + S(6)), ToolStripDropDownDirection.BelowRight);
-        else if (edge == "left") m.Show(new Point(body.Right + S(6), p.Y), ToolStripDropDownDirection.BelowRight);
-        else m.Show(new Point(body.X - S(6), p.Y), ToolStripDropDownDirection.BelowLeft);
-    }
-    static void Add(ContextMenuStrip m, string text, bool on, EventHandler click)
-    {
-        ToolStripMenuItem i = new ToolStripMenuItem(text.Replace("&amp;", "&amp;&amp;"), null, click);
-        i.Checked = on; i.ForeColor = m.ForeColor; i.Padding = new Padding(0, 4, 0, 4);
-        m.Items.Add(i);
-    }
-    protected override void Dispose(bool disposing) { if (disposing) slide.Dispose(); base.Dispose(disposing); }
-}
-
-sealed class MenuLook : ToolStripProfessionalRenderer
-{
-    readonly DockTheme t;
-    sealed class Colours : ProfessionalColorTable
-    {
-        readonly DockTheme t;
-        public Colours(DockTheme theme) { t = theme; UseSystemColors = false; }
-        public override Color MenuItemSelected { get { return t.Hover; } }
-        public override Color MenuItemSelectedGradientBegin { get { return t.Hover; } }
-        public override Color MenuItemSelectedGradientEnd { get { return t.Hover; } }
-        public override Color MenuItemBorder { get { return t.Hover; } }
-        public override Color MenuBorder { get { return t.Border; } }
-        public override Color ToolStripDropDownBackground { get { return t.Bg; } }
-        public override Color ImageMarginGradientBegin { get { return t.Bg; } }
-        public override Color ImageMarginGradientMiddle { get { return t.Bg; } }
-        public override Color ImageMarginGradientEnd { get { return t.Bg; } }
-        public override Color SeparatorDark { get { return t.Border; } }
-        public override Color SeparatorLight { get { return t.Bg; } }
-    }
-    public MenuLook(DockTheme theme) : base(new Colours(theme)) { t = theme; }
-    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
-    {
-        Rectangle r = e.ImageRectangle;
-        using (Pen p = new Pen(t.Accent, 2)) e.Graphics.DrawLines(p, new Point[] { new Point(r.X + 3, r.Y + r.Height / 2), new Point(r.X + r.Width / 2 - 1, r.Bottom - 4), new Point(r.Right - 3, r.Y + 4) });
-    }
-}
-
-// The settings window: everything in DockSettings and the pinned apps, applied to the dock while you change it.
-// Mouse, or keyboard: up and down choose a row, left and right change it, Enter opens it, Ctrl+Tab goes to the next page.
-sealed class SettingsForm : Form
-{
-    sealed class Row { public string Kind, Key, Label, Hint = "", Unit = ""; public string[] Values, Names; public Action[] Clicks; public AppRef App; }
-    sealed class Hit { public Rectangle Area; public string Id; public Action Click; public Row Slider; }
-
-    static readonly string[] Pages = { "Apps", "Look", "Place", "Contents", "Behaviour", "Widgets", "More" };
-    static readonly string[] Glyphs = { "\U000F003B", "\U000F03D8", "\U000F0379", "\U000F0279", "\U000F0493", "\U000F0954", "\U000F01D8" };
-    readonly DockController c;
-    readonly float k;
-    readonly List&lt;Hit&gt; hits = new List&lt;Hit&gt;();
-    List&lt;Row&gt; rows = new List&lt;Row&gt;();
-    string page = "Apps", hover = "";
-    int chosen = -1, scroll, tall;
-    Row sliding;
-    string dragged;     // key of the pin that is being moved
-    Dictionary&lt;string, string&gt; undo;
-
-    public SettingsForm(DockController controller)
-    {
-        c = controller;
-        Screen s = Screen.FromPoint(Cursor.Position);
-        k = Draw.Scale(s);
-        Text = "Dock settings";
-        AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; KeyPreview = true; StartPosition = FormStartPosition.Manual;
-        FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
-        ClientSize = new Size(S(820), Math.Min(S(640), s.WorkingArea.Height - S(80)));
-        Location = new Point(s.WorkingArea.X + (s.WorkingArea.Width - Width) / 2, s.WorkingArea.Y + (s.WorkingArea.Height - Height) / 2);
-        try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        Build();
-    }
-    int S(float v) { return (int)Math.Round(v * k); }
-
-    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); DarkTitle(this, c.Theme); }
-    public static void DarkTitle(Form f, DockTheme t)
-    {
-        int dark = t.Bg.GetBrightness() &lt; .5f ? 1 : 0, colour = ColorTranslator.ToWin32(t.Bg);
-        Native.DwmSetWindowAttribute(f.Handle, 20, ref dark, 4);
-        Native.DwmSetWindowAttribute(f.Handle, 35, ref colour, 4);    // the title bar like the rest of the window
-    }
-
-    public void Go(string to)
-    {
-        if (to == "Add") { Go("Apps"); BeginInvoke((MethodInvoker)AddApp); return; }
-        if (to != null) page = to;
-        chosen = -1; scroll = 0;
-        Build();
-    }
-
-    // The dock or the theme changed
-    public void Sync() { Build(); DarkTitle(this, c.Theme); }
-
-    // ---- What is on each page
-    Row Add(string kind, string key, string label, string hint) { Row r = new Row(); r.Kind = kind; r.Key = key; r.Label = label; r.Hint = hint; rows.Add(r); return r; }
-    void Switch(string key, string label, string hint) { Add("switch", key, label, hint); }
-    void Slider(string key, string label, string hint, string unit) { Add("slider", key, label, hint).Unit = unit; }
-    void Choice(string key, string label, string hint, string values, string names) { Row r = Add("choice", key, label, hint); r.Values = values.Split('|'); r.Names = names.Split('|'); }
-    void Buttons(string label, string hint, string names, params Action[] clicks) { Row r = Add("buttons", label, label, hint); r.Names = names.Split('|'); r.Clicks = clicks; }
-
-    void Build()
-    {
-        rows = new List&lt;Row&gt;();
-        if (page == "Apps")
-        {
-            Buttons("Add to the dock", "Or drop files, folders and links on the dock itself", "App|File|Folder|Website", AddApp, AddFile, AddFolder, AddSite);
-            foreach (AppRef a in c.Pinned) Add("pin", a.Key, a.Name, "").App = a;
-        }
-        else if (page == "Look")
-        {
-            Slider("size", "Icon size", "", " px");
-            Slider("gap", "Space between icons", "", " px");
-            Slider("padding", "Space around icons", "", " px");
-            Slider("corner", "Round corners", "", " px");
-            Slider("opacity", "Opacity", "", " %");
-            Slider("zoom", "Grow under the mouse", "", " %");
-            Switch("stretch", "Fill the whole edge", "A bar instead of a floating dock");
-            Switch("border", "Border", "");
-            Switch("lines", "Lines between groups", "");
-            Switch("dots", "Dots under open apps", "");
-            Switch("names", "Names under the mouse", "");
-            Add("colour", "background", "Background", "Follows your theme unless you pick one");
-            Add("colour", "accent", "Accent", "");
-            Add("colour", "text", "Text", "");
-        }
-        else if (page == "Place")
-        {
-            Choice("edge", "Side of the screen", "", "bottom|top|left|right", "Bottom|Top|Left|Right");
-            Choice("align", "Position on that side", "", "start|center|end", c.Settings.Get("edge") == "left" || c.Settings.Get("edge") == "right" ? "Top|Centre|Bottom" : "Left|Centre|Right");
-            Slider("margin", "Distance from the edge", "", " px");
-            string values = "all|main", names = "Every|Main", hint = "";
-            foreach (Screen s in Screen.AllScreens)
-            {
-                string n = DockController.Number(s);
-                values += "|" + n; names += "|" + n;
-                hint += (hint.Length &gt; 0 ? ", " : "") + n + ": " + s.Bounds.Width + "\u00D7" + s.Bounds.Height + (s.Primary ? " (main)" : "");
-            }
-            Choice("screen", "Screen", hint, values, names);
-        }
-        else if (page == "Contents")
-        {
-            Switch("launcher", "Launcher button", "");
-            Switch("open-apps", "Open apps that aren't pinned", "");
-            Switch("this-screen", "Only windows on the same screen", "Each dock shows what is open on its own screen");
-            Switch("clock", "Clock", "");
-            Switch("music", "Music controls", "While something is playing");
-            Choice("hours", "Time", "Also for the desktop clock", "windows|12|24", "As in Windows|12 hours|24 hours");
-        }
-        else if (page == "Behaviour")
-        {
-            Choice("hide", "Hide the dock", "The mouse on the edge of the screen brings it back", "smart|always|never", "When covered|Always|Never");
-            Slider("delay", "Wait before it comes out", "", " ms");
-            Choice("speed", "Animation", "", "off|slow|normal|fast", "Off|Slow|Normal|Fast");
-            Choice("middle", "Middle click on an app", "", "new|close", "New window|Close");
-        }
-        else if (page == "Widgets")
-        {
-            Switch("widgets", "Desktop widgets", "");
-            Switch("widget-clock", "Clock and date", "");
-            Switch("widget-system", "Processor and memory", "");
-            Choice("widget-corner", "Corner", "", "top-left|top-right|bottom-left|bottom-right", "Top left|Top right|Bottom left|Bottom right");
-            Slider("widget-size", "Size", "", " %");
-        }
-        else
-        {
-            Switch("dock", "Dock", "");
-            Switch("switcher", "Our Alt+Tab", "");
-            Switch("explorer", "Explorer only with its shortcut", "Folders from other programs open in the Files app");
-            Buttons("Shortcut for Explorer", "Now " + c.Settings.Get("explorer-key"), "Change", ChangeKey);
-            Buttons("Standard settings", "Keeps your pinned apps", undo == null ? "Reset" : "Undo reset", Reset);
-        }
-        Invalidate();
-    }
-
-    void Set(string key, string value)
-    {
-        if (c.Settings.Get(key) == value) return;
-        c.Change(key, value);
-        Build();
-    }
-    void Reset()
-    {
-        Dictionary&lt;string, string&gt; before = c.Settings.Copy();
-        c.Settings.Replace(undo ?? new Dictionary&lt;string, string&gt;());
-        undo = undo == null ? before : null;
-        c.Changed(true);
-        Build();
-    }
-    void ChangeKey()
-    {
-        string v = Prompt.Ask(this, c.Theme, k, "Shortcut for Explorer", "For example win+s or ctrl+alt+e", c.Settings.Get("explorer-key"));
-        if (v == null) return;
-        v = v.Replace(" ", "").ToLowerInvariant();
-        if (HotKey.Parse(v) != null) Set("explorer-key", v);
-        else MessageBox.Show(this, "That can't be a shortcut. It needs Win, Ctrl or Alt and one more key.", Text);
-    }
-
-    void AddApp() { using (AppPicker p = new AppPicker(c.Theme, k)) if (p.ShowDialog(this) == DialogResult.OK &amp;&amp; p.Picked != null) { c.AddPin(p.Picked); Build(); } }
-    void AddFile() { using (OpenFileDialog d = new OpenFileDialog()) { d.Title = "Add to the dock"; d.DereferenceLinks = false; if (d.ShowDialog(this) == DialogResult.OK) { c.AddPin(AppRef.FromAnything(d.FileName)); Build(); } } }
-    void AddFolder() { using (FolderBrowserDialog d = new FolderBrowserDialog()) if (d.ShowDialog(this) == DialogResult.OK) { c.AddPin(AppRef.FromAnything(d.SelectedPath)); Build(); } }
-    void AddSite()
-    {
-        string v = Prompt.Ask(this, c.Theme, k, "Add a website", "Its address", "https://");
-        if (v == null || v.Trim().Length &lt; 4 || v.Trim() == "https://") return;
-        v = v.Trim();
-        c.AddPin(AppRef.FromAnything(Regex.IsMatch(v, "^https?://", RegexOptions.IgnoreCase) ? v : "https://" + v));
-        Build();
-    }
-    void Rename(AppRef a)
-    {
-        string v = Prompt.Ask(this, c.Theme, k, "Name in the dock", "", a.Name);
-        if (v == null || v.Trim().Length == 0) return;
-        a.Name = v.Trim().Replace("\t", " ");
-        c.SavePins(); Build();
-    }
-    void PickIcon(AppRef a)
-    {
-        if (a.Icon != null) { a.Icon = null; c.SavePins(); Build(); return; }    // back to its own
-        using (OpenFileDialog d = new OpenFileDialog())
-        {
-            d.Title = "Picture for " + a.Name;
-            d.Filter = "Pictures and programs|*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.exe|All files|*.*";
-            if (d.ShowDialog(this) != DialogResult.OK) return;
-            a.Icon = d.FileName;
-            c.SavePins(); Build();
-        }
-    }
-    void PickColour(string key, Color now)
-    {
-        using (ColorDialog d = new ColorDialog())
-        {
-            d.FullOpen = true; d.Color = now;
-            if (d.ShowDialog(this) == DialogResult.OK) Set(key, "#" + (d.Color.ToArgb() &amp; 0xFFFFFF).ToString("x6"));
-        }
-    }
-
-    // ---- Drawing
-    int Left0 { get { return S(204); } }
-    int RowHeight { get { return S(52); } }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        Graphics g = e.Graphics;
-        DockTheme t = c.Theme;
-        hits.Clear();
-        g.Clear(t.Bg);
-        Draw.Prepare(g);
-        using (Font text = Draw.Ui(S(14), false)) using (Font bold = Draw.Ui(S(14), true)) using (Font small = Draw.Ui(S(12), false)) using (Font title = Draw.Ui(S(22), true)) using (Font icon = Draw.Icon(S(17)))
-        {
-            // The rows first; the title and the pages at the side cover what has scrolled away
-            int top = S(72), right = ClientSize.Width - S(26), y = top - scroll;
-            for (int i = 0; i &lt; rows.Count; i++, y += RowHeight)
-            {
-                if (y &gt; ClientSize.Height || y + RowHeight &lt; top) continue;
-                Rectangle r = new Rectangle(Left0, y, right - Left0, RowHeight - S(6));
-                if (i == chosen || rows[i].Key == dragged) Draw.Line(g, r, S(10), t.Accent, S(1.5f));
-                PaintRow(g, t, rows[i], r, text, small, icon);
-            }
-            tall = Math.Max(0, rows.Count * RowHeight + top + S(10) - ClientSize.Height);
-            using (SolidBrush b = new SolidBrush(t.Bg)) g.FillRectangle(b, Left0 - S(4), 0, ClientSize.Width, top - S(4));
-            Draw.Text(g, page, title, t.Fg, new RectangleF(Left0, S(20), S(400), S(36)), StringAlignment.Near);
-            hits.RemoveAll(delegate(Hit h) { return h.Area.Bottom &lt;= top; });
-            if (tall &gt; 0)
-            {
-                float area = ClientSize.Height - top - S(10), bar = area * area / (area + tall);
-                Draw.Fill(g, new RectangleF(ClientSize.Width - S(12), top + (area - bar) * scroll / tall, S(4), bar), S(2), t.Hover);
-            }
-            using (SolidBrush b = new SolidBrush(t.Bg2)) g.FillRectangle(b, 0, 0, S(184), ClientSize.Height);
-            for (int i = 0; i &lt; Pages.Length; i++)
-            {
-                string p = Pages[i];
-                Rectangle r = new Rectangle(S(12), S(20) + i * S(44), S(160), S(38));
-                if (p == page || hover == "page-" + p) Draw.Fill(g, r, S(10), p == page ? t.Hover : t.Border);
-                Draw.Text(g, Glyphs[i], icon, p == page ? t.Accent : t.Sub, new RectangleF(r.X + S(8), r.Y, S(26), r.Height), StringAlignment.Center);
-                Draw.Text(g, p, p == page ? bold : text, t.Fg, new RectangleF(r.X + S(42), r.Y, r.Width - S(44), r.Height), StringAlignment.Near);
-                Clickable(r, "page-" + p, delegate { Go(p); });
-            }
-        }
-    }
-
-    void Clickable(Rectangle r, string id, Action what) { Hit h = new Hit(); h.Area = r; h.Id = id; h.Click = what; hits.Add(h); }
-
-    void PaintRow(Graphics g, DockTheme t, Row r, Rectangle at, Font text, Font small, Font icon)
-    {
-        Draw.Fill(g, at, S(10), t.Bg2);
-        DockSettings s = c.Settings;
-        int x = at.X + S(14), end = at.Right - S(12), mid = at.Y + at.Height / 2;
-        if (r.Kind == "pin")
-        {
-            AppIcons.Paint(g, r.App, new RectangleF(x, mid - S(14), S(28), S(28)), t);
-            AppRef a = r.App;
-            string[] glyphs = { "\U000F0156", a.Icon == null ? "\U000F02E9" : "\U000F054C", "\U000F03EB", "\U000F0140", "\U000F0143" }, tips = { "remove", "icon", "rename", "down", "up" };
-            Action[] clicks = { delegate { c.TogglePin(a); Build(); }, delegate { PickIcon(a); }, delegate { Rename(a); }, delegate { MoveBy(a, 1); }, delegate { MoveBy(a, -1); } };
-            for (int i = 0; i &lt; glyphs.Length; i++)
-            {
-                Rectangle b = new Rectangle(end - S(30) * (i + 1), mid - S(14), S(28), S(28));
-                string id = tips[i] + a.Key;
-                if (hover == id) Draw.Fill(g, b, S(7), t.Hover);
-                Draw.Text(g, glyphs[i], icon, hover == id ? t.Fg : t.Sub, b, StringAlignment.Center);
-                Clickable(b, id, clicks[i]);
-            }
-            string tip = "";
-            if (hover.EndsWith(a.Key) &amp;&amp; hover.Length &gt; a.Key.Length)
-            {
-                string w = hover.Substring(0, hover.Length - a.Key.Length);
-                tip = w == "remove" ? "Remove" : w == "rename" ? "Rename" : w == "icon" ? (a.Icon == null ? "Change icon" : "Its own icon") : w == "down" ? "Move down" : w == "up" ? "Move up" : "";
-            }
-            int buttons = end - S(156);
-            Draw.Text(g, r.Label, text, t.Fg, new RectangleF(x + S(40), at.Y, buttons - S(100) - x - S(40), at.Height), StringAlignment.Near);
-            Draw.Text(g, tip, small, t.Sub, new RectangleF(buttons - S(100), at.Y, S(96), at.Height), StringAlignment.Far);
-            Clickable(at, "pin" + a.Key, null);
-            return;
-        }
-
-        int from = end;    // where the control starts
-        if (r.Kind == "switch")
-        {
-            bool on = s.On(r.Key);
-            Rectangle b = new Rectangle(end - S(42), mid - S(12), S(42), S(24));
-            Draw.Fill(g, b, S(12), on ? t.Accent : t.Hover);
-            Draw.Fill(g, new RectangleF(on ? b.Right - S(21) : b.X + S(3), b.Y + S(3), S(18), S(18)), S(9), on ? t.Bg : t.Fg);
-            from = b.X;
-            Clickable(at, r.Key, delegate { Set(r.Key, on ? "off" : "on"); });
-        }
-        else if (r.Kind == "slider")
-        {
-            int min, max;
-            DockSettings.Range(r.Key, out min, out max);
-            Rectangle track = Track(at);
-            float part = (s.Num(r.Key) - min) / (float)(max - min);
-            Draw.Fill(g, new RectangleF(track.X, mid - S(2), track.Width, S(4)), S(2), t.Hover);
-            if (part &gt; 0) Draw.Fill(g, new RectangleF(track.X, mid - S(2), Math.Max(S(4), track.Width * part), S(4)), S(2), t.Accent);
-            Draw.Fill(g, new RectangleF(track.X + track.Width * part - S(8), mid - S(8), S(16), S(16)), S(8), t.Fg);
-            Draw.Text(g, s.Num(r.Key) + r.Unit, small, t.Sub, new RectangleF(track.Right + S(10), at.Y, end - track.Right - S(10), at.Height), StringAlignment.Far);
-            from = track.X - S(12);
-            Hit h = new Hit();
-            h.Area = new Rectangle(track.X - S(10), at.Y, track.Width + S(20), at.Height); h.Id = r.Key; h.Slider = r;
-            hits.Add(h);
-        }
-        else if (r.Kind == "colour")
-        {
-            Color now = r.Key == "background" ? t.Bg : r.Key == "accent" ? t.Accent : t.Fg;
-            bool own = s.Get(r.Key) != "theme";
-            string key = r.Key;
-            from = Pill(g, t, small, "Own", end, mid, own, key + "own", delegate { PickColour(key, now); });
-            from = Pill(g, t, small, "Theme", from - S(6), mid, !own, key + "theme", delegate { Set(key, "theme"); });
-            RectangleF b = new RectangleF(from - S(36), mid - S(12), S(24), S(24));
-            Draw.Fill(g, b, S(12), now); Draw.Line(g, b, S(12), t.Sub, 1);
-            from -= S(40);
-        }
-        else
-            for (int i = r.Names.Length - 1; i &gt;= 0; i--)
-            {
-                bool on = r.Kind == "choice" &amp;&amp; s.Get(r.Key) == r.Values[i];
-                int one = i;
-                Action click = delegate { Set(r.Key, r.Values[one]); };
-                if (r.Kind != "choice") click = r.Clicks[i];
-                from = Pill(g, t, small, r.Names[i], from - (i &lt; r.Names.Length - 1 ? S(6) : 0), mid, on, r.Key + i, click);
-            }
-
-        RectangleF words = new RectangleF(x, at.Y + (r.Hint.Length &gt; 0 ? S(4) : 0), Math.Max(10, from - x - S(10)), r.Hint.Length &gt; 0 ? S(22) : at.Height);
-        Draw.Text(g, r.Label, text, t.Fg, words, StringAlignment.Near);
-        if (r.Hint.Length &gt; 0) Draw.Text(g, r.Hint, small, t.Sub, new RectangleF(x, words.Bottom - S(2), words.Width, S(18)), StringAlignment.Near);
-    }
-
-    Rectangle Track(Rectangle row) { return new Rectangle(row.Right - S(300), row.Y, S(212), row.Height); }
-
-    // Returns its left side
-    int Pill(Graphics g, DockTheme t, Font f, string text, int right, int mid, bool on, string id, Action click)
-    {
-        int w = (int)g.MeasureString(text, f).Width + S(18);
-        Rectangle r = new Rectangle(right - w, mid - S(14), w, S(28));
-        Draw.Fill(g, r, S(8), on ? t.Accent : hover == id ? t.Hover : t.Border);
-        Draw.Text(g, text, f, on ? t.Bg : t.Fg, r, StringAlignment.Center);
-        Clickable(r, id, click);
-        return r.X;
-    }
-
-    // ---- Mouse and keyboard
-    Hit At(Point p) { return hits.Find(delegate(Hit h) { return h.Area.Contains(p); }); }
-
-    protected override void OnMouseDown(MouseEventArgs e)
-    {
-        base.OnMouseDown(e);
-        Hit h = At(e.Location);
-        if (e.Button != MouseButtons.Left || h == null) return;
-        if (h.Slider != null) { sliding = h.Slider; Slide(e.X); }
-        else if (h.Click == null &amp;&amp; h.Id.StartsWith("pin")) { dragged = h.Id.Substring(3); Invalidate(); }
-    }
-    protected override void OnMouseMove(MouseEventArgs e)
-    {
-        base.OnMouseMove(e);
-        if (sliding != null) { Slide(e.X); return; }
-        if (dragged != null)
-        {
-            Hit over = hits.Find(delegate(Hit h) { return h.Click == null &amp;&amp; h.Id.StartsWith("pin") &amp;&amp; e.Y &gt;= h.Area.Y &amp;&amp; e.Y &lt; h.Area.Bottom; });
-            if (over != null &amp;&amp; over.Id.Substring(3) != dragged) { c.MovePin(dragged, over.Id.Substring(3)); Build(); }
-            return;
-        }
-        Hit now = At(e.Location);
-        string id = now == null ? "" : now.Id;
-        Cursor = now != null &amp;&amp; now.Click != null ? Cursors.Hand : Cursors.Default;
-        if (id != hover) { hover = id; Invalidate(); }
-    }
-    protected override void OnMouseUp(MouseEventArgs e)
-    {
-        base.OnMouseUp(e);
-        if (sliding != null) { sliding = null; c.Changed(true); return; }
-        if (dragged != null) { dragged = null; c.SavePins(); Invalidate(); return; }
-        Hit h = At(e.Location);
-        if (e.Button == MouseButtons.Left &amp;&amp; h != null &amp;&amp; h.Click != null) h.Click();
-    }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = ""; Invalidate(); }
-    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); ScrollTo(scroll - Math.Sign(e.Delta) * RowHeight); }
-    void ScrollTo(int to) { scroll = Math.Max(0, Math.Min(tall, to)); Invalidate(); }
-
-    void Slide(int x)
-    {
-        int min, max;
-        DockSettings.Range(sliding.Key, out min, out max);
-        Rectangle track = Track(new Rectangle(Left0, 0, ClientSize.Width - S(26) - Left0, RowHeight));
-        int v = (int)Math.Round(min + (max - min) * Math.Max(0.0, Math.Min(1.0, (x - track.X) / (double)track.Width)));
-        if (max &gt; 200) v = v / 10 * 10;
-        if (v.ToString() == c.Settings.Get(sliding.Key)) return;
-        c.Settings.Set(sliding.Key, v.ToString());
-        c.Changed(false);    // saved when the mouse button comes up
-        Invalidate();
-    }
-
-    void MoveBy(AppRef a, int by)
-    {
-        int i = c.Pinned.IndexOf(a);
-        if (i &lt; 0 || i + by &lt; 0 || i + by &gt;= c.Pinned.Count) return;
-        c.MovePin(a.Key, c.Pinned[i + by].Key);
-        c.SavePins();
-        if (chosen &gt; 0) chosen += by;
-        Build();
-    }
-
-    protected override bool ProcessCmdKey(ref Message m, Keys key)
-    {
-        if (key == Keys.Escape) { Close(); return true; }
-        if (key == (Keys.Control | Keys.Tab) || key == (Keys.Control | Keys.Shift | Keys.Tab))
-        {
-            int step = key == (Keys.Control | Keys.Tab) ? 1 : Pages.Length - 1;
-            Go(Pages[(Array.IndexOf(Pages, page) + step) % Pages.Length]);
-            return true;
-        }
-        if (key == Keys.Down || key == Keys.Tab || key == Keys.Up || key == (Keys.Shift | Keys.Tab))
-        {
-            if (rows.Count == 0) return true;
-            bool down = key == Keys.Down || key == Keys.Tab;
-            chosen = chosen &lt; 0 ? 0 : Math.Max(0, Math.Min(rows.Count - 1, chosen + (down ? 1 : -1)));
-            int y = chosen * RowHeight, room = ClientSize.Height - S(82);
-            if (y &lt; scroll) ScrollTo(y); else if (y + RowHeight &gt; scroll + room) ScrollTo(y + RowHeight - room);
-            Invalidate();
-            return true;
-        }
-        if (chosen &lt; 0 || chosen &gt;= rows.Count) return base.ProcessCmdKey(ref m, key);
-        Row r = rows[chosen];
-        if (r.Kind == "pin")
-        {
-            if (key == Keys.Delete) { c.TogglePin(r.App); Build(); return true; }
-            if (key == Keys.Enter || key == Keys.F2) { Rename(r.App); return true; }
-            if (key == (Keys.Control | Keys.Up)) { MoveBy(r.App, -1); return true; }
-            if (key == (Keys.Control | Keys.Down)) { MoveBy(r.App, 1); return true; }
-        }
-        bool left = key == Keys.Left, right = key == Keys.Right, go = key == Keys.Enter || key == Keys.Space;
-        if (r.Kind == "switch" &amp;&amp; (left || right || go)) { Set(r.Key, go ? (c.Settings.On(r.Key) ? "off" : "on") : right ? "on" : "off"); return true; }
-        if (r.Kind == "slider" &amp;&amp; (left || right)) { int min, max; DockSettings.Range(r.Key, out min, out max); int by = max &gt; 200 ? 20 : 1; Set(r.Key, Math.Max(min, Math.Min(max, c.Settings.Num(r.Key) + (right ? by : -by))).ToString()); return true; }
-        if (r.Kind == "choice" &amp;&amp; (left || right)) { int i = Array.IndexOf(r.Values, c.Settings.Get(r.Key)) + (right ? 1 : -1); if (i &gt;= 0 &amp;&amp; i &lt; r.Values.Length) Set(r.Key, r.Values[i]); return true; }
-        if (r.Kind == "colour" &amp;&amp; left) { Set(r.Key, "theme"); return true; }
-        if (r.Kind == "colour" &amp;&amp; go) { PickColour(r.Key, r.Key == "background" ? c.Theme.Bg : r.Key == "accent" ? c.Theme.Accent : c.Theme.Fg); return true; }
-        if (r.Kind == "buttons" &amp;&amp; go) { r.Clicks[0](); return true; }
-        return base.ProcessCmdKey(ref m, key);
-    }
-}
-
-// One line of text
-sealed class Prompt : Form
-{
-    readonly TextBox box = new TextBox();
-
-    public static string Ask(Form owner, DockTheme t, float k, string title, string hint, string value)
-    {
-        using (Prompt p = new Prompt(t, k, title, hint, value)) return p.ShowDialog(owner) == DialogResult.OK ? p.box.Text : null;
-    }
-    Prompt(DockTheme t, float k, string title, string hint, string value)
-    {
-        Text = title; FormBorderStyle = FormBorderStyle.FixedDialog; MinimizeBox = MaximizeBox = false; ShowInTaskbar = false;
-        AutoScaleMode = AutoScaleMode.None; StartPosition = FormStartPosition.CenterParent;
-        BackColor = t.Bg; ForeColor = t.Fg; Font = Draw.Ui(14 * k, false);
-        ClientSize = new Size((int)(420 * k), (int)(132 * k));
-        Label l = new Label();
-        l.Text = hint; l.ForeColor = t.Sub; l.SetBounds((int)(18 * k), (int)(12 * k), (int)(384 * k), (int)(22 * k));
-        box.Text = value; box.BorderStyle = BorderStyle.FixedSingle; box.BackColor = t.Bg2; box.ForeColor = t.Fg;
-        box.SetBounds((int)(18 * k), (int)(38 * k), (int)(384 * k), (int)(28 * k));
-        Button ok = Make("OK", t, k, 212), no = Make("Cancel", t, k, 310);
-        ok.DialogResult = DialogResult.OK; no.DialogResult = DialogResult.Cancel;
-        AcceptButton = ok; CancelButton = no;
-        Controls.AddRange(new Control[] { l, box, ok, no });
-        Shown += delegate { SettingsForm.DarkTitle(this, t); box.SelectAll(); box.Focus(); };
-    }
-    static Button Make(string text, DockTheme t, float k, int x)
-    {
-        Button b = new Button();
-        b.Text = text; b.FlatStyle = FlatStyle.Flat; b.BackColor = t.Border; b.ForeColor = t.Fg; b.FlatAppearance.BorderSize = 0;
-        b.SetBounds((int)(x * k), (int)(84 * k), (int)(92 * k), (int)(32 * k));
-        return b;
-    }
-}
-
-// Every installed program, as in the Start menu, with a search box
-sealed class AppPicker : Form
-{
-    readonly TextBox find = new TextBox();
-    readonly ListBox list = new ListBox();
-    readonly DockTheme t;
-    readonly float k;
-    List&lt;AppRef&gt; all = new List&lt;AppRef&gt;();
-    public AppRef Picked;
-
-    public AppPicker(DockTheme theme, float scale)
-    {
-        t = theme; k = scale;
-        Text = "Add an app"; FormBorderStyle = FormBorderStyle.FixedDialog; MinimizeBox = MaximizeBox = false; ShowInTaskbar = false; KeyPreview = true;
-        AutoScaleMode = AutoScaleMode.None; StartPosition = FormStartPosition.CenterParent;
-        BackColor = t.Bg; ForeColor = t.Fg; Font = Draw.Ui(14 * k, false);
-        ClientSize = new Size((int)(440 * k), (int)(520 * k));
-        find.BorderStyle = BorderStyle.FixedSingle; find.BackColor = t.Bg2; find.ForeColor = t.Fg;
-        find.SetBounds((int)(16 * k), (int)(14 * k), (int)(408 * k), (int)(28 * k));
-        list.BorderStyle = BorderStyle.None; list.BackColor = t.Bg; list.ForeColor = t.Fg; list.DrawMode = DrawMode.OwnerDrawFixed; list.ItemHeight = (int)(40 * k); list.IntegralHeight = false;
-        list.SetBounds((int)(16 * k), (int)(54 * k), (int)(408 * k), (int)(452 * k));
-        Controls.Add(find); Controls.Add(list);
-        list.Items.Add("Looking for your apps\u2026");
-        list.DrawItem += Item;
-        list.DoubleClick += delegate { Take(); };
-        find.TextChanged += delegate { Filter(); };
-        KeyDown += delegate(object s, KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel;
-            else if (e.KeyCode == Keys.Enter) Take();
-            else if ((e.KeyCode == Keys.Down || e.KeyCode == Keys.Up) &amp;&amp; list.Items.Count &gt; 0) list.SelectedIndex = Math.Max(0, Math.Min(list.Items.Count - 1, list.SelectedIndex + (e.KeyCode == Keys.Down ? 1 : -1)));
-            else return;
-            e.Handled = e.SuppressKeyPress = true;
-        };
-        Shown += delegate
-        {
-            SettingsForm.DarkTitle(this, t); find.Focus();
-            Thread w = new Thread((ThreadStart)delegate
-            {
-                List&lt;AppRef&gt; found = new List&lt;AppRef&gt;();
-                try { found = Installed(); } catch (Exception e) { DockApp.Log("App list: " + e.Message); }
-                try { BeginInvoke((MethodInvoker)delegate { all = found; Filter(); }); } catch (InvalidOperationException) { }    // closed already
-            });
-            w.SetApartmentState(ApartmentState.STA); w.IsBackground = true;
-            w.Start();
-        };
-    }
-
-    void Take() { AppRef a = list.SelectedItem as AppRef; if (a != null) { Picked = a; DialogResult = DialogResult.OK; } }
-
-    void Filter()
-    {
-        string q = find.Text.Trim();
-        list.BeginUpdate();
-        list.Items.Clear();
-        foreach (AppRef a in all) if (a.Name.IndexOf(q, StringComparison.CurrentCultureIgnoreCase) &gt;= 0) list.Items.Add(a);
-        if (list.Items.Count &gt; 0) list.SelectedIndex = 0; else list.Items.Add("Nothing found");
-        list.EndUpdate();
-    }
-
-    void Item(object sender, DrawItemEventArgs e)
-    {
-        if (e.Index &lt; 0) return;
-        using (SolidBrush b = new SolidBrush((e.State &amp; DrawItemState.Selected) != 0 ? t.Hover : t.Bg)) e.Graphics.FillRectangle(b, e.Bounds);
-        Draw.Prepare(e.Graphics);
-        AppRef a = list.Items[e.Index] as AppRef;
-        float side = 26 * k;
-        if (a != null) AppIcons.Paint(e.Graphics, a, new RectangleF(e.Bounds.X + 8 * k, e.Bounds.Y + (e.Bounds.Height - side) / 2, side, side), t);
-        Draw.Text(e.Graphics, a != null ? a.Name : list.Items[e.Index].ToString(), Font, a != null ? t.Fg : t.Sub, new RectangleF(e.Bounds.X + 44 * k, e.Bounds.Y, e.Bounds.Width - 50 * k, e.Bounds.Height), StringAlignment.Near);
-    }
-
-    static List&lt;AppRef&gt; Installed()
-    {
-        List&lt;AppRef&gt; r = new List&lt;AppRef&gt;();
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-        dynamic items = shell.NameSpace("shell:AppsFolder").Items();
-        for (int i = 0; i &lt; items.Count; i++)
-        {
-            dynamic item = items.Item(i);
-            string name = item.Name, id = item.Path;
-            string target = item.ExtendedProperty("System.Link.TargetParsingPath") as string, args = item.ExtendedProperty("System.Link.Arguments") as string;
-            r.Add(AppRef.FromLink(name, target, args) ?? AppRef.FromStore(id, name));
-        }
-        r.Sort(delegate(AppRef a, AppRef b) { return string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase); });
-        return r;
-    }
-}
-
-// Clock and system load on the wallpaper, under every window. Clicks go through to the desktop.
-sealed class WidgetsForm : LayeredForm
-{
-    readonly DockController c;
-    string drawn = "";
-    long idle0, kernel0, user0;
-
-    public WidgetsForm(DockController controller) : base("Win11MagicWidgets", true) { c = controller; Cpu(); }
-
-    int Cpu()
-    {
-        long i, kr, u;
-        if (!Native.GetSystemTimes(out i, out kr, out u)) return 0;
-        long all = kr - kernel0 + (u - user0), idle = i - idle0;
-        idle0 = i; kernel0 = kr; user0 = u;
-        return all &lt;= 0 ? 0 : (int)Math.Max(0, Math.Min(100, 100 - idle * 100 / all));
-    }
-
-    public void Refresh(bool force)
-    {
-        Native.MEMORYSTATUSEX m = new Native.MEMORYSTATUSEX();
-        m.Length = (uint)Marshal.SizeOf(m);
-        Native.GlobalMemoryStatusEx(ref m);
-        int cpu = Cpu(), ram = (int)m.Load;
-        DateTime now = DateTime.Now;
-        DockSettings o = c.Settings;
-        bool clock = o.On("widget-clock"), system = o.On("widget-system");
-        if (!clock &amp;&amp; !system) { Hide(); return; }
-        string sig = now.ToString("yyyyMMddHHmm") + cpu + "|" + ram + "|" + c.ThemeVersion + Screen.PrimaryScreen.WorkingArea;
-        if (!force &amp;&amp; sig == drawn &amp;&amp; Visible) return;
-        drawn = sig;
-
-        Screen s = Screen.PrimaryScreen;
-        float screen = Draw.Scale(s), k = screen * o.Num("widget-size") / 100;
-        DockTheme t = c.Theme;
-        int w = (int)(340 * k), clockH = clock ? (int)(136 * k) : 0, gap = clock &amp;&amp; system ? (int)(16 * k) : 0, sysH = system ? (int)(116 * k) : 0, pad = (int)(22 * k);
-        Bitmap b = new Bitmap(w, clockH + gap + sysH, PixelFormat.Format32bppPArgb);
-        using (Graphics g = Graphics.FromImage(b))
-        using (Font big = Draw.Ui(66 * k, true)) using (Font mid = Draw.Ui(16 * k, false)) using (Font bold = Draw.Ui(14 * k, true)) using (Font text = Draw.Ui(14 * k, false))
-        {
-            Draw.Prepare(g);
-            if (clock)
-            {
-                Card(g, t, new RectangleF(0, 0, w, clockH), k);
-                Draw.Text(g, c.Time(now), big, t.Fg, new RectangleF(pad - 6 * k, 14 * k, w - pad, 78 * k), StringAlignment.Near);
-                Draw.Text(g, now.ToString("dddd, d MMMM"), mid, t.Sub, new RectangleF(pad, 92 * k, w - pad * 2, 26 * k), StringAlignment.Near);
-            }
-            float y = clockH + gap;
-            if (system)
-            {
-                Card(g, t, new RectangleF(0, y, w, sysH), k);
-                Draw.Text(g, "System", bold, t.Fg, new RectangleF(pad, y + 14 * k, w, 22 * k), StringAlignment.Near);
-                Row(g, t, "CPU", cpu, y + 42 * k, w, pad, k, text, bold);
-                Row(g, t, "RAM", ram, y + 72 * k, w, pad, k, text, bold);
-            }
-        }
-        if (picture != null) picture.Dispose();
-        picture = b;
-        Rectangle wa = s.WorkingArea;
-        bool first = !Visible;
-        string corner = o.Get("widget-corner");
-        int off = (int)(40 * screen);
-        Present(new Point(corner.EndsWith("left") ? wa.X + off : wa.Right - off - b.Width, corner.StartsWith("top") ? wa.Y + off : wa.Bottom - off - b.Height), 255);
-        if (first)
-        {
-            Show();
-            // Under every window. With our own shell its wallpaper is a window too, so go just above that one.
-            IntPtr canvas = Native.FindWindow(null, "Win11MagicShellCanvas"), above = canvas == IntPtr.Zero ? IntPtr.Zero : Native.GetWindow(canvas, 3);
-            Native.SetWindowPos(Handle, above != IntPtr.Zero &amp;&amp; above != Handle ? above : (IntPtr)1, 0, 0, 0, 0, 0x13);
-        }
-    }
-
-    static void Card(Graphics g, DockTheme t, RectangleF r, float k)
-    {
-        r = new RectangleF(r.X + .5f, r.Y + .5f, r.Width - 1, r.Height - 1);
-        Draw.Fill(g, r, 18 * k, Color.FromArgb(214, t.Bg)); Draw.Line(g, r, 18 * k, t.Border, 1);
-    }
-    static void Row(Graphics g, DockTheme t, string name, int pct, float y, int w, int pad, float k, Font text, Font bold)
-    {
-        RectangleF r = new RectangleF(pad, y, w - pad * 2, 24 * k), track = new RectangleF(pad + 48 * k, y + 9 * k, w - pad * 2 - 104 * k, 7 * k);
-        Draw.Text(g, name, text, t.Sub, r, StringAlignment.Near);
-        Draw.Text(g, pct + "%", bold, t.Fg, r, StringAlignment.Far);
-        Draw.Fill(g, track, 4 * k, t.Hover);
-        if (pct &gt; 0) Draw.Fill(g, new RectangleF(track.X, track.Y, Math.Max(track.Height, track.Width * pct / 100), track.Height), 4 * k, t.Accent);
-    }
-}
-
-// Alt+Tab: live previews, most recent first. Hold Alt and press Tab (Shift+Tab goes back), arrows or the mouse; Esc cancels.
-sealed class SwitcherForm : Form
-{
-    readonly DockController c;
-    readonly System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer();
-    readonly List&lt;IntPtr&gt; thumbs = new List&lt;IntPtr&gt;();
-    readonly List&lt;Rectangle&gt; cells = new List&lt;Rectangle&gt;();
-    readonly HashSet&lt;int&gt; held = new HashSet&lt;int&gt;();
-    List&lt;AppWindow&gt; windows = new List&lt;AppWindow&gt;();
-    IntPtr before;
-    DateTime opened;
-    int selected;
-    bool active, placed;
-    float k = 1;
-
-    public SwitcherForm(DockController controller)
-    {
-        c = controller;
-        Text = "Win11MagicSwitcher"; FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        int round = 2;
-        try { Native.DwmSetWindowAttribute(Handle, 33, ref round, 4); } catch { }
-        watch.Interval = 15;
-        watch.Tick += delegate { Watch(); };
-        MouseUp += delegate(object s, MouseEventArgs e) { int i = cells.FindIndex(delegate(Rectangle r) { return r.Contains(e.Location); }); if (i &gt;= 0) { selected = i; Finish(true); } };
-    }
-    protected override CreateParams CreateParams { get { CreateParams cp = base.CreateParams; cp.ExStyle |= 0x80; return cp; } }
-
-    public void Step(bool back)
-    {
-        if (!active)
-        {
-            c.List.Refresh();
-            windows = c.List.ByRecent();
-            if (windows.Count == 0) return;
-            before = Native.GetForegroundWindow();
-            // From the desktop the first Tab goes to the last used window, otherwise to the one before it
-            selected = windows[0].Handle == before ? 0 : -1;
-            active = true; placed = false; opened = DateTime.UtcNow;
-            held.Clear();
-            // Take the keyboard at once, off the screen: Windows only tells a program in front that Alt is still held when
-            // the app behind runs as administrator. A quick tap switches without showing anything.
-            Bounds = new Rectangle(-32000, -32000, 10, 10);
-            Show();
-            Native.SetForegroundWindow(Handle);
-            watch.Start();
-        }
-        selected = selected &lt; 0 ? 0 : (selected + (back ? windows.Count - 1 : 1)) % windows.Count;
-        Invalidate();
-    }
-
-    void Watch()
-    {
-        if (!Native.Down(0x12)) { Finish(true); return; }
-        if (Pressed(0x1B)) { Finish(false); return; }
-        if (Pressed(0x27)) Step(false);
-        if (Pressed(0x25)) Step(true);
-        if (!placed &amp;&amp; (DateTime.UtcNow - opened).TotalMilliseconds &gt; 90) Place();
-    }
-    bool Pressed(int vk) { if (!Native.Down(vk)) { held.Remove(vk); return false; } return held.Add(vk); }
-
-    int S(float v) { return (int)Math.Round(v * k); }
-
-    void Place()
-    {
-        placed = true;
-        Screen s = Screen.FromPoint(Cursor.Position);
-        k = Draw.Scale(s);
-        int n = windows.Count, cols = Math.Max(1, Math.Min(n, (int)(s.WorkingArea.Width * .9 / S(284))));
-        int maxRows = Math.Max(1, (int)(s.WorkingArea.Height * .9 / S(212)));
-        if (n &gt; cols * maxRows) { windows.RemoveRange(cols * maxRows, n - cols * maxRows); n = windows.Count; selected = Math.Min(selected, n - 1); }
-        int rows = (n + cols - 1) / cols, w = cols * S(284) + S(22), h = rows * S(212) + S(22);
-        cells.Clear();
-        for (int i = 0; i &lt; n; i++)
-        {
-            int inRow = i / cols == rows - 1 ? n - (rows - 1) * cols : cols;    // the last row is centred
-            cells.Add(new Rectangle((w - inRow * S(284)) / 2 + i % cols * S(284) + S(6), S(17) + i / cols * S(212), S(272), S(200)));
-        }
-        Rectangle wa = s.WorkingArea;
-        SetBounds(wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2, w, h);
-        for (int i = 0; i &lt; n; i++) AddThumb(windows[i], Preview(cells[i]));
-        Native.SetWindowPos(Handle, (IntPtr)(-1), 0, 0, 0, 0, 0x13);
-        Invalidate();
-    }
-    Rectangle Preview(Rectangle cell) { return new Rectangle(cell.X + S(10), cell.Y + S(42), cell.Width - S(20), cell.Height - S(52)); }
-
-    void AddThumb(AppWindow w, Rectangle box)
-    {
-        IntPtr id;
-        if (w.OtherWorkspace || w.Minimised || Native.DwmRegisterThumbnail(Handle, w.Handle, out id) != 0) return;
-        thumbs.Add(id);
-        Native.SIZE sz;
-        if (Native.DwmQueryThumbnailSourceSize(id, out sz) != 0 || sz.W &lt; 1 || sz.H &lt; 1) return;
-        float f = Math.Min((float)box.Width / sz.W, (float)box.Height / sz.H);
-        int tw = (int)(sz.W * f), th = (int)(sz.H * f);
-        Native.THUMB p = new Native.THUMB();
-        p.Flags = 1 | 4 | 8; p.Opacity = 255; p.Visible = 1;
-        p.Dest.L = box.X + (box.Width - tw) / 2; p.Dest.T = box.Y + (box.Height - th) / 2; p.Dest.R = p.Dest.L + tw; p.Dest.B = p.Dest.T + th;
-        Native.DwmUpdateThumbnailProperties(id, ref p);
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        Graphics g = e.Graphics;
-        DockTheme t = c.Theme;
-        g.Clear(t.Bg);
-        if (!placed) return;
-        Draw.Prepare(g);
-        using (Font text = Draw.Ui(S(13), false)) using (Font small = Draw.Ui(S(12), true))
-            for (int i = 0; i &lt; cells.Count &amp;&amp; i &lt; windows.Count; i++)
-            {
-                Rectangle r = cells[i], p = Preview(r);
-                AppWindow w = windows[i];
-                if (i == selected) { Draw.Fill(g, r, S(12), t.Bg2); Draw.Line(g, r, S(12), t.Accent, S(2)); }
-                AppIcons.Paint(g, w.App, new RectangleF(r.X + S(10), r.Y + S(9), S(24), S(24)), t);
-                Draw.Text(g, w.Title, text, i == selected ? t.Fg : t.Sub, new RectangleF(r.X + S(40), r.Y + S(9), r.Width - S(76), S(24)), StringAlignment.Near);
-                if (w.Workspace &gt;= 0) Draw.Text(g, (w.Workspace + 1).ToString(), small, t.Sub, new RectangleF(r.Right - S(38), r.Y + S(9), S(28), S(24)), StringAlignment.Far);
-                Draw.Fill(g, p, S(8), t.Bg2);
-                AppIcons.Paint(g, w.App, new RectangleF(p.X + p.Width / 2 - S(32), p.Y + p.Height / 2 - S(32), S(64), S(64)), t);    // for windows without a preview
-            }
-    }
-
-    public void Finish(bool go)
-    {
-        if (!active) return;
-        active = false;
-        watch.Stop();
-        AppWindow w = go &amp;&amp; selected &gt;= 0 &amp;&amp; selected &lt; windows.Count ? windows[selected] : null;
-        if (w != null) c.Focus(w); else Native.SetForegroundWindow(before);
-        foreach (IntPtr id in thumbs) Native.DwmUnregisterThumbnail(id);
-        thumbs.Clear();
-        Hide();
-    }
-    protected override void Dispose(bool disposing) { if (disposing) watch.Dispose(); base.Dispose(disposing); }
-}
-
-// A shortcut written like "win+s" or "ctrl+alt+f9"
-sealed class HotKey
-{
-    public uint Mods, Vk;
-    public static HotKey Parse(string text)
-    {
-        HotKey k = new HotKey();
-        foreach (string part in text.ToLowerInvariant().Split('+'))
-        {
-            string p = part.Trim();
-            int f;
-            if (p == "win" || p == "super") k.Mods |= 8;
-            else if (p == "ctrl") k.Mods |= 2;
-            else if (p == "alt") k.Mods |= 1;
-            else if (p == "shift") k.Mods |= 4;
-            else if (k.Vk != 0) return null;
-            else if (p == "tab") k.Vk = 9;
-            else if (p == "esc") k.Vk = 0x1B;
-            else if (p.Length == 1 &amp;&amp; (p[0] &gt;= 'a' &amp;&amp; p[0] &lt;= 'z' || p[0] &gt;= '0' &amp;&amp; p[0] &lt;= '9')) k.Vk = char.ToUpperInvariant(p[0]);
-            else if (p.Length &gt; 1 &amp;&amp; p[0] == 'f' &amp;&amp; int.TryParse(p.Substring(1), out f) &amp;&amp; f &gt;= 1 &amp;&amp; f &lt;= 24) k.Vk = (uint)(0x6F + f);
-            else return null;
-        }
-        return k.Vk != 0 &amp;&amp; (k.Mods &amp; 11) != 0 ? k : null;    // a bare letter would take it from every program
-    }
-}
-
-// One or more shortcuts that are taken and given back together
-sealed class HotkeyWindow : NativeWindow, IDisposable
-{
-    readonly Action&lt;int&gt; pressed;
-    HotKey[] keys;
-    bool on;
-    public HotkeyWindow(Action&lt;int&gt; onKey, params HotKey[] list) { pressed = onKey; keys = list; CreateHandle(new CreateParams()); }
-    public bool On { get { return on; } }
-    public void Change(params HotKey[] list) { Set(false); keys = list; }
-    public void Set(bool want)
-    {
-        if (want == on) return;
-        on = want;
-        for (int i = 0; i &lt; keys.Length; i++)
-            if (!want) Native.UnregisterHotKey(Handle, i + 1);
-            else if (!Native.RegisterHotKey(Handle, i + 1, keys[i].Mods, keys[i].Vk)) { Set(false); return; }
-    }
-    protected override void WndProc(ref Message m)
-    {
-        if (m.Msg == 0x312) { pressed(m.WParam.ToInt32() - 1); return; }
-        base.WndProc(ref m);
-    }
-    public void Dispose() { Set(false); DestroyHandle(); }
-
-    // Explorer keeps Alt+Tab for itself unless it is told to use Windows' older, plain switcher. That one gives way to ours,
-    // and still works in games and when the dock isn't running. Explorer reads this when it starts, so after switching it
-    // on for the first time ours takes over at the next sign-in.
-    public static void TellExplorer(bool ours)
-    {
-        try
-        {
-            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer"))
-                if (ours) k.SetValue("AltTabSettings", 1, RegistryValueKind.DWord); else k.DeleteValue("AltTabSettings", false);
-        }
-        catch (Exception e) { DockApp.Log(e.Message); }
-    }
-}
-
-// Explorer stays the shell that games expect, but its folder windows only open with one shortcut. A folder window that
-// another program opens goes to the Files app instead. Left alone: open and save dialogs (they aren't Explorer windows),
-// Control Panel and other places Files can't show, windows that were open before, and everything when the Files app isn't
-// installed, when the shortcut couldn't be registered (there would be no way in), or when this program isn't running.
-sealed class ExplorerDoor
-{
-    readonly HashSet&lt;IntPtr&gt; allowed = new HashSet&lt;IntPtr&gt;();
-    readonly HashSet&lt;IntPtr&gt; busy = new HashSet&lt;IntPtr&gt;();
-    DateTime openUntil;
-
-    static List&lt;IntPtr&gt; Folders()
-    {
-        List&lt;IntPtr&gt; r = new List&lt;IntPtr&gt;();
-        IntPtr h = IntPtr.Zero;
-        while ((h = Native.FindWindowEx(IntPtr.Zero, h, "CabinetWClass", null)) != IntPtr.Zero &amp;&amp; r.Count &lt; 200) if (Native.IsWindowVisible(h)) r.Add(h);
-        return r;
-    }
-
-    public void AllowOpenOnes() { lock (allowed) foreach (IntPtr h in Folders()) allowed.Add(h); }
-
-    public void Open()
-    {
-        openUntil = DateTime.UtcNow.AddSeconds(10);
-        Run(delegate
-        {
-            Native.AllowSetForegroundWindow(-1);
-            // Explorer now and then refuses the first request
-            for (int i = 0; i &lt; 2; i++) { if (NewWindow()) return; Thread.Sleep(200); }
-            // This always opens Explorer itself, with the user's folder selected
-            using (Process p = Process.Start("explorer.exe", "/select,\"" + Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + "\"")) { }
-        });
-    }
-
-    // Not "explorer.exe &lt;folder&gt;": folders are set to open in the Files app, and that covers it too
-    bool NewWindow()
-    {
-        dynamic w = null;
-        try
-        {
-            w = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("C08AFD90-F2A1-11D1-8455-00A0C91F3880")));
-            w.Navigate(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-            w.Visible = true;
-            IntPtr h = new IntPtr(Convert.ToInt64(w.HWND));
-            lock (allowed) allowed.Add(h);
-            Native.SetForegroundWindow(h);
-            return true;
-        }
-        catch (COMException) { return false; }
-        finally { if (w != null) Marshal.ReleaseComObject(w); }
-    }
-
-    static void Run(Action work)
-    {
-        Thread t = new Thread((ThreadStart)delegate { try { work(); } catch (Exception e) { DockApp.Log("Explorer: " + e.Message); } });
-        t.SetApartmentState(ApartmentState.STA); t.IsBackground = true;
-        t.Start();
-    }
-
-    public void Check()
-    {
-        List&lt;IntPtr&gt; open = Folders();
-        lock (allowed)
-        {
-            allowed.RemoveWhere(delegate(IntPtr h) { return !Native.IsWindow(h); });
-            busy.RemoveWhere(delegate(IntPtr h) { return !Native.IsWindow(h); });
-            foreach (IntPtr h in open)
-            {
-                if (allowed.Contains(h) || busy.Contains(h)) continue;
-                if (DateTime.UtcNow &lt; openUntil || !File.Exists(AppRef.FilesExe)) { allowed.Add(h); continue; }
-                busy.Add(h);
-                IntPtr folder = h;
-                Native.ShowWindowAsync(h, 0);
-                Run(delegate { SendToFiles(folder); });
-            }
-        }
-    }
-
-    void SendToFiles(IntPtr h)
-    {
-        string path = null;
-        try
-        {
-            // Explorer can take a while to say what the window shows. Don't keep it hidden that long: it may be Control Panel.
-            Stopwatch wait = Stopwatch.StartNew();
-            bool back = false;
-            while ((path = PathOf(h)) == null &amp;&amp; wait.ElapsedMilliseconds &lt; 8000 &amp;&amp; Native.IsWindow(h))
-            {
-                if (!back &amp;&amp; wait.ElapsedMilliseconds &gt; 1500) { back = true; Native.ShowWindowAsync(h, 5); }
-                Thread.Sleep(100);
-            }
-            // Home and This PC are Files' own start page
-            bool home = path != null &amp;&amp; (path.StartsWith("::{20D04FE0", StringComparison.OrdinalIgnoreCase) || path.StartsWith("::{F874310E", StringComparison.OrdinalIgnoreCase)) &amp;&amp; path.IndexOf('\\') &lt; 0;
-            if (home || (path != null &amp;&amp; Directory.Exists(path)))
-            {
-                string arg = home ? "" : "\"" + (path.EndsWith("\\") ? path + "." : path) + "\"";
-                using (Process p = Process.Start(new ProcessStartInfo(AppRef.FilesExe, arg) { UseShellExecute = true })) { }
-                Native.PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero);
-                return;
-            }
-        }
-        catch (Exception e) { DockApp.Log("Explorer to Files: " + e.Message); }
-        lock (allowed) allowed.Add(h);
-        Native.ShowWindowAsync(h, 5);
-        Native.SetForegroundWindow(h);
-    }
-
-    static string PathOf(IntPtr h)
-    {
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-        try
-        {
-            dynamic windows = shell.Windows();
-            for (int i = 0; i &lt; windows.Count; i++)
-                try { dynamic w = windows.Item(i); if (w != null &amp;&amp; Convert.ToInt64(w.HWND) == h.ToInt64()) return w.Document.Folder.Self.Path; }
-                catch (Exception) { }    // still opening, or just closed
-            return null;
-        }
-        finally { Marshal.ReleaseComObject(shell); }
-    }
-}
-
-sealed class DockController : ApplicationContext
-{
-    static readonly string[] VideoApps = { "chrome", "msedge", "firefox", "brave", "zen", "vivaldi", "opera", "vlc", "mpv", "mpc-hc64", "spotify" };
-    readonly EventWaitHandle reloadEv, quitEv, settingsEv;
-    readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-    readonly List&lt;DockForm&gt; docks = new List&lt;DockForm&gt;();
-    readonly string scriptsDir = Path.GetDirectoryName(Application.ExecutablePath);
-    readonly SwitcherForm switcher;
-    readonly HotkeyWindow hotkeys, explorerKey;
-    readonly ExplorerDoor door = new ExplorerDoor();
-    WidgetsForm widgets;
-    SettingsForm form;
-    List&lt;AppRef&gt; pins;
-    volatile bool displayChanged;
-    string themeStamp = "", explorerKeyNow;
-    int tick;
-    bool quiet;
-
-    public DockSettings Settings;
-    public DockTheme Theme;
-    public int ThemeVersion;
-    public readonly WindowList List = new WindowList();
-    public readonly NowPlaying Media = new NowPlaying();
-    public List&lt;DockItem&gt; Items = new List&lt;DockItem&gt;();
-
-    public DockController(DockSettings settings, EventWaitHandle reload, EventWaitHandle quit, EventWaitHandle window)
-    {
-        Settings = settings; reloadEv = reload; quitEv = quit; settingsEv = window;
-        pins = Pins.Load();
-        CheckTheme();
-        switcher = new SwitcherForm(this);
-        hotkeys = new HotkeyWindow(delegate(int i) { switcher.Step(i == 1); }, HotKey.Parse("alt+tab"), HotKey.Parse("alt+shift+tab"));
-        explorerKey = new HotkeyWindow(delegate { door.Open(); }, HotKey.Parse(settings.Get("explorer-key")));
-        door.AllowOpenOnes();
-        SystemEvents.DisplaySettingsChanged += OnDisplay;
-        Apply(true);
-        timer.Interval = 80;
-        timer.Tick += delegate { Tick(); };
-        timer.Start();
-    }
-
-    void OnDisplay(object s, EventArgs e) { displayChanged = true; }
-
-    void Tick()
-    {
-        tick++;
-        if (quitEv.WaitOne(0)) { ExitThread(); return; }
-        if (reloadEv.WaitOne(0)) { Settings = DockSettings.Load(); pins = Pins.Load(); Apply(false); if (form != null) form.Sync(); }
-        if (settingsEv.WaitOne(0)) OpenSettings(null);
-        if (displayChanged) { displayChanged = false; Apply(true); }
-
-        // While a game has the screen: look once in a while whether it is over, and do nothing else
-        if (tick % (quiet ? 12 : 4) == 0)
-        {
-            List.Refresh();
-            SetQuiet(IsGameTime());
-            if (!quiet) UpdateItems();
-        }
-        if (quiet) return;
-        if (tick % 60 == 0) TakeKeys();
-        if (explorerKey.On) door.Check(); else if (tick % 12 == 0) door.AllowOpenOnes();
-        if (tick % 12 == 0 &amp;&amp; CheckTheme()) { foreach (DockForm d in docks) d.Redraw(); if (form != null) form.Sync(); }
-        if (tick % 36 == 0 &amp;&amp; widgets != null) widgets.Refresh(false);
-        Point mouse = Cursor.Position;
-        bool button = Native.Down(1) || Native.Down(2);
-        foreach (DockForm d in docks) d.Check(mouse, button);
-    }
-
-    // A game, not a full-screen video: something is full screen and it isn't a browser or player
-    bool IsGameTime()
-    {
-        if (List.Shield || List.SetupRunning) return true;
-        int s;
-        bool busy = Native.SHQueryUserNotificationState(out s) == 0 &amp;&amp; (s == 2 || s == 3);
-        IntPtr fg = Native.GetForegroundWindow();
-        AppWindow w = List.Windows.Find(delegate(AppWindow x) { return x.Handle == fg; });
-        // Windows doesn't always notice a borderless game, so also look at the window in front
-        if (!busy &amp;&amp; (w == null || !w.FullScreen)) return false;
-        return w == null || Array.IndexOf(VideoApps, Path.GetFileNameWithoutExtension(w.App.Key)) &lt; 0;
-    }
-
-    void SetQuiet(bool on)
-    {
-        if (on == quiet) return;
-        quiet = on;
-        TakeKeys();
-        if (on)
-        {
-            switcher.Finish(false);
-            foreach (DockForm d in docks) d.HideNow();
-            if (widgets != null) widgets.Hide();
-        }
-        else if (widgets != null) widgets.Refresh(true);
-    }
-
-    // Changes what is there where it can, so nothing blinks while you move a slider. New windows when the screens changed.
-    void Apply(bool anew)
-    {
-        if (Settings.AllOff &amp;&amp; form == null) { HotkeyWindow.TellExplorer(false); ExitThread(); return; }
-        themeStamp = ""; CheckTheme();
-        List&lt;Screen&gt; screens = Settings.On("dock") ? Screens() : new List&lt;Screen&gt;();
-        anew |= screens.Count != docks.Count;
-        for (int i = 0; !anew &amp;&amp; i &lt; screens.Count; i++) anew = !screens[i].Equals(docks[i].Screen);
-        List.Refresh();
-        if (anew)
-        {
-            foreach (DockForm d in docks) d.Dispose();
-            docks.Clear();
-            foreach (Screen s in screens) docks.Add(new DockForm(this, s));
-        }
-        UpdateItems();
-        foreach (DockForm d in docks) d.Restyle();
-        if (widgets != null &amp;&amp; (anew || !Settings.On("widgets"))) { widgets.Dispose(); widgets = null; }
-        if (widgets == null &amp;&amp; Settings.On("widgets")) widgets = new WidgetsForm(this);
-        if (widgets != null &amp;&amp; !quiet) widgets.Refresh(true);
-        HotkeyWindow.TellExplorer(Settings.On("switcher"));
-        string key = Settings.Get("explorer-key");
-        if (key != explorerKeyNow) { explorerKey.Change(HotKey.Parse(key)); explorerKeyNow = key; }
-        TakeKeys();
-    }
-
-    // "\\\\.\\DISPLAY2" is 2
-    public static string Number(Screen s) { return Regex.Match(s.DeviceName, "\\d+$").Value; }
-    List&lt;Screen&gt; Screens()
-    {
-        List&lt;Screen&gt; all = new List&lt;Screen&gt;(Screen.AllScreens);
-        string which = Settings.Get("screen");
-        if (which == "all") return all;
-        List&lt;Screen&gt; one = all.FindAll(delegate(Screen s) { return which == "main" ? s.Primary : Number(s) == which; });
-        return one.Count &gt; 0 ? one : all.FindAll(delegate(Screen s) { return s.Primary; });    // that one isn't connected now
-    }
-
-    public bool SettingsOpen { get { return form != null; } }
-    public void OpenSettings(string page)
-    {
-        if (form == null)
-        {
-            form = new SettingsForm(this);
-            form.FormClosed += delegate { form = null; if (Settings.AllOff) ExitThread(); };
-            form.Show();
-        }
-        if (form.WindowState == FormWindowState.Minimized) form.WindowState = FormWindowState.Normal;
-        form.Go(page);
-        form.Activate();
-        Native.SetForegroundWindow(form.Handle);
-    }
-
-    public string Time(DateTime now)
-    {
-        string h = Settings.Get("hours");
-        return h == "12" ? now.ToString("h:mm tt", System.Globalization.CultureInfo.InvariantCulture) : h == "24" ? now.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) : now.ToShortTimeString();
-    }
-
-    // Again every few seconds, for a key that another program held or that Explorer took when it restarted
-    void TakeKeys()
-    {
-        hotkeys.Set(!quiet &amp;&amp; Settings.On("switcher"));
-        explorerKey.Set(!quiet &amp;&amp; Settings.On("explorer"));
-    }
-
-    bool CheckTheme()
-    {
-        string st = "";
-        foreach (string f in new string[] { "palette.json", "current-theme" }) st += File.GetLastWriteTimeUtc(Path.Combine(DockApp.StateDir, f)).Ticks + "|";
-        if (st == themeStamp) return false;
-        themeStamp = st;
-        Theme = DockTheme.Load(scriptsDir, Settings);
-        ThemeVersion++;
-        return true;
-    }
-
-    void UpdateItems()
-    {
-        List&lt;DockItem&gt; items = new List&lt;DockItem&gt;();
-        foreach (AppRef p in pins) { DockItem i = new DockItem(); i.App = p; i.Pinned = true; items.Add(i); }
-        // Open apps keep their place instead of moving with the window order
-        foreach (DockItem old in Items)
-            if (!old.Pinned &amp;&amp; !items.Exists(delegate(DockItem x) { return x.App.Key == old.App.Key; })) { DockItem i = new DockItem(); i.App = old.App; items.Add(i); }
-        foreach (AppWindow w in List.Windows)
-        {
-            DockItem i = items.Find(delegate(DockItem x) { return x.App.Key == w.App.Key; });
-            if (i == null) { i = new DockItem(); i.App = w.App; items.Add(i); }
-            i.Windows.Add(w);
-        }
-        items.RemoveAll(delegate(DockItem i) { return !i.Pinned &amp;&amp; i.Windows.Count == 0; });
-        foreach (DockItem i in items) i.Windows.Sort(delegate(AppWindow a, AppWindow b) { return a.Handle.ToInt64().CompareTo(b.Handle.ToInt64()); });
-        Items = items;
-        Media.Update(List.Windows);
-        foreach (DockForm d in docks) d.Redraw();
-    }
-
-    public bool IsFocused(AppWindow w) { return w.Handle == Native.GetForegroundWindow(); }
-
-    public List&lt;AppRef&gt; Pinned { get { return pins; } }
-    public void SavePins() { Pins.Save(pins); UpdateItems(); }
-    public void TogglePin(AppRef a)
-    {
-        if (pins.RemoveAll(delegate(AppRef p) { return p.Key == a.Key; }) == 0) pins.Add(a);
-        PinsChanged();
-    }
-    public void AddPin(AppRef a)
-    {
-        if (!pins.Exists(delegate(AppRef p) { return p.Key == a.Key; })) pins.Add(a);
-        PinsChanged();
-    }
-    void PinsChanged() { SavePins(); if (form != null) form.Sync(); }
-
-    // To the place of another one. Not saved yet: that is for when the mouse button comes up.
-    public void MovePin(string key, string to)
-    {
-        int from = pins.FindIndex(delegate(AppRef p) { return p.Key == key; }), at = pins.FindIndex(delegate(AppRef p) { return p.Key == to; });
-        if (from &lt; 0 || at &lt; 0) return;
-        AppRef a = pins[from];
-        pins.RemoveAt(from); pins.Insert(at, a);
-        UpdateItems();
-    }
-
-    public void Change(string key, string value) { if (Settings.Set(key, value)) { Changed(true); if (form != null) form.Sync(); } }
-    public void Changed(bool save) { if (save) Settings.Save(); Apply(false); }
-
-    public void Key(byte vk) { Native.keybd_event(vk, 0, 1, UIntPtr.Zero); Native.keybd_event(vk, 0, 3, UIntPtr.Zero); }
-
-    public void RunTool(string name, string args)
-    {
-        string exe = Path.Combine(scriptsDir, "Win11 Magic Install " + name + ".exe");
-        try { using (Process p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false })) { } }
-        catch (Exception e) { DockApp.Log("Could not start " + exe + ": " + e.Message); }
-    }
-
-    public void Focus(AppWindow w)
-    {
-        Native.AllowSetForegroundWindow(-1);
-        if (w.OtherWorkspace)    // only the window manager can bring its workspace back
-        {
-            string command = "focus-window " + w.Handle.ToInt64();
-            ThreadPool.QueueUserWorkItem(delegate { Send(command); });
-            return;
-        }
-        if (Native.IsIconic(w.Handle)) Native.ShowWindowAsync(w.Handle, 9);
-        if (!Native.SetForegroundWindow(w.Handle)) Native.SwitchToThisWindow(w.Handle, true);
-    }
-
-    static void Send(string command)
-    {
-        try
-        {
-            using (NamedPipeClientStream p = new NamedPipeClientStream(".", "Win11MagicWM", PipeDirection.InOut))
-            {
-                p.Connect(500);
-                byte[] b = Encoding.UTF8.GetBytes(command);
-                p.Write(b, 0, b.Length);
-                p.Flush();
-                p.Read(new byte[256], 0, 256);
-            }
-        }
-        catch (Exception e) { DockApp.Log(command + ": " + e.Message); }
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            SystemEvents.DisplaySettingsChanged -= OnDisplay;
-            if (form != null) form.Dispose();
-            timer.Dispose(); hotkeys.Dispose(); explorerKey.Dispose(); switcher.Dispose();
-            foreach (DockForm d in docks) d.Dispose();
-            docks.Clear();
-            if (widgets != null) { widgets.Dispose(); widgets = null; }
-        }
-        base.Dispose(disposing);
-    }
-}
-</File>
     <File path="C:\Windows\Setup\Scripts\QuickSettings.cs">// QuickSettings.cs - unified, theme-matched Control Center popup for Win11 Magic Install.
 // Integrates Wi-Fi network picker, Bluetooth devices, live Notifications feed, DND, Audio,
 // Brightness, Performance mode, Theme switcher, and Power actions into one bar-anchored menu.
@@ -13822,7 +11213,7 @@ sealed class ShellController : ApplicationContext
             if (launchEv.WaitOne(0)) { DrainLaunchQueue(); }
             if (reloadEv.WaitOne(0))
             {
-                LoadThemeAndWallpaper(true);
+                LoadThemeAndWallpaper(false);    // reads the picture again only when it is another one
                 RedrawCanvases();
                 return;
             }
@@ -19916,12 +17307,25 @@ function Update-FromZip {
     }
     $source = Get-ChildItem -LiteralPath $src -Recurse -Filter 'Apply-Update.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $source) { return "$($pick.Name) is an older build without the quick update. Use Run setup again." }
+    # An older build than the one on this PC: only when you say so
+    $extra = ''; $new = $null; $have = $null
+    $cmdFile = Join-Path (Split-Path -Parent $source.DirectoryName) 'autowipe.cmd'
+    if ((Test-Path -LiteralPath $cmdFile) -and [IO.File]::ReadAllText($cmdFile) -match '(?m)^set "AWVER=(\d+(\.\d+){1,3})"') { $new = [version]$Matches[1] }
+    if ($new -and (Test-Path "$S\version.txt") -and [version]::TryParse(([IO.File]::ReadAllText("$S\version.txt")).Trim(), [ref]$have) -and $new -lt $have) {
+        $rows = @((Blank), (Row @((Seg "  $($pick.Name) is older than what this PC has." "$B1$cHi"), (Seg '' $B0))), (Blank),
+            (Row @((Seg "  It is version $new. This PC has $have." $cFg))),
+            (Row @((Seg '  Going back removes the fixes made since then.' $cWarn))))
+        if (-not (Ask 'Put an older version on this PC' $rows "Yes, go back to $new")) { return 'Nothing changed.' }
+        if (Select-String -LiteralPath $source.FullName -Pattern 'AllowOlder' -SimpleMatch -Quiet) { $extra = ' -AllowOlder' }
+    }
     $started = Get-Date
     $script:busyText = 'Updating this PC (about 20 seconds)...'
-    if (-not (Run-Hidden $source.FullName "-Source `"$($source.DirectoryName)`"" -Admin)) { return 'The update needs the admin prompt. Nothing changed.' }
+    if (-not (Run-Hidden $source.FullName "-Source `"$($source.DirectoryName)`"$extra" -Admin)) { return 'The update needs the admin prompt. Nothing changed.' }
     $done = "$S\update-desktop.done"
     $r = if ((Test-Path $done) -and (Get-Item $done).LastWriteTime -ge $started) { (Get-Content $done -Raw).Trim() } else { 'no result (see update-desktop.log)' }
-    if ($r -eq 'ok') { 'Updated: keys, bar, borders and settings are the new ones.' } else { "Updated, with $r" }
+    if ($r -eq 'ok') { 'Updated: keys, bar, borders and settings are the new ones.' }
+    elseif ($r -like 'not updated*') { "This PC was $r" }
+    else { "Updated, with $r" }
 }
 
 function Run-SetupAgain {
@@ -21693,6 +19097,7 @@ if ($haveKey) { 'Weather is on.' } else { 'No weather key yet, so the weather is
 #   SetupUI.cs       -&gt; Win11 Magic Install Setup.exe    (the setup progress window)
 #   Menu.cs          -&gt; Win11 Magic Install Menu.exe     (the Omarchy system menu on Super+Alt+Space)
 #   ThemeMenu.cs     -&gt; Win11 Magic Install Themes.exe   (the theme dropdown under the bar's palette icon)
+#   ThemeSwitch.cs   -&gt; Win11 Magic Install ThemeSwitch.exe (changes the theme on everything you can see)
 #   FullscreenKey.cs -&gt; Win11 Magic Install F11.exe      (the fullscreen hotkey helper)
 #   Launcher.cs      -&gt; Win11 Magic Install Launcher.exe (the native app launcher on Super+Space / Super tap)
 #   Keybinds.cs      -&gt; Win11 Magic Install Keybinds.exe (the searchable keybindings menu on Super+K)
@@ -21712,6 +19117,7 @@ $targets = @(
     @{ Src = 'SetupUI.cs';       Out = 'Win11 Magic Install Setup.exe';    Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.DirectoryServices.AccountManagement.dll') },
     @{ Src = 'Menu.cs';          Out = 'Win11 Magic Install Menu.exe';     Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'ThemeMenu.cs';     Out = 'Win11 Magic Install Themes.exe';   Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+    @{ Src = 'ThemeSwitch.cs';   Out = 'Win11 Magic Install ThemeSwitch.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'FullscreenKey.cs'; Out = 'Win11 Magic Install F11.exe';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Launcher.cs';      Out = 'Win11 Magic Install Launcher.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Keybinds.cs';      Out = 'Win11 Magic Install Keybinds.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
@@ -22328,6 +19734,14 @@ class MenuForm : Form
 
     void RunHeadlessPs(string script, string args)
     {
+        // Theme and wallpaper changes have their own program, which doesn't have to start PowerShell first
+        string fast = Path.Combine(scriptsDir, "Win11 Magic Install ThemeSwitch.exe");
+        bool next = script == "Next-Wallpaper.ps1";
+        if ((next || script == "Set-Theme.ps1") &amp;&amp; File.Exists(fast))
+        {
+            Process.Start(new ProcessStartInfo(fast, next ? "-Next" : args) { UseShellExecute = false, CreateNoWindow = true });
+            return;
+        }
         string path = Path.IsPathRooted(script) ? script : Path.Combine(scriptsDir, script);
         string ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + path + "\""
             + (string.IsNullOrEmpty(args) ? "" : (" " + args));
@@ -22648,7 +20062,8 @@ $failed | ForEach-Object { "PROBLEM: $_" }
 # configures crash-proof MKV + auto-remux to MP4, 60s Replay Buffer (512 MB cap), 48 kHz audio + RNNoise mic
 # suppression, and a clean 3-scene starter collection (Gaming / Desktop / BRB).
 # Applied once via marker so user tweaks in OBS are preserved afterwards (pass -Force to re-apply).
-# -Upgrade: only swaps CPU encoding for the graphics card's, when its driver arrived after the first run and OBS is untouched.
+# -Upgrade: for a PC that already has these settings. Repairs the start-up error of older versions, and swaps CPU encoding
+# for the graphics card's when its driver arrived after the first run. Scenes and everything you changed stay as they are.
 param([switch]$Force, [switch]$Upgrade)
 $ErrorActionPreference = 'Continue'
 
@@ -22659,11 +20074,55 @@ $obsExe = @(
 
 $obsDir = Join-Path $env:APPDATA 'obs-studio'
 $marker = Join-Path $obsDir '.win11magic-obs-defaults'
+$cpuStream = '{"bitrate":6000,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CBR"}'
+$cpuRec    = '{"crf":20,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CRF"}'
+
+# Up to 2.9.18 this script wrote global.ini as OBS 30's. OBS 31 and later then want to turn it into user.ini, find the
+# user.ini written here and stop with "Unable to migrate global configuration" at every start. This says that it's done.
+# Nothing else in the file changes, and a copy of it is kept. Returns $true when it changed something.
+function Repair-ObsGlobalIni([string]$dir) {
+    $g = Join-Path $dir 'global.ini'
+    if (-not (Test-Path -LiteralPath $g) -or -not (Test-Path -LiteralPath (Join-Path $dir 'user.ini'))) { return $false }
+    $bytes = [IO.File]::ReadAllBytes($g)
+    $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF     # OBS writes one
+    $text = [IO.File]::ReadAllText($g)
+    $general = [regex]::Match($text, '(?ms)^\[General\][ \t]*\r?\n(?&lt;body&gt;.*?)(?=^\[|\z)')
+    if (-not $general.Success) { return $false }
+    $body = $general.Groups['body']
+    $last = [regex]::Match($body.Value, '(?m)^LastVersion=(\d+)')
+    if (-not $last.Success -or [int64]$last.Groups[1].Value -ge 520093696) { return $false }      # 31.0.0
+    if ($body.Value -match '(?mi)^Pre31Migrated=(true|1)\s*$') { return $false }
+    $rest = [regex]::Replace($body.Value, '(?mi)^Pre31Migrated=.*(\r?\n|\z)', '')
+    Copy-Item -LiteralPath $g -Destination "$g.before-repair" -Force -ErrorAction Stop
+    $text = $text.Substring(0, $body.Index) + "Pre31Migrated=true`r`n" + $rest + $text.Substring($body.Index + $body.Length)
+    [IO.File]::WriteAllText($g, $text, (New-Object System.Text.UTF8Encoding($bom)))
+    $true
+}
+# Is the profile still using the CPU encoding this script chose? Settings you saved in OBS look different, and stay.
+function Test-CpuProfile([string]$dir) {
+    $ini = Join-Path $dir 'basic.ini'; $st = Join-Path $dir 'streamEncoder.json'; $re = Join-Path $dir 'recordEncoder.json'
+    foreach ($f in $ini, $st, $re) { if (-not (Test-Path -LiteralPath $f)) { return $false } }
+    $text = [IO.File]::ReadAllText($ini)
+    $text -match '(?m)^Encoder=obs_x264\s*$' -and $text -match '(?m)^RecEncoder=obs_x264\s*$' -and
+        [IO.File]::ReadAllText($st).Trim() -eq $cpuStream -and [IO.File]::ReadAllText($re).Trim() -eq $cpuRec
+}
+# The best graphics card for encoding, from the names Windows gives. A real Intel Arc card comes before the small AMD
+# graphics inside a Ryzen: OBS draws on the card the monitor is on, and the encoder has to be on the same one.
+function Get-GpuVendor([string[]]$names) {
+    $all = ($names -join ' ').ToUpperInvariant()
+    if ($all -match 'NVIDIA|GEFORCE|RTX|GTX|QUADRO') { return 'nvidia' }
+    if ($all -match '\bARC\b' -and $all -notmatch 'RADEON(\(TM\))? (RX|PRO)') { return 'intel' }
+    if ($all -match 'AMD|RADEON') { return 'amd' }
+    if ($all -match 'INTEL|\bARC\b|IRIS|UHD') { return 'intel' }
+    'cpu'
+}
+
 if ($Upgrade) {
-    $ini = Join-Path $obsDir 'basic\profiles\MagicStream\basic.ini'
-    if (-not (Test-Path $marker) -or -not (Test-Path $ini) -or (Get-Content $marker -Raw) -notmatch 'GPU=cpu') { exit 0 }
-    if ((Get-Item $ini).LastWriteTime -gt (Get-Item $marker).LastWriteTime.AddSeconds(5)) { exit 0 }     # changed since: yours now
-    if (Get-Process obs64 -ErrorAction SilentlyContinue) { exit 0 }
+    if (-not (Test-Path $marker)) { exit 0 }
+    # OBS writes its settings back when it closes, so a repair made while it's open would be lost
+    if (Get-Process obs64 -ErrorAction SilentlyContinue) { Write-Host '  OBS is open: its settings are checked at the next update'; exit 0 }
+    if (Repair-ObsGlobalIni $obsDir) { Write-Host '  OBS: repaired the "Unable to migrate global configuration" error (the old file is global.ini.before-repair)' }
+    if ((Get-Content $marker -Raw) -notmatch 'GPU=cpu' -or -not (Test-CpuProfile (Join-Path $obsDir 'basic\profiles\MagicStream'))) { exit 0 }
 }
 elseif (-not $Force -and (Test-Path $marker)) { exit 0 }
 
@@ -22676,11 +20135,7 @@ New-Item -ItemType Directory -Force -Path $recDir | Out-Null
 # Detect discrete / best hardware encoder GPU
 $gpuVendor = 'cpu'
 try {
-    $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.AdapterCompatibility)" })
-    $allGpu = ($gpus -join ' ').ToUpperInvariant()
-    if ($allGpu -match 'NVIDIA|GEFORCE|RTX|GTX|QUADRO') { $gpuVendor = 'nvidia' }
-    elseif ($allGpu -match 'AMD|RADEON') { $gpuVendor = 'amd' }
-    elseif ($allGpu -match 'INTEL|ARC|IRIS|UHD') { $gpuVendor = 'intel' }
+    $gpuVendor = Get-GpuVendor @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.AdapterCompatibility)" })
 } catch { }
 
 if ($Upgrade -and $gpuVendor -eq 'cpu') { exit 0 }
@@ -22707,9 +20162,24 @@ switch ($gpuVendor) {
     default {
         $streamEnc = 'obs_x264'
         $recEnc    = 'obs_x264'
-        $streamJson = '{"bitrate":6000,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CBR"}'
-        $recJson    = '{"crf":20,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CRF"}'
+        $streamJson = $cpuStream
+        $recJson    = $cpuRec
     }
+}
+
+if ($Upgrade) {
+    # Only the encoder changes: the profile's other settings and the scenes may be yours by now
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $profDir = Join-Path $obsDir 'basic\profiles\MagicStream'; $ini = Join-Path $profDir 'basic.ini'
+    $text = [IO.File]::ReadAllText($ini)
+    $text = [regex]::Replace($text, '(?m)^Encoder=obs_x264(?=\s*$)', "Encoder=$streamEnc")
+    $text = [regex]::Replace($text, '(?m)^RecEncoder=obs_x264(?=\s*$)', "RecEncoder=$recEnc")
+    [IO.File]::WriteAllText((Join-Path $profDir 'streamEncoder.json'), $streamJson + "`r`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $profDir 'recordEncoder.json'), $recJson + "`r`n", $utf8)
+    [IO.File]::WriteAllText($ini, $text, $utf8)
+    Set-Content $marker ((Get-Content $marker -Raw).Trim() -replace 'GPU=cpu', "GPU=$gpuVendor")
+    Write-Host "  OBS records and streams with the graphics card now ($recEnc)"
+    exit 0
 }
 
 # Detect primary monitor resolution for Base Canvas -&gt; 1080p60 Output
@@ -22742,7 +20212,8 @@ $globalIni = @"
 FirstRun=true
 EnableAutoUpdates=false
 PreReleases=false
-LastVersion=503316480
+LastVersion=520093696
+Pre31Migrated=true
 ConfirmOnExit=false
 
 [BasicWindow]
@@ -23243,7 +20714,7 @@ class ThemeForm : Form
             CloseMenu();
             return;
         }
-        string ps;
+        string ps, fast = null;       // fast: the same thing for ThemeSwitch.exe, which doesn't have to start PowerShell first
         if (r.Key == "#match")
         {
             // Switch it over and recolour straight away, keeping the wallpaper that's on screen
@@ -23255,17 +20726,24 @@ class ThemeForm : Form
             }
             catch { }
             ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Set-Theme.ps1") + "\" -KeepWallpaper -NoSpotify";
+            fast = "-KeepWallpaper -NoSpotify";
         }
         else if (r.Key == "#signalrgb")
         {
             ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Sync-SignalRGB.ps1") + (signalRgbSync ? "\" -Disable" : "\" -Enable");
         }
-        else ps = r.Action
+        else
+        {
+            fast = r.Action ? "-Next" : r.Key;
+            ps = r.Action
             ? "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Next-Wallpaper.ps1") + "\""
             : "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Set-Theme.ps1") + "\" " + r.Key;
+        }
+        string exe = Path.Combine(scripts, "Win11 Magic Install ThemeSwitch.exe");
+        bool direct = fast != null &amp;&amp; File.Exists(exe);
         try
         {
-            var psi = new ProcessStartInfo("conhost.exe", ps) { UseShellExecute = false, CreateNoWindow = true };
+            var psi = new ProcessStartInfo(direct ? exe : "conhost.exe", direct ? fast : ps) { UseShellExecute = false, CreateNoWindow = true };
             Process.Start(psi);
         }
         catch (Exception ex) { MessageBox.Show(r.Name + ": " + ex.Message, "Themes"); }
@@ -23418,46 +20896,11 @@ foreach ($j in @($jobs)) {
 $got
 </File>
     <File path="C:\Windows\Setup\Scripts\Next-Wallpaper.ps1"># Next-Wallpaper.ps1 - the theme dropdown's "Next wallpaper": shows the next of the current theme's
-# wallpapers (Pictures\Wallpapers\&lt;theme&gt;-*) on the desktop, the lock screen and the sign-in screen.
-$ErrorActionPreference = 'Continue'
-$state = Join-Path $env:USERPROFILE '.config\desktop-theme'
-$theme = (Get-Content (Join-Path $state 'current-theme') -ErrorAction SilentlyContinue | Select-Object -First 1)
-if (-not $theme) { $theme = 'nord' }
-$dir = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Wallpapers'
-# "catppuccin-*" must not pick up "catppuccin-latte-*": skip files of themes whose name starts with this one's
-$longer = @((Get-Content (Join-Path $PSScriptRoot 'themes.json') -Raw | ConvertFrom-Json).PSObject.Properties.Name | Where-Object { $_ -like "$theme-*" })
-function Mine($f) { $f.Name -like "$theme-*" -and $f.Extension -match '^\.(png|jpe?g)$' -and -not ($longer | Where-Object { $f.Name -like "$_-*" }) }
-$walls = @(Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object { Mine $_ } | Sort-Object Name)
-if ($walls.Count -eq 0) {
-    &amp; (Join-Path $PSScriptRoot 'Get-Wallpapers.ps1') $theme | Out-Null
-    $walls = @(Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object { Mine $_ } | Sort-Object Name)
-}
-$gen = Join-Path $dir "theme-$theme.png"
-if (Test-Path $gen) { $walls += Get-Item $gen }      # the one made in the theme's colours is in the rotation too
-if ($walls.Count -eq 0) { return }
-$now = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallPaper -ErrorAction SilentlyContinue).WallPaper
-$i = [Array]::FindIndex([string[]]@($walls.FullName), [Predicate[string]] { param($p) $p -eq $now })
-$wall = $walls[($i + 1) % $walls.Count].FullName
-Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
-Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
-if (-not ('Wall.Native' -as [type])) {
-    Add-Type -Namespace Wall -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d);'
-}
-[Wall.Native]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
-try { $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicShellReload'); [void]$ev.Set(); $ev.Dispose() } catch { }
-try {
-    Add-Type -AssemblyName System.Runtime.WindowsRuntime
-    $asTaskOp = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
-    $asTaskAct = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
-    [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-    [void][Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
-    $fileTask = $asTaskOp.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($wall)))
-    [void]$fileTask.Wait(15000)
-    $setTask = $asTaskAct.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
-    [void]$setTask.Wait(15000)
-} catch { }
+# wallpapers (Pictures\Wallpapers\&lt;theme&gt;-*) on the desktop, the lock screen and the sign-in screen, and recolours to match.
+# The work is in ThemeSwitch.cs; programs that can should run "Win11 Magic Install ThemeSwitch.exe" -Next directly.
+$exe = Join-Path $PSScriptRoot 'Win11 Magic Install ThemeSwitch.exe'
+if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '-Next' -Wait }
+else { &amp; (Join-Path $PSScriptRoot 'Set-Theme.ps1') -Next -NoSpotify }
 </File>
     <File path="C:\Windows\Setup\Scripts\Finish-Later.ps1"># Finish-Later.ps1 - the rest of setup, after the restart, hidden, while you use the PC.
 # firstlogon.ps1 only waits for what the desktop needs, so the first restart comes after a few minutes.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.9.20 — A Dock You Can Change, and One Shortcut for Explorer
+## 2.9.21 — A Dock You Can Change, and One Shortcut for Explorer
 
 - **Dock settings (`Dock.cs`):** right-click the dock, or System menu > Style > Dock, Alt+Tab & widgets. Changes show at once, and updates keep them.
 - **Apps:** add programs, files, folders and websites, or drop them on the dock. Drag to change the order, and give each its own name and icon.
@@ -12,6 +12,24 @@
 - **Left alone:** open and save dialogs, Control Panel and other places Files can't show, and windows that were already open. Explorer keeps running underneath, as games expect.
 - **No lock-out:** nothing is redirected when the Files app is missing, another program holds the shortcut, the dock isn't running or a game is full screen. Ctrl+Esc still opens the Start menu.
 - **Clicking the screenshot pop-up (`Capture.cs`)** opens the Files app.
+
+## 2.9.20 — Themes Change in Well Under a Second
+
+- **Theme and wallpaper changes show almost at once (`ThemeSwitch.cs`):** the bar, borders, dock, wallpaper and Windows colours change first. On Windows test machines the bar took 1.7 to 5.9 seconds before and 0.1 to 0.8 now, with the same colours.
+- **Slow programs no longer hold up the rest (`Set-Theme.ps1`):** Windows Terminal, Flow Launcher, the lock screen and Spotify follow in the background. Pick another theme meanwhile and the newest one wins.
+- **Spotify keeps playing:** a theme change no longer restarts it. Its new colours show the next time you open it.
+- **Flow Launcher only restarts when its look changed.**
+- **The bar no longer misses a theme** when another program is reading its colour file at that moment.
+- **Timings** of every change are in `~\.config\desktop-theme\theme-switch.log`.
+- **New test:** `scripts/test-theme-switch.ps1` changes themes for real on Windows and fails when it gets slow.
+
+## 2.9.19 — OBS Opens Without an Error, and Disk Layouts Try Again
+
+- **Formatting the drive (`app/autowipe.cmd`):** when one disk layout fails and the next one starts, Windows can still be holding the drive letters. It then refused the new layout with "The specified drive letter is not free to be assigned". The letters are now freed and the same layout runs once more.
+- **OBS opens without an error (`app/source/Setup-OBS.ps1`):** setup wrote OBS's settings as version 30's, so OBS 31 and later said "Unable to migrate global configuration - user configuration file already exists" at every start. New installs no longer cause it, and a quick update repairs a PC that has it. Your scenes and settings stay as they are.
+- **OBS uses the graphics card after a quick update too:** when the card's driver wasn't in yet during setup, OBS was left on the slower CPU encoding. It now moves to the card, unless you changed the encoder yourself. An Intel Arc card is also chosen before the small AMD graphics inside a Ryzen.
+- **A quick update refuses an older version (`app/source/Apply-Update.ps1`):** it says which version the PC has and changes nothing. `-AllowOlder` puts the older one on anyway, and the menu asks first.
+- **Two updates can't run at once:** the second one stops and says so, instead of leaving a mix of both. An update that crashed doesn't block the next one.
 
 ## 2.9.18 — Windows Stay Where You Left Them
 

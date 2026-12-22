@@ -1,12 +1,14 @@
 # Runs the four disk layouts in app\autowipe.cmd through the real diskpart and format, on a new virtual disk file.
-# Needs administrator rights and the letters S: and W: free. CI only: it stops anywhere else unless you pass -Force.
+# Needs administrator rights and the letters S:, W: and X: free. CI only: it stops anywhere else unless you pass -Force.
 param([switch]$Force)
 $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS -and -not $Force) { throw 'This runs real diskpart commands (on a virtual disk). Pass -Force to run it here.' }
-foreach ($d in 'S', 'W') { if (Test-Path "${d}:\") { throw "Drive letter ${d}: is in use; the test needs it." } }
+foreach ($d in 'S', 'W', 'X') { if (Test-Path "${d}:\") { throw "Drive letter ${d}: is in use; the test needs it." } }
 $src = [IO.File]::ReadAllText("$PSScriptRoot\..\app\autowipe.cmd")
 $vhd = "$env:TEMP\autowipe-test-$PID.vhdx"
 $txt = "$env:TEMP\autowipe-test-$PID.txt"
+$x = "$env:TEMP\autowipe-test-$PID-x"      # stands in for Windows PE's X:
+New-Item -ItemType Directory -Force $x | Out-Null; subst X: $x
 
 function Invoke-Diskpart([string]$Text) {
     [IO.File]::WriteAllText($txt, $Text)
@@ -18,6 +20,18 @@ function Get-Block([string]$File, [string]$Clean) {
     $m = [regex]::Match($src, "(?s)\r\n\(\r\n((?:echo [^\r\n]*\r\n)+)\)> X:\\$([regex]::Escape($File))")
     if (-not $m.Success) { throw "autowipe.cmd has no block that writes $File" }
     ($m.Groups[1].Value -replace '(?m)^echo ', '').Replace('%TARGET%', "$n").Replace('%SL%', 'S').Replace('%WL%', 'W').Replace('%CLEAN%', $Clean)
+}
+# runs a layout through autowipe.cmd's own :layout, so its retry when a drive letter is still in use is tested too
+function Invoke-Layout([string]$Text) {
+    [IO.File]::WriteAllText("$x\layout.txt", $Text)
+    $m = [regex]::Match($src, '(?s)\r\n(:layout\r\n.*?)\r\nrem ---- format both partitions')
+    if (-not $m.Success) { throw 'autowipe.cmd has no :layout' }
+    [IO.File]::WriteAllText("$x\run.cmd", "@echo off`r`nsetlocal EnableExtensions EnableDelayedExpansion`r`nset `"LOG=X:\log.txt`"`r`nset `"SL=S`"`r`nset `"WL=W`"`r`ncall :layout X:\layout.txt `"layout`"`r`nif defined LY exit 0`r`nexit !LE!`r`n" + $m.Groups[1].Value)
+    Remove-Item "$x\log.txt" -ErrorAction SilentlyContinue
+    cmd /d /c X:\run.cmd
+    $script:code = $LASTEXITCODE
+    $script:out = [IO.File]::ReadAllText("$x\log.txt")
+    if ($out -match 'the same layout runs again') { Write-Host '      a drive letter was still in use; the layout ran again' }
 }
 function Format-Drive([string]$Letter, [string]$Arguments) {
     cmd /c "format ${Letter}: $Arguments <nul >`"$txt.out`" 2>&1"
@@ -36,7 +50,7 @@ try {
     # 5 = layout 4 formatted by w11m-fat32.exe
     foreach ($i in 1..5) {
         $why = @()
-        Invoke-Diskpart (Get-Block "aw-lay$([Math]::Min($i, 4)).txt" $(if ($i -eq 1) { 'rem blank drive, nothing to clean' } else { 'clean' }))
+        Invoke-Layout (Get-Block "aw-lay$([Math]::Min($i, 4)).txt" $(if ($i -eq 1) { 'rem blank drive, nothing to clean' } else { 'clean' }))
         if ($code) { $why += "diskpart ended with $code" }
         if ($i -ge 3) {
             if ($i -eq 5) {
@@ -77,6 +91,8 @@ try {
     }
 } finally {
     Invoke-Diskpart "select vdisk file=`"$vhd`"`r`ndetach vdisk`r`n"
+    subst X: /d
+    Remove-Item $x -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item $vhd, $txt, "$txt.out", "$txt.big" -Force -ErrorAction SilentlyContinue
 }
 if ($failed) { exit 1 }

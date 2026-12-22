@@ -43,7 +43,8 @@ function Invoke-Case([string]$Faults, [string[]]$Target, [string]$Cmd, [string]$
         if (-not $p.HasExited) { taskkill /t /f /pid $p.Id | Out-Null; throw 'autowipe.cmd did not finish' }
         $read = { param($f) if (Test-Path $f) { [IO.File]::ReadAllText($f) } else { '' } }
         [pscustomobject]@{ Status = & $read X:\aw-status.txt; Log = & $read X:\autowipe.log; StickLog = & $read G:\autowipe-last.log
-            Report = & $read G:\autowipe-error.txt; Calls = & $read "$root\calls.txt"; Stderr = & $read X:\aw-stderr.txt }
+            Report = & $read G:\autowipe-error.txt; Calls = & $read "$root\calls.txt"; Stderr = & $read X:\aw-stderr.txt
+            Version = (& $read W:\Windows\Setup\Scripts\version.txt).Trim() }
     } finally {
         Pop-Location; $env:Path = $oldPath
         foreach ($d in 'S', 'W', 'G', 'X') { if (Test-Path "${d}:\") { subst "${d}:" /d } }
@@ -64,6 +65,7 @@ $cases = @(
     @{ N = 'blank drive'; F = 'blank'; Want = 'DONE'; Log = 'blank - no partitions' }
     @{ N = 'blank drive, clean refused'; F = 'blank,cleanfail'; Want = 'DONE'; Log = 'Layout 1' }
     @{ N = 'EFI format needs layout 2'; F = 'blank,efifail1'; Want = 'DONE'; Log = 'Layout 2' }
+    @{ N = 'drive letter still in use'; F = 'letterbusy'; Want = 'DONE'; Log = 'the same layout runs again' }
     @{ N = 'EFI format needs NoTrim'; F = 'neednotrim'; Want = 'DONE'; Log = 'Layout 3' }
     @{ N = 'EFI format needs a full format'; F = 'needfull'; Want = 'DONE'; Log = 'Layout 3' }
     @{ N = 'EFI format needs our own formatter'; F = 'efifail,own'; Want = 'DONE'; Log = 'our own formatter ended with code 0' }
@@ -107,6 +109,7 @@ foreach ($c in $cases) {
     if ($c.Also -and -not $r.Status.Contains($c.Also)) { $why += "no '$($c.Also)' in the status" }
     if ($c.Log -and -not $r.Log.Contains($c.Log)) { $why += "no '$($c.Log)' in the log" }
     if ($c.Report -and -not $r.Report.Contains($c.Report)) { $why += "no '$($c.Report)' in the report" }
+    if ($c.Want -eq 'DONE' -and -not $src.Contains("set `"AWVER=$($r.Version)`"")) { $why += "the new Windows says version '$($r.Version)'" }
     if ($c.NoErase -and $r.Calls -match 'aw-lay') { $why += 'the drive was erased' }
     if ($c.Want -like 'W11M*') {
         if (-not $r.Report.Contains("Code: $($c.Want)")) { $why += 'the stick has no report with the code' }
