@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::anticheat::parse_hex_to_colorref;
+use crate::anticheat::{parse_hex_to_colorref, SETUP_COVER_EXE};
 use crate::layout::{compute_layout, find_neighbor, Direction, LayoutKind};
 use crate::win32::{
     base64_encode, close_window, enumerate_monitors, focus_window, foreground_window,
@@ -224,7 +224,9 @@ impl WmState {
                 break;
             }
         }
-        if trigger_reason.is_none() && is_windows_fullscreen_busy() {
+        // The setup screen covers everything too, but it isn't a game: the bar and tiling get ready behind it
+        let setup_cover = visible.iter().any(|w| w.exe == SETUP_COVER_EXE);
+        if trigger_reason.is_none() && !setup_cover && is_windows_fullscreen_busy() {
             trigger_reason = Some("fullscreen-app".to_string());
         }
 

@@ -56,18 +56,34 @@ if (-not (Test-Path $runOnce)) { New-Item $runOnce -Force | Out-Null }     # a b
 New-ItemProperty -Path $runOnce -Name 'CustomSetup' -Force `
     -Value "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" | Out-Null
 $failed = [System.Collections.Generic.List[string]]::new()
-# Progress screen: every Step is written to progress.json, which the Win11 Magic Install app (Win11Custom.ps1 -Setup) draws
+# Progress screen: every Step is written to progress.json, which SetupUI.cs draws. The plan holds each step on the
+# screen and about how many seconds it takes, so the bar moves at an even pace instead of a fixed jump per step.
+# Work that takes a moment or carries on unseen is a Note: it's in the log but doesn't flick past on the screen.
+$plan = [ordered]@{ ready = 5; drivers = 15; screens = 6; online = 5; clean = 3; winget = 12; apps = 80; configure = 15; own = 20
+    desktop = 35; tweaks = 20; theme = 12; account = 20; finish = 10; password = 5; open = 8 }
+if (-not (Test-Path 'C:\Windows\Setup\Drivers')) { $plan.Remove('drivers') }
+if (-not (Test-Path 'C:\Windows\Setup\Apps')) { $plan.Remove('own') }
 $progFile = 'C:\Windows\Setup\Scripts\progress.json'
 $setupStart = Get-Date -Format s
 $stepsDone = [System.Collections.Generic.List[string]]::new()
-$script:detail = ''; $script:sub = 0.0
+$script:detail = ''; $script:sub = 0.0; $script:from = 0.0; $script:to = 0.0; $script:secs = 5
 function Save-Progress([string]$state = 'running') {
     try {
-        $json = [pscustomobject]@{ started = $setupStart; steps = @($stepsDone); detail = $script:detail; sub = [Math]::Round($script:sub, 3); total = 22; problems = $failed.Count; state = $state } | ConvertTo-Json -Depth 3
+        $json = [pscustomobject]@{ started = $setupStart; steps = @($stepsDone); detail = $script:detail; sub = [Math]::Round($script:sub, 3); from = [Math]::Round($script:from, 4); to = [Math]::Round($script:to, 4); secs = $script:secs; total = $plan.Count; problems = $failed.Count; state = $state } | ConvertTo-Json -Depth 3
         $tmp = "$progFile.tmp"; Set-Content $tmp $json -Encoding UTF8; Move-Item $tmp $progFile -Force
     } catch { }
 }
-function Step([string]$text) { Write-Host "`n==> $text" -ForegroundColor Cyan; $stepsDone.Add($text); $script:detail = ''; $script:sub = 0.0; Save-Progress }
+function Note([string]$text) { Write-Host "`n==> [$(Get-Date -Format HH:mm:ss)] $text" -ForegroundColor Cyan }
+# $id places the step in the plan; without one it stays within the step before it
+function Step([string]$text, [string]$id = '') {
+    Note $text
+    if ($id -and $plan.Contains($id)) {
+        $all = 0.0; $before = 0.0; $found = $false
+        foreach ($k in $plan.Keys) { if ($k -eq $id) { $found = $true }; if (-not $found) { $before += $plan[$k] }; $all += $plan[$k] }
+        $script:from = $before / $all; $script:to = ($before + $plan[$id]) / $all; $script:secs = $plan[$id]
+    }
+    $stepsDone.Add($text); $script:detail = ''; $script:sub = 0.0; Save-Progress
+}
 function Detail([string]$text) { $script:detail = $text; Save-Progress }
 Save-Progress
 # The setup window: a small Nord app (no console), built here from SetupUI.cs with the C# compiler that comes with Windows.
@@ -82,7 +98,7 @@ function Start-SetupWindow {
     # Fallback: the text progress screen
     Start-Process conhost.exe -ArgumentList 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Win11Custom.ps1 -Setup' -ErrorAction SilentlyContinue
 }
-Start-SetupWindow
+Start-SetupWindow      # usually already up: the answer file opens it first, and a second one closes itself
 function Notify([string]$title, [string]$text) {
     # Small Windows notification, shown by a hidden helper so setup never waits for it
     try {
@@ -127,7 +143,7 @@ function Refresh-Path {
 # ---------------------------------------------------------------------------
 # Password for your local account: the one box setup shows (the install leaves it blank)
 # ---------------------------------------------------------------------------
-Step 'Account password'
+Step 'Getting ready' 'ready'
 # The box runs on its own, so everything below installs while it's open; setup only waits for it at the very end.
 $pwProc = $null
 # The setup screen asks for it on its own card; this separate box is only the fallback without that screen.
@@ -182,7 +198,7 @@ try {
 # Drivers from the USB stick (Realtek Wi-Fi/Bluetooth etc.). Setup normally installs
 # them already; this makes sure, before we need Wi-Fi.
 if (Test-Path 'C:\Windows\Setup\Drivers') {
-    Step 'Installing Wi-Fi, Bluetooth and other drivers from the USB stick'
+    Step 'Installing Wi-Fi, Bluetooth and other drivers from the USB stick' 'drivers'
     pnputil.exe /add-driver 'C:\Windows\Setup\Drivers\*.inf' /subdirs /install | Out-Host   # waits until installed
 }
 
@@ -196,7 +212,7 @@ Copy-UserInternationalSettingsToSystem -WelcomeScreen $true -NewUser $true -Erro
 # Monitors: arranged like the PC the stick was built on, native resolution and highest refresh rate. Right now
 # Windows often still runs its basic display driver (60 Hz only), so this runs again at each sign-in until the
 # real graphics driver (from Windows Update) is in and every screen is at its highest refresh rate.
-Step 'Setting up the monitors'
+Step 'Setting up the monitors' 'screens'
 & 'C:\Windows\Setup\Scripts\Set-Displays.ps1'
 try {
     $dAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Set-Displays.ps1 -AtLogon'
@@ -209,7 +225,7 @@ try {
 # ---------------------------------------------------------------------------
 # Wait for the internet
 # ---------------------------------------------------------------------------
-Step 'Checking the internet connection'
+Step 'Checking the internet connection' 'online'
 # Wi-Fi saved by the USB builder: imported (again, now the Wi-Fi driver is surely in), connected, then the
 # file with the password is deleted.
 if (Test-Path 'C:\Windows\Setup\Wifi') {
@@ -300,11 +316,11 @@ if ($online -and -not (Get-ChildItem $wallDir -Filter 'nord-*' -ErrorAction Sile
 # Remove Microsoft Edge (keeps WebView2 and installs its newest version)
 # ---------------------------------------------------------------------------
 # Edge comes off alongside everything else (hidden); setup checks on it at the end
-Step 'Removing Microsoft Edge'
+Step 'Removing Edge and preinstalled apps' 'clean'
 $edgeProc = Start-Process conhost.exe -PassThru -ArgumentList '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\Windows\Setup\Scripts\RemoveEdge.ps1" -UninstallEdge -RemoveEdgeData -InstallWebView -NonInteractive'
 
 # Per-user leftovers & OneDrive uninstall run asynchronously so first sign-in never stalls
-Step 'Removing leftover preinstalled apps (background)'
+Note 'Removing leftover preinstalled apps (background)'
 $leftoverJob = Start-Job -ScriptBlock {
     $ProgressPreference = 'SilentlyContinue'
     $leftovers = 'Clipchamp.Clipchamp', 'Microsoft.BingNews', 'Microsoft.BingSearch', 'Microsoft.BingWeather', 'Microsoft.Copilot',
@@ -320,7 +336,7 @@ if (Test-Path $od) { Start-Process $od -ArgumentList '/uninstall' -WindowStyle H
 # ---------------------------------------------------------------------------
 # winget
 # ---------------------------------------------------------------------------
-Step 'Getting winget ready'
+Step 'Getting the app installer ready' 'winget'
 # Fast polling (1.5s) so winget starts the moment App Installer registers.
 $winget = $null
 for ($i = 0; $i -lt 60 -and -not $winget; $i++) {
@@ -477,7 +493,8 @@ if ($winget) {
     # Several apps download and install at once (8 at a time). Installers that can't run side by side
     # (two MSIs at once) just fail and go back in the queue; anything still failing gets one last
     # go on its own at the end, so this is never less reliable than one-at-a-time.
-    Step "Installing $($apps.Count) core desktop apps in parallel"
+    $coreNames = @($apps.Values | ForEach-Object { ($_ -split ' \(')[0] }) -join ', '
+    Step "Installing $coreNames" 'apps'
     $wlog = Join-Path $env:TEMP 'winget-logs'; New-Item -ItemType Directory -Force -Path $wlog | Out-Null
     $queue = [System.Collections.Generic.Queue[object]]::new()
     foreach ($id in $apps.Keys) { $queue.Enqueue([pscustomobject]@{ Id = $id; Try = 1 }) }
@@ -544,7 +561,7 @@ if ($online) {
 # ---------------------------------------------------------------------------
 # Every app preconfigured, so nothing needs setting up by hand or shows a first-run wizard
 # ---------------------------------------------------------------------------
-Step 'Preconfiguring apps'
+Step 'Setting up your apps' 'configure'
 # Flow Launcher: Nord theme, no welcome wizard, no sounds, opens empty on the screen you're on
 try {
     Get-Process Flow.Launcher -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -640,7 +657,7 @@ if ($gitExe) {
 # Files as the default file manager (folders, Win+E), done the same way Files' own setting does it.
 # Only switched on if Files' launcher is really in place, so folders can never stop opening.
 # ---------------------------------------------------------------------------
-Step 'Making Files the default file manager'
+Note 'Making Files the default file manager'
 try {
     $launcherDir = Join-Path $env:LOCALAPPDATA 'Files'
     $launcher = Join-Path $launcherDir 'Files.App.Launcher.exe'
@@ -673,7 +690,7 @@ try {
 # ---------------------------------------------------------------------------
 # Yazi (terminal file manager): file.exe from Git for type detection, Nord flavor
 # ---------------------------------------------------------------------------
-Step 'Setting up Yazi'
+Note 'Setting up Yazi'
 Refresh-Path
 $fileExe = "$env:ProgramFiles\Git\usr\bin\file.exe"
 # Yazi needs 7z for archives: use the 7z engine that ships inside PeaZip
@@ -705,7 +722,7 @@ if ($ya) {
 # ---------------------------------------------------------------------------
 $appsDir = 'C:\Windows\Setup\Apps'
 if (Test-Path $appsDir) {
-    Step 'Installing your own apps from the Apps folder'
+    Step 'Installing your own apps from the Apps folder' 'own'
     # winget.txt IDs were installed with the other apps above
     foreach ($f in Get-ChildItem $appsDir -File | Where-Object Extension -in '.exe', '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle' | Sort-Object Name) {
         $sig = Get-AuthenticodeSignature $f.FullName
@@ -758,7 +775,7 @@ if (Test-Path $appsDir) {
 # ---------------------------------------------------------------------------
 # Linux-style updating: UniGetUI auto-updates apps, PSWindowsUpdate + topgrade give one "update" command
 # ---------------------------------------------------------------------------
-Step 'Setting up one-command updates'
+Note 'Setting up one-command updates'
 try {
     $ugCfg = Join-Path $env:LOCALAPPDATA 'UniGetUI\Configuration'
     New-Item -ItemType Directory -Force -Path $ugCfg | Out-Null
@@ -792,7 +809,7 @@ self_rename = true
 # ---------------------------------------------------------------------------
 # Hyprland-style desktop: komorebi + whkd + YASB
 # ---------------------------------------------------------------------------
-Step 'Setting up the tiling desktop'
+Step 'Setting up your desktop' 'desktop'
 $cfg = Join-Path $env:USERPROFILE '.config'
 $komoHome = Join-Path $cfg 'komorebi'
 $yasbHome = Join-Path $cfg 'yasb'
@@ -938,6 +955,12 @@ foreach ($pkg in Get-AppxPackage | Where-Object { $bgOff -contains $_.Name }) {
     New-ItemProperty $k -Name DisabledByUser -Value 1 -PropertyType DWord -Force | Out-Null
 }
 
+# The stripped desktop has no icons (Set-Shell.ps1). Explorer only reads this when it starts, so it's set before the
+# restart below; otherwise the icons stay until the next sign-in and then vanish.
+$shellMode = ([string](Prof 'shellMode' 'minimal')).Trim().ToLowerInvariant()
+if (-not $shellMode) { $shellMode = 'minimal' }
+if ($shellMode -notin 'explorer', 'custom') { New-ItemProperty $adv -Name 'HideIcons' -Value 1 -PropertyType DWord -Force | Out-Null }
+
 # Apply it all now instead of waiting for a restart:
 # restart Explorer (taskbar hides), then start komorebi + whkd and YASB as you (not elevated, via Explorer)
 Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
@@ -999,7 +1022,7 @@ if ($activeBar -like 'native-*') {
 # ---------------------------------------------------------------------------
 # YubiKey: SSH + git signing helper, ssh-agent
 # ---------------------------------------------------------------------------
-Step 'Preparing YubiKey support'
+Note 'Preparing YubiKey support'
 Set-Service ssh-agent -StartupType Automatic -ErrorAction SilentlyContinue
 Start-Service ssh-agent -ErrorAction SilentlyContinue
 if (Extra 'yubikey') { Copy-Item "$files\Setup-YubiKey.ps1" (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Setup-YubiKey.ps1') -Force }
@@ -1013,7 +1036,7 @@ if ($git) {
 # ---------------------------------------------------------------------------
 # Gaming tweaks (all reversible)
 # ---------------------------------------------------------------------------
-Step 'Gaming tweaks'
+Step 'Tuning Windows for speed and games' 'tweaks'
 # Hardware-accelerated GPU scheduling, Game Mode, no mouse acceleration
 New-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -Value 2 -PropertyType DWord -Force | Out-Null
 New-Item 'HKCU:\Software\Microsoft\GameBar' -Force | Out-Null
@@ -1037,7 +1060,7 @@ New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -Name Acti
 # ---------------------------------------------------------------------------
 # Faster restarts (Windows Update and normal)
 # ---------------------------------------------------------------------------
-Step 'Speeding up restarts'
+Note 'Speeding up restarts'
 # Shut down faster: don't wait long for services/apps that hang, close them automatically
 Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name WaitToKillServiceTimeout -Value '2000'
 Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name ClearPageFileAtShutdown -Value 0 -Type DWord
@@ -1077,18 +1100,18 @@ New-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization
 # Theme + Start menu shortcuts
 # ---------------------------------------------------------------------------
 if ($wallJob) {
-    Step 'Saving the Nord wallpapers'
+    Note 'Saving the Nord wallpapers'
     $got = 0
     try {
         if (Wait-Job $wallJob -Timeout 3) { $got = [int](Receive-Job $wallJob -Wait -AutoRemoveJob | Select-Object -Last 1) }
         else { Stop-Job $wallJob -ErrorAction SilentlyContinue; Remove-Job $wallJob -Force -ErrorAction SilentlyContinue; Get-ChildItem $wallDir -Filter 'nord-*.part' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
     } catch { }
-    if ($got -eq 0) { Write-Host '  Wallpapers will finish downloading in the background after restart.' }
+    if ($got -eq 0) { Write-Host '  Wallpapers finish downloading in the background.' }
     else { Write-Host "  $got wallpapers saved to $wallDir" }
 }
 
 $profTheme = ([string](Prof 'theme' '')).Trim().ToLowerInvariant()
-Step "Applying desktop theme ($(if ($profTheme) { $profTheme } else { 'nord' }))"
+Step "Applying your theme ($(if ($profTheme) { $profTheme } else { 'nord' }))" 'theme'
 $cur = if ($profTheme) { $profTheme } else { (Get-Content "$env:USERPROFILE\.config\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1) }
 if ($cur) { $cur = "$cur".Trim() }
 if (-not $cur) { $cur = 'nord' }
@@ -1175,9 +1198,16 @@ $b = [IO.File]::ReadAllBytes($wu); $b[0x15] = $b[0x15] -bor 0x20; [IO.File]::Wri
 # Your-account apps: Discord (Sunbird), Spotify + Spicetify
 # These refuse to install as administrator, so they run in a second window as you.
 # ---------------------------------------------------------------------------
-Step 'Finishing Discord (Sunbird) and Spotify + Spicetify'
+Note 'Finishing Discord (Sunbird) and Spotify + Spicetify'
 if ($userTask) { try {
     $taskName = $userTask
+    # Their installers open windows of their own. Up to a minute more here keeps those behind the setup screen
+    # instead of popping up over the new desktop; anything slower carries on in the background.
+    $until = (Get-Date).AddSeconds(60)
+    if ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') {
+        Step "Finishing $(@(@('discord', 'spotify') | Where-Object { Extra $_ } | ForEach-Object { (Get-Culture).TextInfo.ToTitleCase($_) }) -join ' and ')" 'account'
+        while ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running' -and (Get-Date) -lt $until) { Start-Sleep -Seconds 1 }
+    }
     if ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') { $later.User = $true }
     else { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false }
     $up = Join-Path $env:LOCALAPPDATA 'userphase-problems.txt'
@@ -1208,21 +1238,36 @@ try {
 if ((Get-ScheduledTask -TaskName 'CustomWindowsUpdate' -ErrorAction SilentlyContinue).State -eq 'Running') { $later.Updates = $true }
 else { Unregister-ScheduledTask -TaskName 'CustomWindowsUpdate' -Confirm:$false -ErrorAction SilentlyContinue; $later.Updates = $true }
 
-if ($script:uiUp -and -not (Test-Path 'C:\Windows\Setup\Scripts\password.set')) {
-    Step 'Waiting for your password'
-    Detail 'Type a password (or press Skip). Continuing to your desktop in 15 seconds.'
-    $until = (Get-Date).AddSeconds(15)
-    while (-not (Test-Path 'C:\Windows\Setup\Scripts\password.set') -and (Get-Date) -lt $until) {
-        Start-Sleep -Milliseconds 400
+# What was started earlier gets its last moments now, so the password is the only thing left to wait for
+Step 'Finishing up' 'finish'
+if ($edgeProc) { [void]$edgeProc.WaitForExit(60000) }
+if ($leftoverJob) { Wait-Job $leftoverJob -Timeout 30 | Out-Null; Remove-Job $leftoverJob -Force -ErrorAction SilentlyContinue }
+
+$pwSet = 'C:\Windows\Setup\Scripts\password.set'; $pwTyping = 'C:\Windows\Setup\Scripts\password.typing'
+# Seconds left to answer the password question: 20 from now, or 20 from your last key press (the setup screen touches
+# password.typing as you type), so setup never moves on halfway through a password. Three minutes at most.
+function Get-PasswordSecondsLeft([datetime]$since) {
+    $last = $since
+    try { $t = (Get-Item $pwTyping -ErrorAction Stop).LastWriteTime; if ($t -gt $last) { $last = $t } } catch { }
+    $end = $last.AddSeconds(20); if ($end -gt $since.AddMinutes(3)) { $end = $since.AddMinutes(3) }
+    [int][Math]::Max(0, [Math]::Ceiling(($end - (Get-Date)).TotalSeconds))
+}
+if ($script:uiUp -and -not (Test-Path $pwSet)) {
+    Step 'Waiting for your password' 'password'
+    $since = Get-Date; $said = -1
+    while (-not (Test-Path $pwSet) -and ($left = Get-PasswordSecondsLeft $since) -gt 0) {
+        if ($left -ne $said) { Detail "Set one or press Skip. Your desktop opens in $left s."; $said = $left }
+        Start-Sleep -Milliseconds 250
     }
 }
+Remove-Item $pwTyping -Force -ErrorAction SilentlyContinue
 if ($pwProc -and -not $pwProc.HasExited) {
-    Step 'Waiting for the password box'
-    Notify 'One thing left' 'Set a password (or click Skip) in the box that is open. The PC restarts after that.'
+    Step 'Waiting for the password box' 'password'
+    Notify 'One thing left' 'Set a password (or click Skip) in the box that is open. Your desktop opens after that.'
     Detail 'Set a password (or click Skip) in the box that is open.'
     $pwProc.WaitForExit(3 * 60 * 1000) | Out-Null
 }
-# Not answered: the restart goes ahead and the password box opens once you're back on the desktop
+# Not answered: setup carries on, and asks once more at the next sign-in
 if (-not (Test-Path 'C:\Windows\Setup\Scripts\password.set')) {
     if ($pwProc -and -not $pwProc.HasExited) { try { & taskkill.exe /PID $pwProc.Id /T /F | Out-Null } catch { } }
     $pwLater = 'C:\Windows\Setup\Scripts\password-later.ps1'
@@ -1247,8 +1292,6 @@ Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 1 -Type DWord
 # UniGetUI can start keeping apps up to date now that setup is done
 try { New-Item -ItemType File -Force -Path (Join-Path $env:LOCALAPPDATA 'UniGetUI\Configuration\AutomaticallyUpdatePackages') | Out-Null } catch { }
 
-if ($edgeProc) { [void]$edgeProc.WaitForExit(60000) }
-if ($leftoverJob) { Wait-Job $leftoverJob -Timeout 30 | Out-Null; Remove-Job $leftoverJob -Force -ErrorAction SilentlyContinue }
 if (Test-Path (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')) {
     $failed.Add('Edge removal (it is still blocked from running; EdgeGuard retries at every sign-in)')
 }
@@ -1270,7 +1313,7 @@ foreach ($id in $desk.Keys) {
 }
 if (-not $winget) { Save-Later -Everything } else { Save-Later }
 
-Step 'Finished'
+Step 'Opening your desktop' 'open'
 if ($failed.Count -gt 0) {
     Write-Host "`nThese steps need a second look (details in C:\Windows\Setup\Scripts\firstlogon.log):" -ForegroundColor Yellow
     $failed | ForEach-Object { Write-Host "  - $_" -ForegroundColor Yellow }
@@ -1278,12 +1321,9 @@ if ($failed.Count -gt 0) {
 } else {
     Write-Host 'Everything installed.' -ForegroundColor Green
 }
-Set-Content $doneMarker (Get-Date -Format s)
-Save-Progress 'done'
+Set-Content $doneMarker (Get-Date -Format s)      # from here the watchdog leaves setup alone
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
 # Launch chosen shell mode live immediately (default: minimal Stripped Explorer — gaming/anti-cheat safe, ~20 MB stub)
-$shellMode = ([string](Prof 'shellMode' 'minimal')).Trim().ToLowerInvariant()
-if (-not $shellMode) { $shellMode = 'minimal' }
 if ($shellMode -eq 'custom' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.ps1')) {
     try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode custom | Out-Host } catch { }
 } else {
@@ -1313,9 +1353,16 @@ if ($shellMode -eq 'custom' -and (Test-Path 'C:\Windows\Setup\Scripts\Set-Shell.
         try { & 'C:\Windows\Setup\Scripts\Set-Shell.ps1' -Mode minimal | Out-Host } catch { }
     }
 }
-try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
-Start-Sleep -Milliseconds 800
+# The setup screen goes last, once the bar and the window manager are really there behind it. "done" makes it fade
+# out by itself; it's only closed from here if it doesn't.
+$wantProcs = if ($shellMode -eq 'custom') { @('Win11 Magic Install Shell') } else { @($wantWmProc, $wantBarProc) }
+for ($i = 0; $i -lt 20 -and @($wantProcs | Where-Object { -not (Get-Process $_ -ErrorAction SilentlyContinue) }).Count; $i++) { Start-Sleep -Milliseconds 250 }
+Start-Sleep -Milliseconds 700      # they draw themselves
+$stepsDone.Add('Finished'); Save-Progress 'done'
+Wait-Process -Name 'Win11 Magic Install Setup' -Timeout 8 -ErrorAction SilentlyContinue
 Get-Process 'Win11 Magic Install Setup' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# The rest of the apps start once the desktop has appeared, not while it does
+try { Start-ScheduledTask -TaskName 'CustomFinishLater' -ErrorAction SilentlyContinue } catch { }
 $msg = if ($failed.Count -gt 0) { "Desktop ready ($($failed.Count) note(s) in SETUP-PROBLEMS.txt). Extra apps finishing in background." } else { 'Desktop ready. Extra apps and updates are finishing silently in the background.' }
 Notify 'Win11 Magic Install ready' $msg
 Stop-Transcript | Out-Null

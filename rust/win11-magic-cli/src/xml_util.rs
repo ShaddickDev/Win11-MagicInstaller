@@ -340,6 +340,11 @@ pub fn build_xml(src_dir: &Path, out_path: &Path) -> Result<(), String> {
       <FirstLogonCommands>
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
+          <Description>Setup screen</Description>
+          <CommandLine>conhost.exe --headless cmd.exe /d /c if exist "C:\Windows\Setup\Scripts\Win11 Magic Install Setup.exe" start "" "C:\Windows\Setup\Scripts\Win11 Magic Install Setup.exe"</CommandLine>
+        </SynchronousCommand>
+        <SynchronousCommand wcm:action="add">
+          <Order>2</Order>
           <Description>Install apps and desktop</Description>
           <CommandLine>conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\firstlogon.ps1</CommandLine>
         </SynchronousCommand>

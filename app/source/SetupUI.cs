@@ -2,13 +2,16 @@
 // firstlogon.ps1 compiles this with the .NET Framework's own csc.exe (built into Windows) to
 // C:\Windows\Setup\Scripts\Win11 Magic Install Setup.exe and starts it. Setup itself runs hidden; this window
 // only draws what firstlogon.ps1 writes to progress.json. It covers every monitor so the desktop is only
-// seen after the final restart. Closing it (or Esc) never stops setup.
+// seen once it's ready, then fades out by itself. Closing it (or Esc) never stops setup.
+// The answer file opens it before firstlogon.ps1 has even loaded, so the bare desktop doesn't show first.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
@@ -17,9 +20,21 @@ static class SetupUI
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
+    static bool IsAdmin()
+    {
+        try { using (var id = WindowsIdentity.GetCurrent()) return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator); }
+        catch { return true; }
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
+        // Setting the password needs administrator rights. Admin prompts are answered automatically during setup.
+        if (args.Length == 0 && !IsAdmin())
+        {
+            try { Process.Start(new ProcessStartInfo(Application.ExecutablePath) { Verb = "runas", UseShellExecute = true }); return; }
+            catch { }
+        }
         bool fresh;
         using (var m = new Mutex(true, "Local\\Win11CustomSetupUI", out fresh))
         {
@@ -41,6 +56,7 @@ class Progress
     public int Total = 22;
     public int Problems;
     public double Sub;
+    public double From, To = -1, Secs = 5;     // the part of the bar this step has, and about how long it takes
     public string State = "running";
 
     static string Str(string json, string key)
@@ -73,6 +89,7 @@ class Progress
         p.State = Str(json, "state") ?? "running";
         p.Total = Math.Max(1, (int)Num(json, "total", 22));
         p.Problems = (int)Num(json, "problems", 0);
+        p.From = Num(json, "from", 0); p.To = Num(json, "to", -1); p.Secs = Math.Max(1, Num(json, "secs", 5));
         p.Sub = Math.Max(0, Math.Min(1, Num(json, "sub", 0)));
         var arr = Regex.Match(json, "\"steps\"\\s*:\\s*(\\[[^\\]]*\\]|\"(?:[^\"\\\\]|\\\\.)*\")", RegexOptions.Singleline);
         if (arr.Success)
@@ -412,6 +429,9 @@ class SetupForm : Form
         skip.Click += delegate { FinishPassword("skipped"); };
         KeyEventHandler enter = delegate(object o, KeyEventArgs k) { if (k.KeyCode == Keys.Enter) { k.SuppressKeyPress = true; SetPassword(); } };
         p1.KeyDown += enter; p2.KeyDown += enter;
+        // firstlogon.ps1 waits while you type (it looks at when this file was last written)
+        EventHandler typing = delegate { try { File.WriteAllText(Path.Combine(Path.GetDirectoryName(pwFlag), "password.typing"), ""); } catch { } };
+        p1.TextChanged += typing; p2.TextChanged += typing;
         pw.Controls.AddRange(new Control[] { title, p1, p2, cue1, cue2, pwErr, ok, skip });
         pw.Size = new Size(w, (int)(124 * s));
         pwTop = (int)(250 * s);
@@ -654,9 +674,34 @@ class SetupForm : Form
 
     int GetDpi() { if (IsDisposed) return 96; using (var g = CreateGraphics()) return (int)g.DpiX; }
 
+    // Windows that open on top while setup runs (the new bar, an installer) go behind the cover again
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
+    [DllImport("user32.dll")] static extern bool AnimateWindow(IntPtr h, int ms, uint flags);
+    void StayOnTop()
+    {
+        if (WindowState == FormWindowState.Minimized) return;
+        SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);     // topmost; same size and place, no focus
+    }
+
+    // Setup is done and the desktop is ready behind the cover: show 100% for a moment, then fade out and close
+    DateTime doneAt = DateTime.MinValue;
+    bool Leaving()
+    {
+        if (prog == null || prog.State != "done") { doneAt = DateTime.MinValue; return false; }
+        if (doneAt == DateTime.MinValue) doneAt = DateTime.Now;
+        double secs = (DateTime.Now - doneAt).TotalSeconds;
+        if (secs < 1.2 || (shown < 1 && secs < 3)) return false;
+        timer.Stop();
+        try { if (WindowState != FormWindowState.Minimized) AnimateWindow(Handle, 350, 0x00090000); } catch { }     // AW_HIDE | AW_BLEND
+        Close();
+        return true;
+    }
+
     int tickCount;
     void Tick()
     {
+        if (Leaving()) return;
+        if (tickCount % 2 == 0) { try { StayOnTop(); } catch { } }
         if (++tickCount % 6 == 0)    // read the file about 3 times a second
         {
             var p = Progress.Read(file);
@@ -671,11 +716,20 @@ class SetupForm : Form
         Invalidate(CardRect());     // only the card changes, the rest of the cover is plain
     }
 
+    int stepSeen = -1; DateTime stepAt = DateTime.Now;
     double Fraction()
     {
         if (prog == null) return 0;
         if (prog.State == "done") return 1;
-        double f = (Math.Max(0, prog.Steps.Count - 1) + prog.Sub) / prog.Total;
+        double f;
+        if (prog.To < 0) f = (Math.Max(0, prog.Steps.Count - 1) + prog.Sub) / prog.Total;     // written by an older firstlogon.ps1
+        else
+        {
+            // Within a step the bar keeps moving, slower and slower, so a long one never looks stuck
+            if (prog.Steps.Count != stepSeen || prog.State == "offline") { stepSeen = prog.Steps.Count; stepAt = DateTime.Now; }
+            double creep = 0.9 * (1 - Math.Exp(-(DateTime.Now - stepAt).TotalSeconds / prog.Secs));
+            f = prog.From + (prog.To - prog.From) * Math.Max(prog.Sub, creep);
+        }
         return Math.Min(0.99, Math.Max(0.01, f));
     }
 
@@ -747,17 +801,10 @@ class SetupForm : Form
         using (var b = new SolidBrush(done ? Ok : Acc)) g.FillEllipse(b, pillX + 9 * s, pillY + pillH / 2f - 3 * s, 6 * s, 6 * s);
         Txt(g, statusText, fSmall, Mut, pillX + 19 * s, pillY + (pillH - fSmall.Height) / 2f, ss.Width + 6);
 
-        // Percentage + step counter row
+        // Percentage
         float y = bandH + 22 * s;
         int pct = (int)Math.Floor(shown * 100 + 0.0001);
         Txt(g, pct + "%", fBig, done ? Ok : Hi, pad - 2 * s, y, 200 * s);
-        if (prog != null)
-        {
-            int curIdx = done ? prog.Total : Math.Min(prog.Total, Math.Max(1, prog.Steps.Count));
-            string cnt = "Step " + curIdx + " of " + prog.Total;
-            var cs = TextRenderer.MeasureText(cnt, fSmall);
-            Txt(g, cnt, fSmall, Dim, W - pad - cs.Width, y + fBig.Height - fSmall.Height - 6 * s, cs.Width + 8);
-        }
         y += fBig.Height + 6 * s;
 
         // Crisp progress bar with gradient fill & subtle sheen
@@ -792,7 +839,7 @@ class SetupForm : Form
         // current step + detail
         string step, detail;
         if (prog == null) { step = "Starting setup"; detail = "One moment\u2026"; }
-        else if (done) { step = "Everything is set up"; detail = "Launching your desktop in a moment."; }
+        else if (done) { step = "Everything is set up"; detail = "Opening your desktop."; }
         else { step = prog.Steps.Count > 0 ? prog.Steps[prog.Steps.Count - 1] : "Starting setup"; detail = prog.Detail; }
 
         // active status badge dot beside current step
@@ -856,7 +903,7 @@ class SetupForm : Form
 
         // footer
         float fy = H - 30 * s;
-        string foot = done ? "Done. Your desktop is ready." : "Desktop opens automatically when done. Press Esc to view desktop.";
+        string foot = done ? "Done. Your desktop is ready." : "Your desktop opens by itself when this is done. Esc hides this screen.";
         Txt(g, foot, fSmall, Dim, pad, fy, bw * 0.72f);
         if (prog != null && prog.Problems > 0)
         {

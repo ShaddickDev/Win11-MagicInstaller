@@ -2,6 +2,8 @@
 #   1. every script parses in this PowerShell
 #   2. Finish-Later.ps1: apps that lose the internet wait and install; stuck or broken ones are reported
 #   3. firstlogon.ps1: the terminal step finishes even though Set-ExecutionPolicy throws under -ExecutionPolicy Bypass
+#   4. firstlogon.ps1: the progress bar only moves forward, and the password question never cuts you off mid-typing
+#   5. the setup screen (SetupUI.cs) stays up while setup runs and closes by itself when it's done
 # Writes PowerShell profiles for the current account, so run it on a CI machine:
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-setup-steps.ps1
 $ErrorActionPreference = 'Stop'
@@ -72,6 +74,52 @@ if ($env:OS -eq 'Windows_NT') {
         Check ((Test-Path $pf) -and (Get-Content $pf -Raw) -match 'starship init' -and (Get-Content $pf -Raw) -match 'Set-Alias update topgrade') "$d profile has Starship, zoxide and update"
     }
     Check (Test-Path (Join-Path $env:USERPROFILE '.config\starship.toml')) 'starship.toml is written'
+}
+# ---- 4. progress and the password question
+$fa = $asts['firstlogon.ps1']
+function Get-Function($ast, [string]$name) {
+    $ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $name }.GetNewClosure(), $true).Extent.Text
+}
+$planAst = $fa.Find({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.Extent.Text -eq '$plan' }, $true)
+. ([scriptblock]::Create($planAst.Extent.Text))
+. ([scriptblock]::Create((Get-Function $fa 'Note')))
+. ([scriptblock]::Create((Get-Function $fa 'Step')))
+. ([scriptblock]::Create((Get-Function $fa 'Get-PasswordSecondsLeft')))
+$script:bars = @()
+function Save-Progress { $script:bars += [pscustomobject]@{ From = $script:from; To = $script:to } }
+$stepsDone = [System.Collections.Generic.List[string]]::new()
+$calls = @($fa.FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Step' }, $true) | Sort-Object { $_.Extent.StartOffset })
+$ids = @($calls | ForEach-Object { if ($_.CommandElements.Count -gt 2) { $_.CommandElements[2].Value } else { '' } })
+Check (-not @($ids | Where-Object { $_ -and -not $plan.Contains($_) }).Count) 'every step on the screen has a place in the plan'
+Check (-not @($plan.Keys | Where-Object { $ids -notcontains $_ }).Count) 'everything in the plan is used'
+foreach ($id in $ids) { Step 'x' $id 6>$null }
+$back = 0; for ($i = 1; $i -lt $script:bars.Count; $i++) { if ($script:bars[$i].From -lt $script:bars[$i - 1].From) { $back++ } }
+Check ($back -eq 0 -and $script:bars[0].From -eq 0 -and [Math]::Abs($script:bars[-1].To - 1) -lt 0.001) 'the bar starts at 0, never goes back and ends at 100%'
+$pwTyping = Join-Path ([IO.Path]::GetTempPath()) 'w11m-password.typing'
+Remove-Item $pwTyping -ErrorAction SilentlyContinue
+Check ((Get-PasswordSecondsLeft (Get-Date)) -in 19, 20) 'the password question waits 20 seconds'
+Check ((Get-PasswordSecondsLeft (Get-Date).AddSeconds(-30)) -eq 0) 'and then moves on'
+Set-Content $pwTyping ''
+Check ((Get-PasswordSecondsLeft (Get-Date).AddSeconds(-30)) -in 19, 20) 'typing starts the 20 seconds again'
+Check ((Get-PasswordSecondsLeft (Get-Date).AddMinutes(-4)) -eq 0) 'three minutes is the limit'
+Remove-Item $pwTyping -ErrorAction SilentlyContinue
+
+# ---- 5. the setup screen
+if ($env:OS -eq 'Windows_NT') {
+    $dir = Join-Path $env:TEMP 'w11m-setupui'; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $exe = Join-Path $dir 'ui.exe'; $json = Join-Path $dir 'progress.json'
+    & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe "/out:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.DirectoryServices.AccountManagement.dll (Join-Path $src 'SetupUI.cs') | Out-Host
+    Set-Content (Join-Path $dir 'password.set') 'yes'
+    Remove-Item $json -ErrorAction SilentlyContinue
+    $ui = Start-Process $exe -ArgumentList $json -PassThru       # before setup has written anything, like the answer file does
+    Start-Sleep -Seconds 3
+    Check (-not $ui.HasExited) 'the setup screen opens before setup has written any progress'
+    $prog = '{ "started": "2026-01-01T00:00:00", "steps": ["Getting ready"], "detail": "", "sub": 0, "from": 0, "to": 0.5, "secs": 5, "problems": 0, "state": "STATE" }'
+    Set-Content $json $prog.Replace('STATE', 'running'); Start-Sleep -Seconds 3
+    Check (-not $ui.HasExited) 'it stays while setup runs'
+    Set-Content $json $prog.Replace('STATE', 'done')
+    Check ($ui.WaitForExit(7000)) 'it closes by itself when setup is done'
+    if (-not $ui.HasExited) { $ui.Kill() }
 }
 if ($script:bad) { Write-Host "$script:bad check(s) failed"; exit 1 }
 Write-Host 'All checks passed.'; exit 0

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.9.9 — A Smoother First Sign-In
+
+- **The setup screen opens first:** the answer file starts it before the setup script has loaded, so the bare desktop shows for less time.
+- **The desktop is ready before you see it:** the bar and window manager start behind the setup screen, which then fades out. The window manager took the setup screen for a full-screen game and hid the bar until a moment after it closed.
+- **The progress bar moves evenly:** each step has its own share of the bar, based on how long it takes, and the bar keeps moving during long steps. Steps that only take a moment no longer flick past, and the "Step 20 of 22" counter is gone.
+- **The password question doesn't cut you off:** it waited 15 seconds even if you were typing. It now counts down from 20 and starts again with each key you press, for up to 3 minutes. Background work finishes before it asks.
+- **Discord and Spotify stay behind the setup screen:** setup gives their installers up to 60 more seconds, so their windows are less likely to pop up over the new desktop.
+- **Desktop icons don't show once and then vanish** at the next sign-in on the stripped desktop.
+- **`firstlogon.log` has the time of every step**, and the screen no longer mentions a restart that doesn't happen.
+- **New tests** for the progress bar, the password countdown and the setup screen in `scripts/test-setup-steps.ps1`.
+
 ## 2.9.8 — Setup Finishes the Job
 
 - **Apps no longer fail when Wi-Fi drops (`Finish-Later.ps1`):** Windows Update can swap the Wi-Fi driver while apps install. Apps that lose the connection now wait and try again for up to about 12 minutes, and anything still missing gets one more go after Windows Update has finished.

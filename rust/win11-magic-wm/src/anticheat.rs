@@ -117,6 +117,9 @@ pub const NEVER_TILE_EXES: &[&str] = &[
     "handy.exe",
 ];
 
+/// The full-screen setup window at first sign-in (SetupUI.cs).
+pub const SETUP_COVER_EXE: &str = "win11 magic install setup.exe";
+
 /// Window class names that must NEVER be tiled or touched.
 pub const NEVER_TILE_CLASSES: &[&str] = &[
     "Progman",

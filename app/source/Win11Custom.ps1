@@ -254,7 +254,7 @@ function Get-Ultimate {
 
 # ---------------------------------------------------------------- setup progress, one bar
 function Show-Setup([switch]$Standalone) {
-    $shown = 0.0; $doneAt = $null
+    $shown = 0.0
     [Console]::Write("$BG$E[2J")
     while ($true) {
         $p = Get-Progress
@@ -268,14 +268,12 @@ function Show-Setup([switch]$Standalone) {
         $now = if ($steps.Count) { [string]$steps[-1] } else { 'Starting' }
         $rows = @((Blank), (Blank), (Row (@((Seg '  ')) + (Bar $shown ($Inner - 10) -Done:$finished))), (Blank))
         if ($finished) {
-            if (-not $doneAt) { $doneAt = Get-Date }
-            $left = [Math]::Max(0, 30 - [int]((Get-Date) - $doneAt).TotalSeconds)
             $probs = [int]$p.problems
             $rows += (Row @((Seg '  All done.' "$B1$cOk"), (Seg '' $B0)))
             $rows += if ($probs) { Row @((Seg "  $probs thing(s) need a look: P shows them (also SETUP-PROBLEMS.txt)." $cWarn)) } else { Row @((Seg '  Everything installed.' $cFg)) }
             $rows += (Blank)
-            if ($Standalone) { $rows += (Row @((Seg "  Restarting in $left s to apply everything." $cMut))) }
-            $keys = if ($Standalone) { "P problems $($ch.mid) A cancel the restart" } else { "P problems $($ch.mid) Esc back" }
+            if ($Standalone) { $rows += (Row @((Seg '  Your desktop is ready. You can close this window.' $cMut))) }
+            $keys = if ($Standalone) { "P problems $($ch.mid) Esc close" } else { "P problems $($ch.mid) Esc back" }
         } elseif (-not $running) {
             $rows += (Row @((Seg "  Setup stopped at: $now" "$B1$cWarn"), (Seg '' $B0)))
             $rows += (Row @((Seg '  It carries on by itself at the next sign-in, or pick' $cFg)))
@@ -293,7 +291,6 @@ function Show-Setup([switch]$Standalone) {
         $k = Key
         if ($k) {
             if ($k.Key -eq 'P' -and $finished) { Show-Problems; [Console]::Write("$BG$E[2J") }
-            elseif ($k.Key -eq 'A' -and $finished -and $Standalone) { shutdown.exe /a 2>$null; $doneAt = (Get-Date).AddYears(1); return }
             elseif ($k.Key -eq 'Escape' -and (-not $Standalone -or -not $running)) { return }
         }
         Start-Sleep -Milliseconds 80
