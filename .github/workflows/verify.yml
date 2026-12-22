@@ -141,6 +141,8 @@ jobs:
         run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts\test-capture.ps1
 
   verify-windows-panel:
+    needs: verify
+    if: contains(needs.verify.outputs.jobs, ' panel ')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

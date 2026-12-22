@@ -5,6 +5,7 @@
 - **Tray icons on the native bar (`Bar.cs`):** Discord, Steam, OneDrive and the rest, with their own clicks and menus. The arrow shows the ones that don't fit. Explorer keeps getting them too, so nothing is lost when the bar closes.
 - **Exactly centred:** every icon and text is placed by its visible pixels, not by its font's line height.
 - **No more flicker:** menus, the dock, Alt+Tab, workspace and theme changes no longer make the bar blink, jump or lose its title.
+- **No empty strip above the bar** after it restarts: it always sits right at the edge of the monitor.
 - **Tooltips** on every icon, and scrolling on the volume changes it straight away.
 - **The panel behind the icons (`QuickSettings.cs`)** has sliders for volume and brightness, and a Sound page to pick the output and set the volume of each program.
 - **Bluetooth headphones connect and disconnect** from the list, which shows what is really connected.

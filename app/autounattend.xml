@@ -8991,25 +8991,14 @@ sealed class BarForm : Form
 
         SHAppBarMessage(ABM_QUERYPOS, ref abd);
 
-        if (ctrl.Edge == BarEdge.Top)
-        {
-            abd.rc.bottom = abd.rc.top + thick;
-        }
-        else if (ctrl.Edge == BarEdge.Bottom)
-        {
-            abd.rc.top = abd.rc.bottom - thick;
-        }
-        else if (ctrl.Edge == BarEdge.Left)
-        {
-            abd.rc.right = abd.rc.left + thick;
-        }
-        else
-        {
-            abd.rc.left = abd.rc.right - thick;
-        }
-
+        // Always right at the edge of the monitor. Explorer moves a bar inwards while it still counts the strip of one
+        // that was just closed, and that left an empty gap above the bar.
+        Rectangle nextBounds = ComputeBounds(b, thick);
+        abd.rc.left = nextBounds.Left;
+        abd.rc.top = nextBounds.Top;
+        abd.rc.right = nextBounds.Right;
+        abd.rc.bottom = nextBounds.Bottom;
         SHAppBarMessage(ABM_SETPOS, ref abd);
-        Rectangle nextBounds = new Rectangle(abd.rc.left, abd.rc.top, Math.Max(1, abd.rc.right - abd.rc.left), Math.Max(1, abd.rc.bottom - abd.rc.top));
         if (Bounds != nextBounds) Bounds = nextBounds;
     }
 

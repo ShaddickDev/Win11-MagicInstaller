@@ -4,7 +4,7 @@
 #   scripts/ci-jobs.sh --test     checks the rules below
 # A new Windows job needs a line in jobs_for and an "if:" like the others. Without the "if:" it always runs.
 set -euo pipefail
-all='csharp setup bar dock rust disk'
+all='csharp setup bar panel dock rust disk'
 
 # reads changed paths, one per line
 jobs_for() {
@@ -21,6 +21,9 @@ jobs_for() {
         esac
         case "$f" in
             app/source/Bar.cs | app/source/Capture.cs | app/source/Sync-SignalRGB.ps1 | app/source/themes.json | scripts/test-bar-and-lights.ps1 | scripts/test-capture.ps1) out+='bar ' ;;
+        esac
+        case "$f" in
+            app/source/QuickSettings.cs | scripts/test-quick-settings.ps1) out+='panel ' ;;
         esac
         case "$f" in
             app/source/Dock.cs | scripts/test-dock.ps1) out+='dock ' ;;
@@ -43,10 +46,11 @@ if [ "${1:-}" = --test ]; then
     }
     check 'README.md CHANGELOG.md app/autounattend.xml' ''
     check 'app/source/Bar.cs' 'bar csharp'
+    check 'app/source/QuickSettings.cs' 'csharp panel'
     check 'app/source/Sync-SignalRGB.ps1' 'bar setup'
     check 'app/source/Finish-Later.ps1 rust/win11-magic-wm/src/main.rs' 'rust setup'
     check 'app/autowipe.cmd' 'disk'
-    check 'README.md .github/workflows/verify.yml' 'bar csharp disk dock rust setup'
+    check 'README.md .github/workflows/verify.yml' 'bar csharp disk dock panel rust setup'
     exit 0
 fi
 
