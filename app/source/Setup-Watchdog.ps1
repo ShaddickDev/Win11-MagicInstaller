@@ -44,6 +44,7 @@ $state = 'running'; $msg = 'Something got stuck, so the PC restarts and setup pi
 if ($n -ge 2) {
     # Second time: finished as it stands; what's missing installs after the restart
     Set-Content $done "finished by the watchdog $(Get-Date -Format s): $reason"
+    Remove-Item "$S\setup-runs.txt" -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
     $p = Join-Path ([Environment]::GetFolderPath('Desktop')) 'SETUP-PROBLEMS.txt'
     Add-Content $p "Setup got stuck twice ($reason). It was finished off and the rest installs in the background. Details: $S\firstlogon.log"

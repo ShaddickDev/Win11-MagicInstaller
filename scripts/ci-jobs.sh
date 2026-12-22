@@ -29,7 +29,7 @@ jobs_for() {
             rust/win11-magic-wm/* | scripts/test-tiling.ps1) out+='rust ' ;;
         esac
         case "$f" in
-            app/autowipe.cmd | app/source/Format-EFI.c | scripts/test-autowipe*) out+='disk ' ;;
+            app/autowipe.cmd | app/source/Format-EFI.c | app/source/ntfs-template.py | scripts/test-autowipe*) out+='disk ' ;;
         esac
     done
     echo "$out"

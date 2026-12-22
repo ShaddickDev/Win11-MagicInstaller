@@ -76,6 +76,9 @@ for /f "tokens=1,* delims=:" %%a in ('dism /English /Get-WimInfo /WimFile:"%IMG%
 )
 if not defined IDX ( echo Windows 11 Pro not found in %IMG%: skipping. >> "%LOG%" & set "EC=W11M-E103" & goto skip )
 
+rem everything the install needs from the stick is checked before anything is erased
+if not exist "%U%\autounattend.xml" ( echo No autounattend.xml on the stick: skipping. >> "%LOG%" & set "EC=W11M-E501" & goto skip )
+
 call :step "looking for drives"
 rem ---- free drive letters for the new partitions (check BOTH filesystem AND diskpart list volume so RAW/unmounted volumes never collide)
 echo list volume> X:\aw-vlist.txt
@@ -107,7 +110,18 @@ for /f "tokens=2" %%a in ('type X:\aw-disks.txt ^| find "  Disk "') do (
 
 rem In the window, every case that used to hand over to Windows Setup's own disk screen shows the
 rem drive list instead (WHY says why), so the blue Setup screens never show. Without the window: as before.
-if exist "%U%\autowipe.done" ( echo autowipe.done found on the stick: no automatic install. >> "%LOG%" & set "EC=W11M-E206" & set "WHY=This stick has installed Windows once already, so it won't erase a drive by itself again. Choose one to install again." & goto pick )
+rem The PC may start from the stick again right after an install. If the new Windows has never started, hand over to it once.
+if exist "%U%\autowipe.done" if not exist "%U%\autowipe.again" (
+    set "NEW="
+    for %%d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if not defined NEW if /i not "%%d:"=="%U%" if exist %%d:\Windows\Setup\Scripts\version.txt if exist %%d:\Windows\Panther\unattend.xml if not exist %%d:\Windows\Setup\Scripts\specialize.log set "NEW=%%d"
+    if defined NEW (
+        echo The Windows on !NEW!: has not started yet, handing over to it. >> "%LOG%"
+        echo.> "%U%\autowipe.again"
+        call :start_windows !NEW!
+        if defined BOOTNEXT goto finished
+    )
+)
+if exist "%U%\autowipe.done" ( echo autowipe.done found on the stick: no automatic install. >> "%LOG%" & set "EC=W11M-E206" & set "WHY=This stick has already installed Windows. If you just did that, take the stick out and restart the PC. To install again, choose a drive." & goto pick )
 if /i "%MODE%"=="AUTO_NVME" goto auto_nvme
 if not defined MODEL ( echo No drive picked in the app. >> "%LOG%" & set "EC=W11M-E205" & set "WHY=No drive was picked in the app. Choose where Windows goes." & goto pick )
 if not defined SIZEGB ( echo target.txt has no size. >> "%LOG%" & set "EC=W11M-E205" & set "WHY=The drive picked in the app has incomplete details. Choose where Windows goes." & goto pick )
@@ -351,9 +365,22 @@ set "EC="
 
 call :step "STEP 2 - copying Windows onto the drive"
 >>"%ST%" echo STEP 2
+set /a APPLY=0
+:apply
+set /a APPLY+=1
 dism /English /Apply-Image /ImageFile:"%IMG%" %SWM% /Index:%IDX% /ApplyDir:%WL%:\ > X:\aw-dism.txt 2>&1
 set "DERR=%errorlevel%"
 type X:\aw-dism.txt >> "%LOG%"
+rem A stick that drops out for a moment or one bad read ends DISM. The drive is already erased by now, so it's worth
+rem three tries: wait for the stick to come back, empty the Windows partition and copy again.
+if not "%DERR%"=="0" if %APPLY% LSS 3 (
+    echo DISM ended with code %DERR% on try %APPLY%, copying again >> "%LOG%"
+    call :step "STEP 2 - copying Windows again after a read or write error"
+    for /l %%i in (1,1,30) do if not exist "%IMG%" ping -n 3 127.0.0.1 >nul
+    ping -n 11 127.0.0.1 >nul
+    format %WL%: /FS:NTFS /V:Windows /Y /Q /X >> "%LOG%" 2>&1 || echo   could not empty %WL%: first, copying over what is there >> "%LOG%"
+    goto apply
+)
 if not "%DERR%"=="0" (
     echo DISM ended with code %DERR% >> "%LOG%"
     set "EC=W11M-E401"
@@ -399,7 +426,9 @@ mkdir %WL%:\Windows\Setup\Scripts 2>nul
 call :step "STEP 3 - copying autounattend.xml"
 set "EC=W11M-E501"
 mkdir %WL%:\Windows\Panther 2>nul
-copy /y "%U%\autounattend.xml" %WL%:\Windows\Panther\unattend.xml >> "%LOG%" || goto fail
+for /l %%i in (1,1,5) do if not exist "%WL%:\Windows\Panther\unattend.xml" (
+    copy /y "%U%\autounattend.xml" %WL%:\Windows\Panther\unattend.xml >> "%LOG%" 2>&1 || ( del %WL%:\Windows\Panther\unattend.xml 2>nul & ping -n 6 127.0.0.1 >nul )
+)
 if not exist "%WL%:\Windows\Panther\unattend.xml" goto fail
 set "EC="
 rem The Wi-Fi the USB builder saved: moved into the new Windows (imported at first sign-in, then deleted)
@@ -418,14 +447,26 @@ rem A stick built with the 2023-signed boot manager (the PC trusts Microsoft's 2
 rem installs the 2023-signed boot manager too, so the new Windows starts on that PC (bcdboot /bootex, KB5025885)
 set "BEX="
 if exist "%U%\efi\boot\w11c-boot2023.txt" set "BEX=/bootex"
-bcdboot %WL%:\Windows /s %SL%: /f UEFI %BEX% >> "%LOG%" 2>&1
-if errorlevel 1 if defined BEX ( echo bcdboot /bootex failed, trying without it >> "%LOG%" & bcdboot %WL%:\Windows /s %SL%: /f UEFI >> "%LOG%" 2>&1 )
-if errorlevel 1 ( set "EC=W11M-E601" & goto fail )
+set "BOOTED="
+for /l %%i in (1,1,3) do if not defined BOOTED (
+    if %%i GTR 1 ( echo bcdboot failed, trying again >> "%LOG%" & ping -n 6 127.0.0.1 >nul )
+    bcdboot %WL%:\Windows /s %SL%: /f UEFI %BEX% >> "%LOG%" 2>&1 && set "BOOTED=1"
+    if not defined BOOTED if defined BEX ( echo bcdboot /bootex failed, trying without it >> "%LOG%" & bcdboot %WL%:\Windows /s %SL%: /f UEFI >> "%LOG%" 2>&1 && set "BOOTED=1" )
+)
+if not defined BOOTED ( set "EC=W11M-E601" & goto fail )
+rem The start-up file every PC looks for by itself, in case the firmware forgets or never saved Windows' own entry
+if not exist %SL%:\EFI\Boot\bootx64.efi if exist %SL%:\EFI\Microsoft\Boot\bootmgfw.efi (
+    mkdir %SL%:\EFI\Boot 2>nul
+    copy /y %SL%:\EFI\Microsoft\Boot\bootmgfw.efi %SL%:\EFI\Boot\bootx64.efi >> "%LOG%" 2>&1
+)
+del "%U%\autowipe.again" 2>nul
+call :start_windows %WL%
 
 echo autowipe finished OK %date% %time% >> "%LOG%"
 copy /y "%LOG%" %WL%:\Windows\Panther\autowipe.log >nul 2>&1
-copy /y "%LOG%" "%USBLOG%" >nul 2>&1
 echo %date% %time% > "%U%\autowipe.done"
+:finished
+copy /y "%LOG%" "%USBLOG%" >nul 2>&1
 echo.> X:\aw-done
 rem the window restarts the PC itself once it has shown that it's done
 if defined AW_GUI ( >>"%ST%" echo DONE& exit /b 0 )
@@ -591,12 +632,11 @@ if not defined EFI_OK copy /y X:\aw-fmt.txt X:\aw-fmt-efi.txt >nul
 call :fmt WIN_OK %WL% NTFS Windows "/Q /X /NoTrim"
 if not defined WIN_OK call :fmt WIN_OK %WL% NTFS Windows "/Q /X"
 if not defined WIN_OK call :fmt WIN_OK %WL% NTFS Windows "/Q /X /A:4096"
-if not defined WIN_OK if exist "%U%\w11m-fat32.exe" (
-    echo --- can the drive store plain writes on %WL%: --- >> "%LOG%"
-    "%U%\w11m-fat32.exe" %WL%: --test >> "%LOG%" 2>&1
-)
+if not defined WIN_OK copy /y X:\aw-fmt.txt X:\aw-fmt-win.txt >nul
+if not defined WIN_OK call :own_ntfs
 if defined EFI_OK set "EFI_EVER=1"
 if defined WIN_OK set "WIN_EVER=1"
+if not defined WIN_OK copy /y X:\aw-fmt-win.txt X:\aw-fmt.txt >nul
 if not defined EFI_OK copy /y X:\aw-fmt-efi.txt X:\aw-fmt.txt >nul
 exit /b 0
 
@@ -610,6 +650,24 @@ set "FE=!errorlevel!"
 type X:\aw-own.txt >> "%LOG%"
 echo   our own formatter ended with code !FE! >> "%LOG%"
 if "!FE!"=="0" set "EFI_OK=1"
+exit /b 0
+
+rem ---- the same for the Windows partition: the program puts a small, empty NTFS at its start, tested with real writes
+rem first, and diskpart lets Windows itself grow it to the whole partition. chkdsk then gives it a normal size journal.
+:own_ntfs
+if not exist "%U%\w11m-fat32.exe" ( echo   w11m-fat32.exe is not on the stick, so our own formatter is skipped >> "%LOG%" & exit /b 0 )
+echo --- our own NTFS formatter on %WL%: --- >> "%LOG%"
+"%U%\w11m-fat32.exe" %WL%: --ntfs > X:\aw-own.txt 2>&1
+set "FE=!errorlevel!"
+type X:\aw-own.txt >> "%LOG%"
+echo   our own NTFS formatter ended with code !FE! >> "%LOG%"
+if not "!FE!"=="0" exit /b 0
+ping -n 16 127.0.0.1 >nul
+(echo select volume %WL%& echo extend filesystem)> X:\aw-grow.txt
+diskpart /s X:\aw-grow.txt >> "%LOG%" 2>&1
+if errorlevel 1 ( echo   Windows could not grow it to the whole partition >> "%LOG%" & exit /b 0 )
+chkdsk %WL%: /L:65536 >> "%LOG%" 2>&1
+set "WIN_OK=1"
 exit /b 0
 
 rem ---- %1 = variable to set when it works, %2 = letter, %3 = file system, %4 = label, %5 = switches
@@ -627,6 +685,14 @@ rem ---- remember the step, here and for the first cmd.exe
 set "FAILSTEP=%~1"
 >X:\aw-phase.txt echo %~1
 echo == %~1 >> "%LOG%"
+exit /b 0
+
+rem ---- %1 = the letter of the new Windows: the PC starts it next, even with the stick still in. Sets BOOTNEXT when that worked.
+:start_windows
+set "BOOTNEXT="
+if not exist "%U%\w11m-fat32.exe" ( echo   w11m-fat32.exe is not on the stick, so the start order stays as it is >> "%LOG%" & exit /b 0 )
+"%U%\w11m-fat32.exe" %1: --boot > X:\aw-boot.txt 2>&1 && set "BOOTNEXT=1"
+type X:\aw-boot.txt >> "%LOG%"
 exit /b 0
 
 rem ---- %1 = a Windows code DISM can end with, %2 = our code for it
@@ -663,7 +729,7 @@ if "%EC%"=="W11M-E401" set "EMSG=Copying Windows onto the drive failed." & set "
 if "%EC%"=="W11M-E402" set "EMSG=The Windows image on the stick is damaged." & set "EFIX=Rebuild the stick, on another USB stick if it repeats."
 if "%EC%"=="W11M-E403" set "EMSG=The drive ran out of space while copying Windows." & set "EFIX=Choose a drive of 64 GB or more."
 if "%EC%"=="W11M-E404" set "EMSG=The stick or the drive stopped responding while copying Windows." & set "EFIX=Use another USB port, then another stick. If it repeats, the drive may be failing."
-if "%EC%"=="W11M-E501" set "EMSG=The settings file autounattend.xml could not be copied from the stick." & set "EFIX=Keep the stick plugged in and rebuild it if the file is missing."
+if "%EC%"=="W11M-E501" set "EMSG=The settings file autounattend.xml is missing from the stick or could not be copied." & set "EFIX=Keep the stick plugged in, or rebuild it."
 if "%EC%"=="W11M-E601" set "EMSG=Windows was copied but could not be made bootable." & set "EFIX=Try again. If it repeats, update the BIOS and rebuild the stick."
 exit /b 0
 

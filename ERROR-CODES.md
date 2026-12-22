@@ -46,7 +46,7 @@ The codes are set in `app/autowipe.cmd` (`:explain`).
 | `W11M-E311` | The new partitions could not be created on the drive. | Turn the PC fully off and on, then try again. If it repeats, try another drive. |
 | `W11M-E312` | The partitions never showed up as volumes, so they could not be formatted. | Turn the PC fully off and on, then try again. |
 | `W11M-E313` | The boot partition could not be formatted in any of 4 layouts, though the Windows partition could. | Turn the PC fully off and on, then try again. If it repeats, update the SSD firmware. |
-| `W11M-E314` | The drive refused to format the Windows partition. | Update the SSD firmware and BIOS, or try another drive. |
+| `W11M-E314` | The drive refused to format the Windows partition, with Windows' formatters and with ours. | Update the SSD firmware and BIOS, or try another drive. |
 | `W11M-E315` | The partitions were formatted but could not be opened. | Turn the PC fully off and on, then try again. |
 | `W11M-E316` | The drive refused every format. | Turn off Intel VMD/RAID in the BIOS, update the SSD firmware and turn the PC fully off and on. If it repeats, the drive is probably failing. |
 
@@ -54,7 +54,7 @@ The codes are set in `app/autowipe.cmd` (`:explain`).
 
 | Code | Problem | What to try |
 |---|---|---|
-| `W11M-E401` | Copying Windows onto the drive failed. | Try again. If it repeats, rebuild the stick. |
+| `W11M-E401` | Copying Windows onto the drive failed three times. | Try again. If it repeats, rebuild the stick. |
 | `W11M-E402` | The Windows image on the stick is damaged. | Rebuild the stick, on another USB stick if it repeats. |
 | `W11M-E403` | The drive ran out of space while copying Windows. | Choose a drive of 64 GB or more. |
 | `W11M-E404` | The stick or the drive stopped responding while copying Windows. | Use another USB port, then another stick. If it repeats, the drive may be failing. |
@@ -63,7 +63,7 @@ The codes are set in `app/autowipe.cmd` (`:explain`).
 
 | Code | Problem | What to try |
 |---|---|---|
-| `W11M-E501` | The settings file autounattend.xml could not be copied from the stick. | Keep the stick plugged in and rebuild it if the file is missing. |
+| `W11M-E501` | The settings file autounattend.xml is missing from the stick or could not be copied. A missing file is noticed before anything is erased. | Keep the stick plugged in, or rebuild it. |
 
 ## Making it bootable
 

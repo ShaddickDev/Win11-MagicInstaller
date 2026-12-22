@@ -222,7 +222,9 @@ foreach ($d in (Get-PSDrive -PSProvider FileSystem)) {
 
 # Install staged drivers even if the USB stick was removed right after WinPE
 if (Test-Path 'C:\Windows\Setup\Drivers') {
-    pnputil.exe /add-driver 'C:\Windows\Setup\Drivers\*.inf' /subdirs /install | Out-Null
+    # At most 10 minutes: a driver that hangs must not stop Windows Setup. The first sign-in tries them again.
+    $pnp = Start-Process pnputil.exe -PassThru -WindowStyle Hidden -ArgumentList '/add-driver C:\Windows\Setup\Drivers\*.inf /subdirs /install'
+    if (-not $pnp.WaitForExit(600000)) { & taskkill.exe /PID $pnp.Id /T /F | Out-Null; Write-Output 'The drivers took over 10 minutes and were stopped' }
 }
 
 # Saved Wi-Fi (copied here from the stick): known to Windows before anyone signs in
