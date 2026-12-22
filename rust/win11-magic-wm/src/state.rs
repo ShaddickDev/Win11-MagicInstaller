@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::anticheat::{is_video_app, parse_hex_to_colorref, SETUP_COVER_EXE};
 use crate::layout::{compute_layout, find_neighbor, Direction, LayoutKind, Rect};
+use crate::memory::Awaited;
 use crate::tree::{Slot, Tree};
 use crate::win32::{
     base64_encode, close_window, cursor_pos, desktop_signature, enumerate_monitors, focus_desktop,
@@ -37,6 +38,9 @@ pub struct Workspace {
     pub layout: LayoutKind,
     pub master_ratio: f32,
     pub monocle: bool,
+    /// The tiles from before a restart, with placeholders for windows that haven't opened again yet.
+    pub memory: Option<Tree>,
+    pub awaited_floats: Vec<WinId>,
 }
 
 impl Default for Workspace {
@@ -48,6 +52,8 @@ impl Default for Workspace {
             layout: LayoutKind::Bsp,
             master_ratio: 0.54,
             monocle: false,
+            memory: None,
+            awaited_floats: Vec::new(),
         }
     }
 }
@@ -81,6 +87,24 @@ impl Workspace {
             self.last = slot.as_ref().map_or(0, |s| s.neighbour());
         }
         slot
+    }
+
+    /// Puts a window that opened again in the place of its placeholder.
+    pub fn fill(&mut self, placeholder: WinId, h: WinId) {
+        let Some(memory) = &mut self.memory else {
+            return;
+        };
+        let untouched = memory.only(&|w| self.tiles.contains(w)) == self.tiles;
+        memory.rename(placeholder, h);
+        let mut goal = memory.only(&|w| w == h || self.tiles.contains(w));
+        if untouched {
+            self.tiles = goal;
+        } else if !goal.remove(h).is_some_and(|slot| self.tiles.insert_at(&slot, h)) {
+            self.tiles.insert(Some(self.last), h, false);
+        }
+        if self.last == 0 {
+            self.last = h;
+        }
     }
 
     /// The window to focus when this workspace is shown.
@@ -139,7 +163,7 @@ pub struct WmState {
     parked: Vec<MonitorState>,
     pub focused_mon: usize,
     /// Windows you floated by hand, remembered while they are minimized.
-    floating: HashSet<WinId>,
+    pub floating: HashSet<WinId>,
     /// Tracks windows we explicitly hid on inactive workspaces so we ALWAYS restore them on exit.
     hidden_by_wm: HashSet<WinId>,
     /// Shows (true) and hides (false) that the window hasn't carried out yet.
@@ -153,12 +177,23 @@ pub struct WmState {
     unmovable: HashSet<WinId>,
     opened: HashMap<WinId, Instant>,
     corrections: HashMap<WinId, Correction>,
+    /// Tiles that already got extra room for their program's minimum size, once per change of the layout.
+    widened: HashSet<WinId>,
     last_rects: HashMap<WinId, Rect>,
     drag: Option<Drag>,
     /// A mouse button was down at the last look; tiles stay put until it is released.
     held: bool,
-    dirty: HashSet<usize>,
+    pub dirty: HashSet<usize>,
     signature: u64,
+    /// Windows from before a restart that haven't opened again, by placeholder.
+    pub awaited: HashMap<WinId, Awaited>,
+    pub awaited_until: Option<Instant>,
+    pub layout_path: PathBuf,
+    pub layout_seen: String,
+    pub layout_saved: String,
+    pub layout_age: u32,
+    /// Windows is shutting down and closes every program: the saved layout has to stay as it is.
+    shutting_down: bool,
     pub paused: bool,
     pub shield_active: bool,
     pub shield_reason: String,
@@ -209,11 +244,19 @@ impl WmState {
             unmovable: HashSet::new(),
             opened: HashMap::new(),
             corrections: HashMap::new(),
+            widened: HashSet::new(),
             last_rects: HashMap::new(),
             drag: None,
             held: false,
             dirty: HashSet::new(),
             signature: 0,
+            awaited: HashMap::new(),
+            awaited_until: None,
+            layout_path: wm_dir.join("layout.txt"),
+            layout_seen: String::new(),
+            layout_saved: String::new(),
+            layout_age: 0,
+            shutting_down: false,
             paused: false,
             shield_active: false,
             shield_reason: String::new(),
@@ -240,17 +283,18 @@ impl WmState {
             last_json_sig: String::new(),
             scripts_dir,
         };
-        st.show_windows_left_hidden();
+        let hidden = st.windows_left_hidden();
+        st.load_layout(&hidden);
+        st.show_right_windows(&hidden);
         st.reload_theme_colors(true);
         st
     }
 
     // ---- Windows on other workspaces are hidden. The list on disk brings them back if we were killed. ----
 
-    fn show_windows_left_hidden(&mut self) {
-        let Ok(text) = fs::read_to_string(&self.hidden_list_path) else {
-            return;
-        };
+    fn windows_left_hidden(&mut self) -> Vec<WinId> {
+        let text = fs::read_to_string(&self.hidden_list_path).unwrap_or_default();
+        let mut found = Vec::new();
         for line in text.lines() {
             let mut f = line.splitn(3, ' ');
             let (Some(h), Some(pid), Some(exe)) = (
@@ -266,13 +310,60 @@ impl WmState {
                 && window_pid(h) == pid
                 && self.proc_cache.get_exe_name(pid) == exe
             {
-                show_window_workspace(h);
+                found.push(h);
             }
         }
-        let _ = fs::remove_file(&self.hidden_list_path);
+        found
     }
 
-    fn save_hidden_list(&mut self) {
+    /// At the start: shows the windows of the workspaces you see and hides the others.
+    fn show_right_windows(&mut self, hidden: &[WinId]) {
+        self.hidden_by_wm.extend(hidden);
+        self.sync_visibility();
+        for &h in hidden {
+            if self.locate(h).is_none() {
+                self.show(h);
+            }
+        }
+        for m in &mut self.monitors {
+            for ws in &mut m.workspaces {
+                ws.last = ws.tiles.windows().first().copied().unwrap_or(0);
+                self.seen.extend(ws.all());
+            }
+        }
+        self.dirty.extend(0..self.monitors.len());
+        self.save_hidden_list();
+    }
+
+    fn sync_visibility(&mut self) {
+        let mut wanted = Vec::new();
+        for mon in &self.monitors {
+            for (wi, ws) in mon.workspaces.iter().enumerate() {
+                wanted.extend(ws.all().into_iter().map(|h| (h, wi == mon.active_ws)));
+            }
+        }
+        for (h, visible) in wanted {
+            if visible && self.hidden_by_wm.contains(&h) {
+                self.show(h);
+            } else if !visible && !self.hidden_by_wm.contains(&h) {
+                self.hide(h);
+            }
+        }
+    }
+
+    /// Windows asks every program to close: remember the layout as it is now, and then keep still.
+    pub fn begin_shutdown(&mut self) {
+        if !self.shutting_down {
+            self.save_layout_now();
+            self.shutting_down = true;
+        }
+    }
+
+    pub fn cancel_shutdown(&mut self) {
+        self.shutting_down = false;
+    }
+
+    pub fn save_hidden_list(&mut self) {
         let hidden: Vec<WinId> = self.hidden_by_wm.iter().copied().collect();
         let mut text = String::new();
         for h in hidden {
@@ -282,7 +373,7 @@ impl WmState {
         let _ = fs::write(&self.hidden_list_path, text);
     }
 
-    fn hide(&mut self, h: WinId) {
+    pub fn hide(&mut self, h: WinId) {
         self.hidden_by_wm.insert(h);
         self.pending.insert(h, (false, Instant::now() + SETTLE));
         hide_window_workspace(h);
@@ -384,19 +475,7 @@ impl WmState {
             .unwrap_or(main);
         self.cursor_mon = None;
         // Windows can have changed between a shown and a hidden workspace
-        let mut wanted = Vec::new();
-        for mon in &self.monitors {
-            for (wi, ws) in mon.workspaces.iter().enumerate() {
-                wanted.extend(ws.all().into_iter().map(|h| (h, wi == mon.active_ws)));
-            }
-        }
-        for (h, visible) in wanted {
-            if visible && self.hidden_by_wm.contains(&h) {
-                self.show(h);
-            } else if !visible && !self.hidden_by_wm.contains(&h) {
-                self.hide(h);
-            }
-        }
+        self.sync_visibility();
         self.save_hidden_list();
         self.dirty.extend(0..self.monitors.len());
     }
@@ -453,6 +532,9 @@ impl WmState {
     /// closed or got the focus, or a drag ended. Returns `Some(true)` if Shield just activated,
     /// `Some(false)` if Shield just deactivated (so main loop toggles tiling hotkeys).
     pub fn tick(&mut self, full: bool) -> Option<bool> {
+        if self.shutting_down {
+            return None;
+        }
         if self.monitors.is_empty() {
             self.monitors = enumerate_monitors().into_iter().map(MonitorState::new).collect();
             return None;
@@ -550,6 +632,9 @@ impl WmState {
         // ---- Reconcile managed windows per monitor/workspace
         self.reconcile_windows(&visible, fg);
         self.write_state_json(shield_transition.is_some());
+        if full && self.tick_count % 5 == 0 && !self.held {
+            self.save_layout_when_settled();
+        }
 
         shield_transition
     }
@@ -639,6 +724,10 @@ impl WmState {
                 }
                 continue;
             }
+            if w.tileable && !self.seen.contains(&h) && !self.awaited.is_empty() && self.take_old_place(w) {
+                self.opened.insert(h, now);
+                continue;
+            }
             if self.floating.contains(&h) {
                 let mi = self.monitor_of(h);
                 self.monitors[mi].active_mut().floats.push(h);
@@ -698,6 +787,9 @@ impl WmState {
 
         // 6. Put everything in its place, but never pull a window out of your hand
         if !held && !self.paused {
+            if !self.dirty.is_empty() {
+                self.widened.clear();
+            }
             for mi in std::mem::take(&mut self.dirty) {
                 self.retile_monitor(mi);
             }
@@ -731,6 +823,7 @@ impl WmState {
 
     /// Catches up with a click that came less than a tick before a hotkey.
     pub fn sync_focus(&mut self) {
+        self.widened.clear();
         let fg = foreground_window();
         if fg == self.last_focused || fg == self.own_focus {
             return;
@@ -934,10 +1027,35 @@ impl WmState {
                     c.tries += 1;
                     c.total += 1;
                     self.place(mi, h, want);
+                } else if c.tries >= 4 && self.widened.insert(h) && self.make_room(mi, h, want, seen) {
+                    self.retile_monitor(mi);
+                    break; // every tile may have moved
                 }
             }
         }
         self.corrections.retain(|&h, _| is_window_alive(h));
+    }
+
+    /// Some programs refuse to get smaller than a certain size and would cover the tile next to them.
+    /// Gives such a window the size it insists on, and the neighbours the rest.
+    fn make_room(&mut self, mi: usize, h: WinId, want: Rect, seen: Rect) -> bool {
+        let gap = self.inner_gap;
+        let area = self.monitors[mi].desc.work_area.inset(self.outer_gap);
+        let ws = self.monitors[mi].active_mut();
+        if ws.layout != LayoutKind::Bsp || ws.monocle {
+            return false;
+        }
+        let mut changed = false;
+        for (horizontal, over, size, all) in [
+            (true, seen.width() - want.width(), seen.width(), area.width()),
+            (false, seen.height() - want.height(), seen.height(), area.height()),
+        ] {
+            // Not for one that wants nearly everything: the others have to stay usable
+            if over > 4 && size <= all * 3 / 4 {
+                changed |= ws.tiles.grow(h, horizontal, over, area, gap);
+            }
+        }
+        changed
     }
 
     fn refresh_borders(&self) {
@@ -989,6 +1107,7 @@ impl WmState {
             self.hide(h);
         }
         self.save_hidden_list();
+        self.save_layout_now(); // a switch is worth remembering at once
         self.write_state_json(true);
     }
 
@@ -1061,6 +1180,7 @@ impl WmState {
             }
             self.hide(fg);
             self.save_hidden_list();
+            self.save_layout_now();
         }
         self.write_state_json(true);
     }
@@ -1267,6 +1387,9 @@ impl WmState {
     /// Clean-exit safety guarantee: restores ALL windows hidden on off-screen workspaces
     /// and resets DWM border colors so no user window is ever left hidden or orphaned!
     pub fn restore_all_on_exit(&mut self) {
+        if !self.shutting_down {
+            self.save_layout_now();
+        }
         for h in std::mem::take(&mut self.hidden_by_wm) {
             show_window_workspace(h);
         }
