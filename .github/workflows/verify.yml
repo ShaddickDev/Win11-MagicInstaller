@@ -81,9 +81,28 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install the bar's icon font
+        shell: pwsh
+        run: |
+          curl.exe -sSL --retry 3 -o "$env:TEMP\jb.zip" https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip
+          Expand-Archive "$env:TEMP\jb.zip" "$env:TEMP\jb"
+          Copy-Item "$env:TEMP\jb\JetBrainsMonoNerdFont-Regular.ttf" C:\Windows\Fonts
+          New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' 'JetBrainsMono NF (TrueType)' -Value JetBrainsMonoNerdFont-Regular.ttf -Force | Out-Null
+          Add-Type -Name F -Namespace N -MemberDefinition '[DllImport("gdi32.dll", CharSet = CharSet.Unicode)] public static extern int AddFontResource(string f);'
+          [N.F]::AddFontResource('C:\Windows\Fonts\JetBrainsMonoNerdFont-Regular.ttf')
       - name: Run the native bar and the SignalRGB sync
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-bar-and-lights.ps1
+      - name: Keep the pictures of the bar
+        if: always()
+        shell: pwsh
+        run: Copy-Item "$env:TEMP\w11m-bar-test\pictures" bar-pictures -Recurse -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bar-pictures
+          path: bar-pictures
+          if-no-files-found: ignore
       - name: Use the screenshot tool
         if: always()
         shell: cmd

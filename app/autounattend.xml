@@ -6784,6 +6784,7 @@ sealed class BarTheme
     public Color Bg2 = Color.FromArgb(59, 66, 82);
     public Color Fg = Color.FromArgb(216, 222, 233);
     public Color Sub = Color.FromArgb(165, 171, 182);
+    public Color Faint = Color.FromArgb(119, 126, 141);
     public Color Accent = Color.FromArgb(136, 192, 208);
     public Color Border = Color.FromArgb(67, 76, 94);
     public Color Hover = Color.FromArgb(76, 86, 106);
@@ -6793,7 +6794,7 @@ sealed class BarTheme
         return Color.FromArgb(Convert.ToInt32(h, 16) | unchecked((int)0xFF000000));
     }
 
-    static Color Mix(Color a, Color b, double f)
+    public static Color Mix(Color a, Color b, double f)
     {
         return Color.FromArgb(
             (int)(a.R + (b.R - a.R) * f),
@@ -6861,16 +6862,54 @@ sealed class BarTheme
         t.Border = Mix(t.Bg, t.Fg, 0.16);
         t.Hover = Mix(t.Bg, t.Fg, 0.22);
         t.Sub = Mix(t.Bg, t.Fg, 0.58);
+        t.Faint = Mix(t.Bg, t.Fg, 0.42);
         return t;
     }
+}
+
+// The workspaces of one monitor
+sealed class MonitorSpaces
+{
+    public Rectangle Bounds;
+    public int ActiveWorkspace;
+    public bool[] Populated = new bool[10];
+    public string LayoutName = "BSP";
 }
 
 sealed class KomorebiSnapshot
 {
     public bool Online;
-    public int ActiveWorkspace;
-    public bool[] Populated = new bool[10];
-    public string LayoutName = "BSP";
+    public bool Komorebi;          // asked komorebi rather than the built-in window manager
+    public int FocusedIndex;
+    public List&lt;MonitorSpaces&gt; Monitors = new List&lt;MonitorSpaces&gt;();
+    static readonly MonitorSpaces Nothing = new MonitorSpaces();
+
+    // The monitor a bar is on. An older window manager only reports the focused one, which then stands for all.
+    public int IndexFor(Rectangle screen)
+    {
+        Point mid = new Point(screen.X + screen.Width / 2, screen.Y + screen.Height / 2);
+        for (int i = 0; i &lt; Monitors.Count; i++)
+            if (Monitors[i].Bounds.Contains(mid)) return i;
+        return Monitors.Count == 0 ? -1 : Math.Min(Math.Max(0, FocusedIndex), Monitors.Count - 1);
+    }
+
+    public MonitorSpaces For(Rectangle screen)
+    {
+        int i = IndexFor(screen);
+        return i &lt; 0 ? Nothing : Monitors[i];
+    }
+
+    public string Signature()
+    {
+        StringBuilder sb = new StringBuilder(Online ? "1" : "0");
+        sb.Append(FocusedIndex);
+        foreach (MonitorSpaces m in Monitors)
+        {
+            sb.Append('|').Append(m.Bounds).Append(m.ActiveWorkspace).Append(m.LayoutName);
+            foreach (bool b in m.Populated) sb.Append(b ? '1' : '0');
+        }
+        return sb.ToString();
+    }
 }
 
 // Tiny strict C# 5 JSON parser for komorebic state output
@@ -7069,6 +7108,13 @@ sealed class BarController : ApplicationContext
     public string ActiveTitle = "";
     public string BellGlyph = "\U000F009A";
     public bool NetworkUp = true;
+    public bool NetworkWired;
+    public Bitmap ActiveIcon;
+    IntPtr iconWindow = IntPtr.Zero;
+    DateTime iconRead = DateTime.MinValue;
+    public readonly AudioMonitor Audio = new AudioMonitor();
+    System.Windows.Forms.Timer visTimer;    // only runs while there is something to draw
+    int shownVolume = int.MinValue;
 
     // YASB-parity live telemetry, weather, media, and inline popups
     public int CpuPct;
@@ -7128,6 +7174,7 @@ sealed class BarController : ApplicationContext
         Edge = ResolveEdge();
         Theme = BarTheme.Load(StateDir, ScriptsDir);
         BarHidden = File.Exists(HiddenFlag);
+        Audio.Paused = BarHidden;
         CaptureThemeStamps();
         ReadBell(true);
         UpdateNetwork();
@@ -7139,6 +7186,16 @@ sealed class BarController : ApplicationContext
         if (!BarHidden) RebuildBars();
 
         komoTimer = new System.Threading.Timer(PollKomorebiCallback, null, 0, 150);
+
+        visTimer = new System.Windows.Forms.Timer();
+        visTimer.Interval = 33;
+        visTimer.Tick += delegate
+        {
+            bool playing = Audio.Active;
+            foreach (BarForm f in bars) if (!f.IsDisposed) f.InvalidateVisualiser();
+            if (!playing) visTimer.Stop();
+        };
+        Audio.Start();
 
         uiTimer = new System.Windows.Forms.Timer();
         uiTimer.Interval = 120;
@@ -7218,7 +7275,8 @@ sealed class BarController : ApplicationContext
         if (nowHidden != BarHidden)
         {
             BarHidden = nowHidden;
-            if (BarHidden) { ClosePopup(); DestroyBars(); }
+            Audio.Paused = BarHidden;
+            if (BarHidden) { visTimer.Stop(); ClosePopup(); DestroyBars(); }
             else RebuildBars();
             return;
         }
@@ -7233,6 +7291,14 @@ sealed class BarController : ApplicationContext
         if (media != null &amp;&amp; media != MediaTitle) { MediaTitle = media; dirty = true; }
 
         CheckFullscreen();
+
+        // Nobody can see the visualiser when every bar is under a full-screen window
+        bool covered = bars.Count &gt; 0;
+        foreach (BarForm f in bars) if (!f.UnderFullscreen) covered = false;
+        Audio.Paused = covered;
+        if (Audio.Active &amp;&amp; !visTimer.Enabled) visTimer.Start();
+        int vol = Audio.VolumePct * 2 + (Audio.Muted ? 1 : 0);
+        if (vol != shownVolume) { shownVolume = vol; dirty = true; }
 
         // Watch theme/palette/layout changes roughly every ~600ms
         if ((uiTickCount % 5) == 0)
@@ -7264,8 +7330,9 @@ sealed class BarController : ApplicationContext
         if ((uiTickCount % 2) == 0)
         {
             string prevTitle = ActiveTitle;
+            Bitmap prevIcon = ActiveIcon;
             UpdateActiveWindow();
-            if (ActiveTitle != prevTitle) dirty = true;
+            if (ActiveTitle != prevTitle || ActiveIcon != prevIcon) dirty = true;
         }
 
         // Notifications bell every ~360ms
@@ -7284,9 +7351,9 @@ sealed class BarController : ApplicationContext
         // Network state every ~5s
         if ((uiTickCount % 42) == 0)
         {
-            bool prevNet = NetworkUp;
+            bool prevNet = NetworkUp, prevWired = NetworkWired;
             UpdateNetwork();
-            if (NetworkUp != prevNet) dirty = true;
+            if (NetworkUp != prevNet || NetworkWired != prevWired) dirty = true;
             // Explorer came up after the bar did: move over to a real AppBar
             foreach (BarForm f in bars) f.CheckRegistration();
         }
@@ -7312,6 +7379,7 @@ sealed class BarController : ApplicationContext
         bool moved = nextEdge != Edge;
         Edge = nextEdge;
         BarHidden = File.Exists(HiddenFlag);
+        Audio.Paused = BarHidden;
         ReadBell(true);
         UpdateNetwork();
         UpdateSysStats();
@@ -7385,7 +7453,7 @@ sealed class BarController : ApplicationContext
         try
         {
             IntPtr h = GetForegroundWindow();
-            if (h == IntPtr.Zero) { ActiveTitle = ""; return; }
+            if (h == IntPtr.Zero) { ActiveTitle = ""; SetIcon(null); iconWindow = h; return; }
             uint pid;
             GetWindowThreadProcessId(h, out pid);
             if (pid == ownPid) return;    // the bar or one of its pop-ups: keep the title of the window behind it
@@ -7393,9 +7461,46 @@ sealed class BarController : ApplicationContext
             int len = GetWindowText(h, sb, sb.Capacity);
             string title = len &gt; 0 ? sb.ToString().Trim() : "";
             if (title == "Program Manager" || title == "Win11MagicBar" || title == "Win11MagicShellCanvas") title = "";
+            bool retitled = title != ActiveTitle;
             ActiveTitle = title;
+            if (title.Length == 0) { SetIcon(null); iconWindow = IntPtr.Zero; }
+            else if (h != iconWindow || ((retitled || ActiveIcon == null) &amp;&amp; (DateTime.UtcNow - iconRead).TotalSeconds &gt; 1.5))
+            {
+                // Some windows only set their icon after a moment, or change it with the title
+                iconWindow = h;
+                iconRead = DateTime.UtcNow;
+                SetIcon(WindowIcon(h));
+            }
         }
         catch { }
+    }
+
+    void SetIcon(Bitmap next)
+    {
+        Bitmap old = ActiveIcon;
+        ActiveIcon = next;
+        if (old != null &amp;&amp; old != next) old.Dispose();
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] static extern IntPtr GetClassLongPtr(IntPtr h, int index);
+
+    static Bitmap WindowIcon(IntPtr h)
+    {
+        IntPtr ico = IntPtr.Zero;
+        // WM_GETICON: big first, as it scales down cleanly. A window that doesn't answer must not hold up the bar.
+        foreach (int kind in new int[] { 1, 2, 0 })
+        {
+            if (SendMessageTimeout(h, 0x7F, (IntPtr)kind, IntPtr.Zero, 2, 40, out ico) == IntPtr.Zero) { ico = IntPtr.Zero; break; }
+            if (ico != IntPtr.Zero) break;
+        }
+        if (ico == IntPtr.Zero) ico = GetClassLongPtr(h, -14);
+        if (ico == IntPtr.Zero) ico = GetClassLongPtr(h, -34);
+        if (ico == IntPtr.Zero) return null;
+        try { using (Icon i = Icon.FromHandle(ico)) return i.ToBitmap(); }
+        catch { return null; }
     }
 
     bool ReadBell(bool force)
@@ -7419,7 +7524,7 @@ sealed class BarController : ApplicationContext
     {
         try
         {
-            bool up = false;
+            bool up = false, wired = false;
             foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (ni.OperationalStatus == OperationalStatus.Up &amp;&amp;
@@ -7427,10 +7532,11 @@ sealed class BarController : ApplicationContext
                     ni.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
                 {
                     up = true;
-                    break;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet &amp;&amp; ni.GetIPProperties().GatewayAddresses.Count &gt; 0) wired = true;
                 }
             }
             NetworkUp = up;
+            NetworkWired = wired;
         }
         catch { }
     }
@@ -7719,16 +7825,7 @@ sealed class BarController : ApplicationContext
         {
             KomorebiSnapshot snap = FetchKomorebiState();
             if (snap == null) return;    // nothing new
-            bool changed = snap.Online != Komo.Online
-                || snap.ActiveWorkspace != Komo.ActiveWorkspace
-                || snap.LayoutName != Komo.LayoutName;
-            if (!changed)
-            {
-                for (int i = 0; i &lt; 10; i++)
-                {
-                    if (snap.Populated[i] != Komo.Populated[i]) { changed = true; break; }
-                }
-            }
+            bool changed = snap.Signature() != Komo.Signature();
             Komo = snap;
             BarForm first = null;
             lock (barsLock) { if (bars.Count &gt; 0) first = bars[0]; }
@@ -7786,18 +7883,20 @@ sealed class BarController : ApplicationContext
                     if (root != null)
                     {
                         snap.Online = true;
-                        snap.ActiveWorkspace = GetInt(root, "active_workspace", 0);
-                        if (snap.ActiveWorkspace &lt; 0 || snap.ActiveWorkspace &gt;= 10) snap.ActiveWorkspace = 0;
-                        object lo;
-                        if (root.TryGetValue("layout", out lo) &amp;&amp; lo != null)
-                            snap.LayoutName = lo.ToString();
-                        List&lt;object&gt; pops = GetList(root, "populated");
-                        if (pops != null)
+                        List&lt;object&gt; mons = GetList(root, "monitors");
+                        if (mons != null)
                         {
-                            int cnt = Math.Min(10, pops.Count);
-                            for (int i = 0; i &lt; cnt; i++)
-                                snap.Populated[i] = pops[i] is bool &amp;&amp; (bool)pops[i];
+                            foreach (object o in mons)
+                            {
+                                Dictionary&lt;string, object&gt; md = o as Dictionary&lt;string, object&gt; ?? new Dictionary&lt;string, object&gt;();
+                                MonitorSpaces ms = ReadWmMonitor(md);
+                                ms.Bounds = new Rectangle(GetInt(md, "x", 0), GetInt(md, "y", 0), GetInt(md, "w", 0), GetInt(md, "h", 0));
+                                object foc;
+                                if (md.TryGetValue("focused", out foc) &amp;&amp; foc is bool &amp;&amp; (bool)foc) snap.FocusedIndex = snap.Monitors.Count;
+                                snap.Monitors.Add(ms);
+                            }
                         }
+                        if (snap.Monitors.Count == 0) snap.Monitors.Add(ReadWmMonitor(root));
                         lastWmStamp = stamp;
                         return snap;
                     }
@@ -7808,6 +7907,7 @@ sealed class BarController : ApplicationContext
         catch { return null; }    // being written right now: next time
 
         if (!IsRunning("komorebi")) return snap;
+        snap.Komorebi = true;
         try
         {
             ProcessStartInfo psi = new ProcessStartInfo(KomorebicPath, "state");
@@ -7832,54 +7932,91 @@ sealed class BarController : ApplicationContext
 
                 List&lt;object&gt; monElems = GetList(monitors, "elements");
                 if (monElems == null || monElems.Count == 0) return snap;
-                int monIdx = GetInt(monitors, "focused", 0);
-                if (monIdx &lt; 0 || monIdx &gt;= monElems.Count) monIdx = 0;
-
-                Dictionary&lt;string, object&gt; mon = monElems[monIdx] as Dictionary&lt;string, object&gt;;
-                if (mon == null) return snap;
-                object wsRootObj;
-                if (!mon.TryGetValue("workspaces", out wsRootObj)) return snap;
-                Dictionary&lt;string, object&gt; wsRoot = wsRootObj as Dictionary&lt;string, object&gt;;
-                if (wsRoot == null) return snap;
-
-                List&lt;object&gt; wsElems = GetList(wsRoot, "elements");
-                if (wsElems == null || wsElems.Count == 0) return snap;
-
                 snap.Online = true;
-                snap.ActiveWorkspace = GetInt(wsRoot, "focused", 0);
-                if (snap.ActiveWorkspace &lt; 0 || snap.ActiveWorkspace &gt;= 10) snap.ActiveWorkspace = 0;
-
-                int count = Math.Min(10, wsElems.Count);
-                for (int i = 0; i &lt; count; i++)
+                snap.FocusedIndex = GetInt(monitors, "focused", 0);
+                for (int m = 0; m &lt; monElems.Count; m++)
                 {
-                    Dictionary&lt;string, object&gt; ws = wsElems[i] as Dictionary&lt;string, object&gt;;
-                    if (ws == null) continue;
-                    object contObj;
-                    if (ws.TryGetValue("containers", out contObj))
+                    // Kept even when unreadable, so that the index still is komorebi's own monitor number
+                    MonitorSpaces ms = new MonitorSpaces();
+                    snap.Monitors.Add(ms);
+                    Dictionary&lt;string, object&gt; mon = monElems[m] as Dictionary&lt;string, object&gt;;
+                    if (mon == null) continue;
+                    object o;
+                    // komorebi's rectangles hold the width in "right" and the height in "bottom"
+                    Dictionary&lt;string, object&gt; size = mon.TryGetValue("size", out o) ? o as Dictionary&lt;string, object&gt; : null;
+                    if (size != null) ms.Bounds = new Rectangle(GetInt(size, "left", 0), GetInt(size, "top", 0), GetInt(size, "right", 0), GetInt(size, "bottom", 0));
+                    Dictionary&lt;string, object&gt; wsRoot = mon.TryGetValue("workspaces", out o) ? o as Dictionary&lt;string, object&gt; : null;
+                    List&lt;object&gt; wsElems = GetList(wsRoot, "elements");
+                    if (wsElems == null) continue;
+                    ms.ActiveWorkspace = Clamp10(GetInt(wsRoot, "focused", 0));
+                    for (int i = 0; i &lt; Math.Min(10, wsElems.Count); i++)
                     {
-                        Dictionary&lt;string, object&gt; cont = contObj as Dictionary&lt;string, object&gt;;
-                        List&lt;object&gt; ce = GetList(cont, "elements");
-                        snap.Populated[i] = ce != null &amp;&amp; ce.Count &gt; 0;
-                    }
-                    if (!snap.Populated[i])
-                    {
-                        object flObj;
-                        if (ws.TryGetValue("floating_windows", out flObj))
-                        {
-                            Dictionary&lt;string, object&gt; fl = flObj as Dictionary&lt;string, object&gt;;
-                            List&lt;object&gt; fe = GetList(fl, "elements");
-                            snap.Populated[i] = fe != null &amp;&amp; fe.Count &gt; 0;
-                        }
-                    }
-                    if (i == snap.ActiveWorkspace)
-                    {
-                        snap.LayoutName = ExtractLayout(ws);
+                        Dictionary&lt;string, object&gt; ws = wsElems[i] as Dictionary&lt;string, object&gt;;
+                        if (ws == null) continue;
+                        ms.Populated[i] = HasElements(ws, "containers") || HasElements(ws, "floating_windows");
+                        if (i == ms.ActiveWorkspace) ms.LayoutName = ExtractLayout(ws);
                     }
                 }
             }
         }
         catch { }
         return snap;
+    }
+
+    static int Clamp10(int ws) { return ws &lt; 0 || ws &gt;= 10 ? 0 : ws; }
+
+    static bool HasElements(Dictionary&lt;string, object&gt; ws, string key)
+    {
+        object o;
+        List&lt;object&gt; list = ws.TryGetValue(key, out o) ? GetList(o as Dictionary&lt;string, object&gt;, "elements") : null;
+        return list != null &amp;&amp; list.Count &gt; 0;
+    }
+
+    static MonitorSpaces ReadWmMonitor(Dictionary&lt;string, object&gt; d)
+    {
+        MonitorSpaces ms = new MonitorSpaces();
+        ms.ActiveWorkspace = Clamp10(GetInt(d, "active_workspace", 0));
+        object lo;
+        if (d.TryGetValue("layout", out lo) &amp;&amp; lo != null) ms.LayoutName = lo.ToString();
+        List&lt;object&gt; pops = GetList(d, "populated");
+        for (int i = 0; pops != null &amp;&amp; i &lt; Math.Min(10, pops.Count); i++) ms.Populated[i] = pops[i] is bool &amp;&amp; (bool)pops[i];
+        return ms;
+    }
+
+    // Workspace and layout commands act on the monitor of the bar that was clicked, not on whichever has the focus
+    public void WorkspaceCommand(string cmd, Rectangle screen)
+    {
+        // Windows only lets the program that was clicked bring a window forward: pass that on to the window manager
+        try { AllowSetForegroundWindow(-1); } catch { }
+        KomorebiSnapshot k = Komo;
+        if (k.Komorebi)
+        {
+            int mon = k.IndexFor(screen);
+            if (mon &gt;= 0 &amp;&amp; cmd.StartsWith("focus-workspace ")) RunKomorebic("focus-monitor-workspace " + mon + cmd.Substring(15));
+            else if (mon &gt;= 0 &amp;&amp; mon != k.FocusedIndex) RunKomorebicOn(mon, cmd);
+            else RunKomorebic(cmd);
+            return;
+        }
+        RunKomorebic(cmd + " " + (screen.X + screen.Width / 2) + " " + (screen.Y + screen.Height / 2));
+    }
+
+    // The rest of komorebi's commands only work on the focused monitor, so that has to be done first
+    void RunKomorebicOn(int monitor, string cmd)
+    {
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            foreach (string args in new string[] { "focus-monitor " + monitor, cmd })
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo(KomorebicPath, args);
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    using (Process p = Process.Start(psi)) p.WaitForExit(2000);
+                }
+                catch { }
+            }
+        });
     }
 
     static string ExtractLayout(Dictionary&lt;string, object&gt; ws)
@@ -8079,6 +8216,8 @@ sealed class BarController : ApplicationContext
         ClosePopup();
         try { SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged; } catch { }
         if (uiTimer != null) { uiTimer.Stop(); uiTimer.Dispose(); uiTimer = null; }
+        if (visTimer != null) { visTimer.Stop(); visTimer.Dispose(); visTimer = null; }
+        Audio.Stop();
         if (komoTimer != null) { komoTimer.Dispose(); komoTimer = null; }
         DestroyBars();
         ExitThread();
@@ -8151,10 +8290,12 @@ sealed class BarForm : Form
     readonly Screen screen;
     readonly List&lt;HitZone&gt; zones = new List&lt;HitZone&gt;();
     string hoveredId = "";
+    Rectangle visRect;
     bool draggingBar;
     Point dragStartScreen;
     bool registered;
     bool usedSpiWorkArea;
+    IntPtr taskbar;    // the taskbar this bar is registered with
     IntPtr fullscreenWnd = IntPtr.Zero;    // the full-screen window this bar is keeping under
     float scale = 1f;
     Font fText, fBold, fIcon, fSmall;
@@ -8207,7 +8348,7 @@ sealed class BarForm : Form
         if (uiFamily == null)
         {
             uiFamily = FontOr("Segoe UI Variable Text", FontOr("Segoe UI", "Arial"));
-            iconFamily = FontOr("JetBrainsMono Nerd Font", FontOr("JetBrainsMono NFP", "Segoe UI Symbol"));
+            iconFamily = FontOr("JetBrainsMono Nerd Font", FontOr("JetBrainsMono NF", FontOr("JetBrainsMono NFP", "Segoe UI Symbol")));
         }
         DisposeFonts();
         fText = ScaledFont(uiFamily, 9.2f, FontStyle.Regular, scale);
@@ -8233,6 +8374,12 @@ sealed class BarForm : Form
 
     int S(int px) { return (int)Math.Round(px * scale); }
 
+    int Thickness { get { return IsVertical ? S(44) : S(34); } }
+
+    public bool UnderFullscreen { get { return fullscreenWnd != IntPtr.Zero; } }
+
+    public void InvalidateVisualiser() { if (visRect.Width &gt; 0) Invalidate(visRect); }
+
     bool IsVertical { get { return ctrl.Edge == BarEdge.Left || ctrl.Edge == BarEdge.Right; } }
 
     protected override bool ShowWithoutActivation { get { return true; } }
@@ -8251,7 +8398,7 @@ sealed class BarForm : Form
     {
         // Initial placement before creating handle
         Rectangle b = screen.Bounds;
-        int thick = IsVertical ? S(42) : S(32);
+        int thick = Thickness;
         Bounds = ComputeBounds(b, thick);
         Show();
         try
@@ -8270,7 +8417,13 @@ sealed class BarForm : Form
     // Started before Explorer (or its "taskbar created" message was missed): swap the reserved strip for a real AppBar
     public void CheckRegistration()
     {
-        if (!IsDisposed &amp;&amp; registered &amp;&amp; usedSpiWorkArea &amp;&amp; HasExplorerShell()) PositionAppBar();
+        if (IsDisposed || !IsHandleCreated || !HasExplorerShell()) return;
+        if (registered &amp;&amp; usedSpiWorkArea) { PositionAppBar(); return; }
+        // Explorer refused the bar, or has restarted without it noticing
+        if (registered &amp;&amp; FindWindow("Shell_TrayWnd", null) == taskbar) return;
+        registered = false;
+        RegisterAppBar();
+        PositionAppBar();
     }
 
     bool Covers(IntPtr h)
@@ -8332,7 +8485,9 @@ sealed class BarForm : Form
             abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
             abd.hWnd = Handle;
             abd.uCallbackMessage = CALLBACK_MSG;
-            SHAppBarMessage(ABM_NEW, ref abd);
+            SHAppBarMessage(ABM_REMOVE, ref abd);    // refused if Explorer still knows this window from before
+            if (SHAppBarMessage(ABM_NEW, ref abd) == UIntPtr.Zero) return;    // CheckRegistration tries again
+            taskbar = FindWindow("Shell_TrayWnd", null);
             usedSpiWorkArea = false;
         }
         else
@@ -8346,7 +8501,7 @@ sealed class BarForm : Form
     {
         if (!registered || !IsHandleCreated) return;
         Rectangle b = screen.Bounds;
-        int thick = IsVertical ? S(42) : S(32);
+        int thick = Thickness;
 
         if (!HasExplorerShell())
         {
@@ -8513,18 +8668,13 @@ sealed class BarForm : Form
     void OnMouseWheelBar(object sender, MouseEventArgs e)
     {
         HitZone z = FindZone(e.Location);
-        if (z != null &amp;&amp; z.Id == "volume")
+        if (z != null &amp;&amp; (z.Id == "volume" || z.Id == "visualiser"))
         {
             ctrl.VolumeKey(e.Delta &gt; 0 ? VK_VOLUME_UP : VK_VOLUME_DOWN);
             return;
         }
-        if (z != null &amp;&amp; z.Id.StartsWith("ws:"))
-        {
-            ctrl.RunKomorebic(e.Delta &lt; 0 ? "cycle-workspace next" : "cycle-workspace previous");
-            return;
-        }
-        // Anywhere else on bar cycles workspace gently
-        ctrl.RunKomorebic(e.Delta &lt; 0 ? "cycle-workspace next" : "cycle-workspace previous");
+        // Anywhere else on the bar steps through this monitor's workspaces
+        ctrl.WorkspaceCommand(e.Delta &lt; 0 ? "cycle-workspace next" : "cycle-workspace previous", screen.Bounds);
     }
 
     void OnMouseDownZone(object sender, MouseEventArgs e)
@@ -8553,18 +8703,18 @@ sealed class BarForm : Form
         }
         else if (z.Id.StartsWith("ws:"))
         {
-            if (e.Button == MouseButtons.Left) ctrl.RunKomorebic("focus-workspace " + z.WorkspaceIdx);
+            if (e.Button == MouseButtons.Left) ctrl.WorkspaceCommand("focus-workspace " + z.WorkspaceIdx, screen.Bounds);
         }
         else if (z.Id == "layout")
         {
-            if (e.Button == MouseButtons.Right) ctrl.RunKomorebic("cycle-layout previous");
-            else ctrl.RunKomorebic("cycle-layout next");
+            if (e.Button == MouseButtons.Right) ctrl.WorkspaceCommand("cycle-layout previous", screen.Bounds);
+            else ctrl.WorkspaceCommand("cycle-layout next", screen.Bounds);
         }
         else if (z.Id == "media_prev")
         {
             if (e.Button == MouseButtons.Left) ctrl.VolumeKey(VK_MEDIA_PREV);
         }
-        else if (z.Id == "media_play" || z.Id == "media_title")
+        else if (z.Id == "media_play" || z.Id == "media_title" || z.Id == "visualiser")
         {
             if (e.Button == MouseButtons.Right) ctrl.VolumeKey(VK_MEDIA_NEXT);
             else if (e.Button == MouseButtons.Left) ctrl.VolumeKey(VK_MEDIA_PLAY_PAUSE);
@@ -8627,316 +8777,344 @@ sealed class BarForm : Form
         }
     }
 
+    const TextFormatFlags Plain = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
+    const TextFormatFlags Centred = Plain | TextFormatFlags.HorizontalCenter;
+
     protected override void OnPaint(PaintEventArgs e)
     {
         Graphics g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
         BarTheme t = ctrl.Theme;
+        // Filled before smoothing is on: a smoothed fill leaves a pale line along its top and left edge
+        using (SolidBrush bg = new SolidBrush(t.Bg)) g.FillRectangle(bg, e.ClipRectangle);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+
+        // The visualiser redraws 30 times a second: leave the rest of the bar alone then
+        if (visRect.Width &gt; 0 &amp;&amp; visRect.Contains(e.ClipRectangle)) { PaintVisualiser(g, t); return; }
+
         zones.Clear();
-
-        using (SolidBrush bg = new SolidBrush(t.Bg))
-            g.FillRectangle(bg, ClientRectangle);
-
-        // Edge border line separating bar from workspace
-        using (Pen p = new Pen(t.Border, 1))
-        {
-            if (ctrl.Edge == BarEdge.Top) g.DrawLine(p, 0, Height - 1, Width, Height - 1);
-            else if (ctrl.Edge == BarEdge.Bottom) g.DrawLine(p, 0, 0, Width, 0);
-            else if (ctrl.Edge == BarEdge.Left) g.DrawLine(p, Width - 1, 0, Width - 1, Height);
-            else g.DrawLine(p, 0, 0, 0, Height);
-        }
-
+        visRect = Rectangle.Empty;
         if (IsVertical) PaintVertical(g, t);
         else PaintHorizontal(g, t);
     }
 
-    void DrawZone(Graphics g, BarTheme t, Rectangle r, string id, string text, Font font, Color fg, bool active, bool accentText, int wsIdx)
+    static void FillRound(Graphics g, Color c, Rectangle r, int radius)
+    {
+        if (r.Width &lt;= 0 || r.Height &lt;= 0) return;
+        int d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+        using (SolidBrush br = new SolidBrush(c))
+        {
+            if (d &lt; 2) { g.FillRectangle(br, r); return; }
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                p.AddArc(r.X, r.Y, d, d, 180, 90);
+                p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                p.CloseFigure();
+                g.FillPath(br, p);
+            }
+        }
+    }
+
+    static double Luminance(Color c) { return (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0; }
+
+    // Whichever of the theme's two text colours is easier to read on the accent
+    static Color OnAccent(BarTheme t)
+    {
+        double a = Luminance(t.Accent);
+        return Math.Abs(a - Luminance(t.Bg)) &gt;= Math.Abs(a - Luminance(t.Fg)) ? t.Bg : t.Fg;
+    }
+
+    static int TextWidth(Graphics g, string text, Font f)
+    {
+        return TextRenderer.MeasureText(g, text, f, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+    }
+
+    // Makes an area clickable, and marks it while the mouse is on it
+    bool AddZone(Graphics g, BarTheme t, Rectangle r, string id, int wsIdx)
     {
         zones.Add(new HitZone { Rect = r, Id = id, WorkspaceIdx = wsIdx });
-        bool hover = hoveredId == id;
-        if (active)
+        if (hoveredId != id) return false;
+        Rectangle mark = IsVertical ? Rectangle.Inflate(r, -S(6), 0) : Rectangle.Inflate(r, 0, -S(5));
+        FillRound(g, t.Hover, mark, S(6));
+        return true;
+    }
+
+    void Button(Graphics g, BarTheme t, Rectangle r, string id, string text, Font font, Color fg)
+    {
+        bool hover = AddZone(g, t, r, id, -1);
+        TextRenderer.DrawText(g, text, font, r, hover ? t.Accent : fg, Centred | TextFormatFlags.EndEllipsis);
+    }
+
+    // Empty workspaces are faint, ones with windows are bright, and the one on this screen is a filled pill.
+    // 1 to 5 are always there; higher ones appear when they are used. Returns where the group ends.
+    int PaintWorkspaces(Graphics g, BarTheme t, int start)
+    {
+        KomorebiSnapshot k = ctrl.Komo;
+        MonitorSpaces m = k.For(screen.Bounds);
+        int cell = S(24), wide = S(34), pad = S(3), total = pad * 2;
+        for (int i = 0; i &lt; 10; i++)
+            if (i &lt; 5 || (k.Online &amp;&amp; (m.Populated[i] || m.ActiveWorkspace == i))) total += k.Online &amp;&amp; m.ActiveWorkspace == i ? wide : cell;
+
+        bool v = IsVertical;
+        int inset = v ? S(7) : S(4);
+        FillRound(g, t.Bg2, v ? new Rectangle(inset, start, Width - inset * 2, total) : new Rectangle(start, inset, total, Height - inset * 2), S(9));
+        int at = start + pad;
+        for (int i = 0; i &lt; 10; i++)
         {
-            using (SolidBrush br = new SolidBrush(t.Accent))
-                g.FillRectangle(br, r.X + 2, r.Y + 3, Math.Max(1, r.Width - 4), Math.Max(1, r.Height - 6));
+            bool active = k.Online &amp;&amp; m.ActiveWorkspace == i;
+            bool used = k.Online &amp;&amp; m.Populated[i];
+            if (i &gt;= 5 &amp;&amp; !active &amp;&amp; !used) continue;
+            int len = active ? wide : cell;
+            Rectangle zone = v ? new Rectangle(0, at, Width, len) : new Rectangle(at, 0, len, Height);
+            Rectangle pill = v ? new Rectangle(inset + pad, at, Width - (inset + pad) * 2, len) : new Rectangle(at, inset + pad, len, Height - (inset + pad) * 2);
+            string id = "ws:" + i;
+            zones.Add(new HitZone { Rect = zone, Id = id, WorkspaceIdx = i });
+            Color fg = used ? t.Fg : t.Faint;
+            if (active) { FillRound(g, t.Accent, pill, S(7)); fg = OnAccent(t); }
+            else if (hoveredId == id) { FillRound(g, t.Hover, pill, S(7)); fg = t.Fg; }
+            TextRenderer.DrawText(g, i == 9 ? "0" : (i + 1).ToString(), active || used ? fBold : fText, pill, fg, Centred);
+            at += len;
         }
-        else if (hover)
+        return start + total;
+    }
+
+    static int VisualiserWidth(float scale) { return AudioMonitor.Bands * (int)Math.Round(5 * scale); }
+
+    // Drawn on its own 30 times a second, so nothing else may be painted inside visRect
+    void PaintVisualiser(Graphics g, BarTheme t)
+    {
+        if (hoveredId == "visualiser") FillRound(g, t.Bg2, visRect, S(6));
+        float[] levels = ctrl.Audio.Levels;
+        if (IsVertical)
         {
-            using (SolidBrush br = new SolidBrush(t.Hover))
-                g.FillRectangle(br, r.X + 1, r.Y + 2, Math.Max(1, r.Width - 2), Math.Max(1, r.Height - 4));
+            // A side bar is too narrow for all of them: show each pair as one
+            float[] half = new float[levels.Length / 2];
+            for (int i = 0; i &lt; half.Length; i++) half[i] = Math.Max(levels[i * 2], levels[i * 2 + 1]);
+            levels = half;
         }
-        Color drawFg = active ? t.Bg : (accentText || hover ? t.Accent : fg);
-        TextRenderer.DrawText(g, text, font, r, drawFg,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        int step = S(5), w = Math.Max(2, S(3)), x = visRect.X + (visRect.Width - (step * levels.Length - (step - w))) / 2;
+        int room = visRect.Height - S(6);
+        for (int i = 0; i &lt; levels.Length; i++)
+        {
+            float v = Math.Max(0f, Math.Min(1f, levels[i]));
+            int h = Math.Max(w, (int)Math.Round(room * v));
+            Color c = BarTheme.Mix(t.Faint, t.Accent, Math.Min(1.0, v * 4));
+            FillRound(g, c, new Rectangle(x + i * step, visRect.Y + (visRect.Height - h) / 2, w, h), w / 2);
+        }
+    }
+
+    string VolumeGlyph()
+    {
+        int v = ctrl.Audio.VolumePct;
+        if (ctrl.Audio.Muted || v == 0) return "\U000F0581";
+        return v &lt; 0 || v &gt; 60 ? "\U000F057E" : v &gt; 25 ? "\U000F0580" : "\U000F057F";
+    }
+
+    string NetworkGlyph()
+    {
+        if (!ctrl.NetworkUp) return "\U000F092E";
+        return ctrl.NetworkWired ? "\U000F0200" : "\U000F0928";
     }
 
     void PaintHorizontal(Graphics g, BarTheme t)
     {
-        int H = Height;
-        int W = Width;
-        int lx = S(6);
+        int H = Height, W = Width;
 
-        // Omarchy menu button
-        int menuW = S(30);
-        DrawZone(g, t, new Rectangle(lx, 0, menuW, H), "menu", "\U000F035C", fIcon, t.Accent, false, true, -1);
-        lx += menuW + S(2);
-
-        // Quick folders / Home menu (matches YASB home widget)
-        int homeW = S(26);
-        DrawZone(g, t, new Rectangle(lx, 0, homeW, H), "home", "\U000F02DC", fIcon, t.Sub, false, false, -1);
-        lx += homeW + S(2);
-
-        // Active layout badge
-        int layW = S(42);
-        DrawZone(g, t, new Rectangle(lx, 0, layW, H), "layout", ctrl.Komo.LayoutName, fSmall, t.Sub, false, false, -1);
-        lx += layW + S(4);
-
-        // Separator
-        using (Pen sep = new Pen(t.Border, 1)) g.DrawLine(sep, lx, S(7), lx, H - S(7));
+        // ---- Left: menu, folders, workspaces, layout
+        int lx = S(8);
+        Button(g, t, new Rectangle(lx, 0, S(30), H), "menu", "\U000F035C", fIcon, t.Accent);
+        lx += S(30);
+        bool narrow = W &lt; S(900);      // a portrait or heavily scaled monitor: keep room for the clock
+        if (!narrow) { Button(g, t, new Rectangle(lx, 0, S(28), H), "home", "\U000F02DC", fIcon, t.Sub); lx += S(28); }
         lx += S(6);
-
-        // Komorebi workspaces 1..10
-        int wsW = S(24);
-        for (int i = 0; i &lt; 10; i++)
+        lx = PaintWorkspaces(g, t, lx) + S(6);
+        string layout = ctrl.Komo.For(screen.Bounds).LayoutName;
+        if (!narrow)
         {
-            bool isActive = ctrl.Komo.Online &amp;&amp; ctrl.Komo.ActiveWorkspace == i;
-            bool isPop = ctrl.Komo.Online &amp;&amp; ctrl.Komo.Populated[i];
-            if (isActive || isPop || i &lt; 5)
-            {
-                Color c = isPop ? t.Fg : t.Sub;
-                string label = (i == 9) ? "0" : (i + 1).ToString();
-                DrawZone(g, t, new Rectangle(lx, 0, wsW, H), "ws:" + i, label, isActive ? fBold : fText, c, isActive, false, i);
-                lx += wsW + S(1);
-            }
+            int layW = TextWidth(g, layout, fSmall) + S(14);
+            Button(g, t, new Rectangle(lx, 0, layW, H), "layout", layout, fSmall, t.Sub);
+            lx += layW + S(8);
         }
 
-        // Right-side controls (laid out from right edge leftwards)
-        int rx = W - S(6);
+        // ---- Right, from the edge inwards: power, tools, then the status pill
+        int rx = W - S(8);
+        rx -= S(28); Button(g, t, new Rectangle(rx, 0, S(28), H), "power", "\U000F0425", fIcon, t.Sub);
+        rx -= S(26); Button(g, t, new Rectangle(rx, 0, S(26), H), "keybinds", "\U000F030C", fIcon, t.Sub);
+        rx -= S(26); Button(g, t, new Rectangle(rx, 0, S(26), H), "theme", "\U000F03D8", fIcon, t.Sub);
+        rx -= S(26); Button(g, t, new Rectangle(rx, 0, S(26), H), "wallpaper", "\U000F0E09", fIcon, t.Sub);
+        rx -= S(8);
 
-        int pwrW = S(28); rx -= pwrW;
-        DrawZone(g, t, new Rectangle(rx, 0, pwrW, H), "power", "\U000F0425", fIcon, t.Sub, false, false, -1);
-        rx -= S(2);
+        int vol = ctrl.Audio.VolumePct;
+        string volText = vol &lt; 0 ? "" : vol + "%";
+        int volTextW = vol &lt; 0 ? 0 : TextWidth(g, "100%", fText) + S(4);    // room for 100, so nothing shifts
+        int volW = S(28) + volTextW;
+        int statusW = S(28) * 3 + volW + S(8);
+        rx -= statusW;
+        FillRound(g, t.Bg2, new Rectangle(rx, S(4), statusW, H - S(8)), S(9));
+        int sx = rx + S(4);
+        Rectangle vr = new Rectangle(sx, 0, volW, H);
+        bool volHover = AddZone(g, t, vr, "volume", -1);
+        TextRenderer.DrawText(g, VolumeGlyph(), fIcon, new Rectangle(sx, 0, S(28), H), volHover ? t.Accent : t.Fg, Centred);
+        if (volTextW &gt; 0) TextRenderer.DrawText(g, volText, fText, new Rectangle(sx + S(27), 0, volTextW + S(1), H), ctrl.Audio.Muted ? t.Sub : t.Fg, Plain);
+        sx += volW;
+        Button(g, t, new Rectangle(sx, 0, S(28), H), "network", NetworkGlyph(), fIcon, ctrl.NetworkUp ? t.Fg : t.Sub);
+        Button(g, t, new Rectangle(sx + S(28), 0, S(28), H), "bluetooth", "\U000F00AF", fIcon, t.Fg);
+        Button(g, t, new Rectangle(sx + S(56), 0, S(28), H), "bell", ctrl.BellGlyph, fIcon, t.Fg);
+        rx -= S(10);
 
-        int kbW = S(24); rx -= kbW;
-        DrawZone(g, t, new Rectangle(rx, 0, kbW, H), "keybinds", "?", fBold, t.Sub, false, false, -1);
-        rx -= S(2);
-
-        int thW = S(26); rx -= thW;
-        DrawZone(g, t, new Rectangle(rx, 0, thW, H), "theme", "\U000F03D8", fIcon, t.Fg, false, false, -1);
-        rx -= S(2);
-
-        int wpW = S(26); rx -= wpW;
-        DrawZone(g, t, new Rectangle(rx, 0, wpW, H), "wallpaper", "\U000F0E09", fIcon, t.Fg, false, false, -1);
-        rx -= S(2);
-
-        int bellW = S(28); rx -= bellW;
-        DrawZone(g, t, new Rectangle(rx, 0, bellW, H), "bell", ctrl.BellGlyph, fIcon, t.Fg, false, false, -1);
-        rx -= S(2);
-
-        int btW = S(24); rx -= btW;
-        DrawZone(g, t, new Rectangle(rx, 0, btW, H), "bluetooth", "\U000F00AF", fIcon, t.Fg, false, false, -1);
-        rx -= S(2);
-
-        int netW = S(26); rx -= netW;
-        DrawZone(g, t, new Rectangle(rx, 0, netW, H), "network", ctrl.NetworkUp ? "\U000F0928" : "\U000F092E", fIcon, ctrl.NetworkUp ? t.Fg : t.Sub, false, false, -1);
-        rx -= S(2);
-
-        int volW = S(26); rx -= volW;
-        DrawZone(g, t, new Rectangle(rx, 0, volW, H), "volume", "\uf028", fIcon, t.Fg, false, false, -1);
-        rx -= S(6);
-
-        // Separator
-        using (Pen sep = new Pen(t.Border, 1)) g.DrawLine(sep, rx, S(7), rx, H - S(7));
-        rx -= S(6);
-
-        // Clock (left-click: inline Calendar popup, right-click: Windows Clock)
-        string clk = DateTime.Now.ToString("ddd d MMM HH:mm");
-        int clkW = TextRenderer.MeasureText(g, clk, fBold).Width + S(14);
-        rx -= clkW;
-        DrawZone(g, t, new Rectangle(rx, 0, clkW, H), "clock", clk, fBold, t.Fg, false, false, -1);
-        rx -= S(4);
-
-        // Weather readout (shares YASB_WEATHER_API_KEY / Set-Weather.ps1; hidden if no key set)
+        // ---- Middle: the clock in the exact centre, the visualiser before it, the weather after it
+        DateTime now = DateTime.Now;
+        string date = now.ToString("ddd d MMM"), time = now.ToString("HH:mm");
+        int dateW = TextWidth(g, date, fText), timeW = TextWidth(g, time, fBold);
+        if (dateW + S(8) + timeW + S(20) &gt; rx - lx) { date = ""; dateW = -S(8); }
+        int clkW = dateW + S(8) + timeW + S(20);
+        int cl = (W - clkW) / 2;
+        if (cl + clkW &gt; rx) cl = rx - clkW;
+        if (cl &lt; lx) cl = lx;
+        int cr = cl + clkW;
+        if (cr &lt;= rx)
+        {
+            AddZone(g, t, new Rectangle(cl, 0, clkW, H), "clock", -1);
+            if (date.Length &gt; 0) TextRenderer.DrawText(g, date, fText, new Rectangle(cl + S(10), 0, dateW + S(2), H), t.Sub, Plain);
+            TextRenderer.DrawText(g, time, fBold, new Rectangle(cl + S(18) + dateW, 0, timeW + S(2), H), t.Fg, Plain);
+        }
+        int visW = VisualiserWidth(scale) + S(10);
+        if (cl - visW - S(4) &gt;= lx)
+        {
+            cl -= visW + S(4);
+            visRect = new Rectangle(cl, S(5), visW, H - S(10));
+            zones.Add(new HitZone { Rect = new Rectangle(cl, 0, visW, H), Id = "visualiser", WorkspaceIdx = -1 });
+            PaintVisualiser(g, t);
+        }
+        // Weather (shares YASB_WEATHER_API_KEY / Set-Weather.ps1; hidden if no key is set)
         if (ctrl.WeatherEnabled &amp;&amp; !string.IsNullOrEmpty(ctrl.WeatherTemp))
         {
-            int icoW = S(18);
-            int tmpW = TextRenderer.MeasureText(g, ctrl.WeatherTemp, fText).Width + S(4);
-            int wtW = icoW + tmpW + S(10);
-            rx -= wtW;
-            Rectangle wr = new Rectangle(rx, 0, wtW, H);
-            zones.Add(new HitZone { Rect = wr, Id = "weather", WorkspaceIdx = -1 });
-            if (hoveredId == "weather")
+            int tmpW = TextWidth(g, ctrl.WeatherTemp, fText), wtW = S(26) + tmpW + S(8);
+            if (cr + S(4) + wtW &lt;= rx)
             {
-                using (SolidBrush br = new SolidBrush(t.Hover))
-                    g.FillRectangle(br, wr.X + 1, wr.Y + 2, Math.Max(1, wr.Width - 2), Math.Max(1, wr.Height - 4));
+                cr += S(4);
+                AddZone(g, t, new Rectangle(cr, 0, wtW, H), "weather", -1);
+                TextRenderer.DrawText(g, ctrl.WeatherIcon, fIcon, new Rectangle(cr, 0, S(26), H), t.Accent, Centred);
+                TextRenderer.DrawText(g, ctrl.WeatherTemp, fText, new Rectangle(cr + S(26), 0, tmpW + S(2), H), t.Fg, Plain);
+                cr += wtW;
             }
-            TextRenderer.DrawText(g, ctrl.WeatherIcon, fIcon, new Rectangle(wr.X + S(4), wr.Y, icoW, wr.Height), t.Accent,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, ctrl.WeatherTemp, fText, new Rectangle(wr.X + S(4) + icoW, wr.Y, tmpW, wr.Height), t.Accent,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            rx -= S(4);
         }
+        cr += S(16);
 
-        // Live CPU / RAM / Battery stats pill
-        string statTxt = "CPU " + ctrl.CpuPct + "%  RAM " + ctrl.RamPct + "%"
-            + (ctrl.HasBattery ? ("  " + (ctrl.BatteryCharging ? "\u26A1" : "") + ctrl.BatteryPct + "%") : "");
-        int statW = TextRenderer.MeasureText(g, statTxt, fSmall).Width + S(12);
-        if (rx - statW &gt; lx + S(80))
+        // ---- Between the clock and the status pill: processor and memory, then what is playing
+        int numW = TextWidth(g, "100%", fText) + S(2);
+        string bat = ctrl.HasBattery ? ctrl.BatteryPct + "%" : "";
+        int statW = (S(22) + numW) * (bat.Length &gt; 0 ? 3 : 2) + S(8);
+        if (rx - statW &gt;= cr)
         {
             rx -= statW;
-            DrawZone(g, t, new Rectangle(rx, 0, statW, H), "sysstats", statTxt, fSmall, t.Sub, false, false, -1);
-            rx -= S(6);
+            AddZone(g, t, new Rectangle(rx, 0, statW, H), "sysstats", -1);
+            int px = rx + S(4);
+            px = PaintStat(g, t, px, numW, "\U000F0EE0", ctrl.CpuPct + "%", ctrl.CpuPct &gt;= 85);
+            px = PaintStat(g, t, px, numW, "\U000F035B", ctrl.RamPct + "%", ctrl.RamPct &gt;= 90);
+            if (bat.Length &gt; 0) PaintStat(g, t, px, numW, ctrl.BatteryCharging ? "\U000F0084" : "\U000F0079", bat, ctrl.BatteryPct &lt;= 15);
+            rx -= S(8);
+        }
+        if (!string.IsNullOrEmpty(ctrl.MediaTitle) &amp;&amp; rx - S(72) - S(60) &gt;= cr)
+        {
+            rx -= S(24); Button(g, t, new Rectangle(rx, 0, S(24), H), "media_next", "\U000F04AD", fIcon, t.Sub);
+            rx -= S(24); Button(g, t, new Rectangle(rx, 0, S(24), H), "media_play", "\U000F040E", fIcon, t.Accent);
+            rx -= S(24); Button(g, t, new Rectangle(rx, 0, S(24), H), "media_prev", "\U000F04AE", fIcon, t.Sub);
+            int mw = Math.Min(Math.Min(S(240), rx - cr), TextWidth(g, ctrl.MediaTitle, fText) + S(14));
+            rx -= mw;
+            Rectangle mr = new Rectangle(rx, 0, mw, H);
+            AddZone(g, t, mr, "media_title", -1);
+            TextRenderer.DrawText(g, ctrl.MediaTitle, fText, Rectangle.Inflate(mr, -S(6), 0), t.Fg, Plain | TextFormatFlags.EndEllipsis);
         }
 
-        // Now Playing / Media pill when media player is active
-        if (!string.IsNullOrEmpty(ctrl.MediaTitle) &amp;&amp; rx &gt; lx + S(180))
+        // ---- The active window, up to the visualiser
+        int room = cl - S(16) - lx;
+        if (room &gt; S(60) &amp;&amp; !string.IsNullOrEmpty(ctrl.ActiveTitle))
         {
-            int nextW = S(20); rx -= nextW;
-            DrawZone(g, t, new Rectangle(rx, 0, nextW, H), "media_next", "\U000F04AD", fIcon, t.Sub, false, false, -1);
-            int playW = S(20); rx -= playW;
-            DrawZone(g, t, new Rectangle(rx, 0, playW, H), "media_play", "\U000F040E", fIcon, t.Accent, false, false, -1);
-            int prevW = S(20); rx -= prevW;
-            DrawZone(g, t, new Rectangle(rx, 0, prevW, H), "media_prev", "\U000F04AE", fIcon, t.Sub, false, false, -1);
-            string mt = "\u266A " + ctrl.MediaTitle;
-            int mtW = Math.Min(S(210), TextRenderer.MeasureText(g, mt, fSmall).Width + S(10));
-            if (rx - mtW &gt; lx + S(40))
+            Bitmap ico = ctrl.ActiveIcon;
+            if (ico != null)
             {
-                rx -= mtW;
-                DrawZone(g, t, new Rectangle(rx, 0, mtW, H), "media_title", mt, fSmall, t.Fg, false, false, -1);
+                int d = S(16);
+                InterpolationMode old = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(ico, new Rectangle(lx, (H - d) / 2, d, d));
+                g.InterpolationMode = old;
+                lx += d + S(8);
+                room -= d + S(8);
             }
-            rx -= S(6);
+            TextRenderer.DrawText(g, ctrl.ActiveTitle, fText, new Rectangle(lx, 0, Math.Min(room, S(520)), H), t.Sub, Plain | TextFormatFlags.EndEllipsis);
         }
+    }
 
-        // Active window title in remaining middle space (horizontal only)
-        if (rx &gt; lx + S(60) &amp;&amp; !string.IsNullOrEmpty(ctrl.ActiveTitle))
-        {
-            Rectangle tr = new Rectangle(lx + S(8), 0, rx - lx - S(16), H);
-            TextRenderer.DrawText(g, ctrl.ActiveTitle, fText, tr, t.Sub,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        }
+    int PaintStat(Graphics g, BarTheme t, int x, int numW, string glyph, string text, bool high)
+    {
+        TextRenderer.DrawText(g, glyph, fIcon, new Rectangle(x, 0, S(20), Height), high ? t.Accent : t.Faint, Centred);
+        TextRenderer.DrawText(g, text, fText, new Rectangle(x + S(21), 0, numW, Height), high ? t.Fg : t.Sub, Plain);
+        return x + S(22) + numW;
     }
 
     void PaintVertical(Graphics g, BarTheme t)
     {
-        int W = Width;
-        int H = Height;
-        int ty = S(6);
+        int W = Width, H = Height;
 
-        // Omarchy menu button at top
-        int itemH = S(32);
-        DrawZone(g, t, new Rectangle(0, ty, W, itemH), "menu", "\U000F035C", fIcon, t.Accent, false, true, -1);
-        ty += itemH + S(2);
+        // ---- From the top: menu, folders, workspaces, layout
+        int ty = S(8);
+        Button(g, t, new Rectangle(0, ty, W, S(30)), "menu", "\U000F035C", fIcon, t.Accent);
+        ty += S(30);
+        Button(g, t, new Rectangle(0, ty, W, S(28)), "home", "\U000F02DC", fIcon, t.Sub);
+        ty += S(28) + S(6);
+        ty = PaintWorkspaces(g, t, ty) + S(6);
+        Button(g, t, new Rectangle(0, ty, W, S(24)), "layout", ctrl.Komo.For(screen.Bounds).LayoutName, fSmall, t.Sub);
+        ty += S(24) + S(8);
 
-        // Quick folders / Home button
-        int homeH = S(24);
-        DrawZone(g, t, new Rectangle(0, ty, W, homeH), "home", "\U000F02DC", fIcon, t.Sub, false, false, -1);
-        ty += homeH + S(2);
+        // ---- From the bottom: power, tools, status pill, clock
+        int by = H - S(8);
+        by -= S(28); Button(g, t, new Rectangle(0, by, W, S(28)), "power", "\U000F0425", fIcon, t.Sub);
+        by -= S(26); Button(g, t, new Rectangle(0, by, W, S(26)), "keybinds", "\U000F030C", fIcon, t.Sub);
+        by -= S(26); Button(g, t, new Rectangle(0, by, W, S(26)), "theme", "\U000F03D8", fIcon, t.Sub);
+        by -= S(26); Button(g, t, new Rectangle(0, by, W, S(26)), "wallpaper", "\U000F0E09", fIcon, t.Sub);
+        by -= S(8);
+        int cell = S(28);
+        by -= cell * 4 + S(6);
+        FillRound(g, t.Bg2, new Rectangle(S(7), by, W - S(14), cell * 4 + S(6)), S(9));
+        int sy = by + S(3);
+        Button(g, t, new Rectangle(0, sy, W, cell), "volume", VolumeGlyph(), fIcon, t.Fg);
+        Button(g, t, new Rectangle(0, sy + cell, W, cell), "network", NetworkGlyph(), fIcon, ctrl.NetworkUp ? t.Fg : t.Sub);
+        Button(g, t, new Rectangle(0, sy + cell * 2, W, cell), "bluetooth", "\U000F00AF", fIcon, t.Fg);
+        Button(g, t, new Rectangle(0, sy + cell * 3, W, cell), "bell", ctrl.BellGlyph, fIcon, t.Fg);
+        by -= S(8);
 
-        // Active layout badge
-        int layH = S(24);
-        DrawZone(g, t, new Rectangle(0, ty, W, layH), "layout", ctrl.Komo.LayoutName, fSmall, t.Sub, false, false, -1);
-        ty += layH + S(4);
-
-        using (Pen sep = new Pen(t.Border, 1)) g.DrawLine(sep, S(8), ty, W - S(8), ty);
-        ty += S(6);
-
-        // Workspaces 1..10 stacked
-        int wsH = S(24);
-        for (int i = 0; i &lt; 10; i++)
-        {
-            bool isActive = ctrl.Komo.Online &amp;&amp; ctrl.Komo.ActiveWorkspace == i;
-            bool isPop = ctrl.Komo.Online &amp;&amp; ctrl.Komo.Populated[i];
-            if (isActive || isPop || i &lt; 5)
-            {
-                Color c = isPop ? t.Fg : t.Sub;
-                string label = (i == 9) ? "0" : (i + 1).ToString();
-                DrawZone(g, t, new Rectangle(0, ty, W, wsH), "ws:" + i, label, isActive ? fBold : fText, c, isActive, false, i);
-                ty += wsH + S(1);
-            }
-        }
-
-        // Bottom controls stacked upward
-        int by = H - S(6);
-
-        int pwrH = S(28); by -= pwrH;
-        DrawZone(g, t, new Rectangle(0, by, W, pwrH), "power", "\U000F0425", fIcon, t.Sub, false, false, -1);
-        by -= S(2);
-
-        int kbH = S(24); by -= kbH;
-        DrawZone(g, t, new Rectangle(0, by, W, kbH), "keybinds", "?", fBold, t.Sub, false, false, -1);
-        by -= S(2);
-
-        int thH = S(26); by -= thH;
-        DrawZone(g, t, new Rectangle(0, by, W, thH), "theme", "\U000F03D8", fIcon, t.Fg, false, false, -1);
-        by -= S(2);
-
-        int wpH = S(26); by -= wpH;
-        DrawZone(g, t, new Rectangle(0, by, W, wpH), "wallpaper", "\U000F0E09", fIcon, t.Fg, false, false, -1);
-        by -= S(2);
-
-        int bellH = S(26); by -= bellH;
-        DrawZone(g, t, new Rectangle(0, by, W, bellH), "bell", ctrl.BellGlyph, fIcon, t.Fg, false, false, -1);
-        by -= S(2);
-
-        int btH = S(24); by -= btH;
-        DrawZone(g, t, new Rectangle(0, by, W, btH), "bluetooth", "\U000F00AF", fIcon, t.Fg, false, false, -1);
-        by -= S(2);
-
-        int netH = S(26); by -= netH;
-        DrawZone(g, t, new Rectangle(0, by, W, netH), "network", ctrl.NetworkUp ? "\U000F0928" : "\U000F092E", fIcon, ctrl.NetworkUp ? t.Fg : t.Sub, false, false, -1);
-        by -= S(2);
-
-        int volH = S(26); by -= volH;
-        DrawZone(g, t, new Rectangle(0, by, W, volH), "volume", "\uf028", fIcon, t.Fg, false, false, -1);
-        by -= S(6);
-
-        using (Pen sep = new Pen(t.Border, 1)) g.DrawLine(sep, S(8), by, W - S(8), by);
-        by -= S(6);
-
-        // Weather readout (vertical compact)
-        if (ctrl.WeatherEnabled &amp;&amp; !string.IsNullOrEmpty(ctrl.WeatherTemp))
-        {
-            int wtH = S(22);
-            by -= wtH;
-            if (by &gt; ty + S(40))
-                DrawZone(g, t, new Rectangle(0, by, W, wtH), "weather", ctrl.WeatherTemp, fSmall, t.Accent, false, false, -1);
-            by -= S(2);
-        }
-
-        // Compact CPU/RAM readout (vertical)
-        int stH = S(28);
-        by -= stH;
-        if (by &gt; ty + S(44))
-        {
-            Rectangle sr = new Rectangle(0, by, W, stH);
-            zones.Add(new HitZone { Rect = sr, Id = "sysstats", WorkspaceIdx = -1 });
-            if (hoveredId == "sysstats")
-            {
-                using (SolidBrush br = new SolidBrush(t.Hover))
-                    g.FillRectangle(br, sr.X + 2, sr.Y + 1, sr.Width - 4, sr.Height - 2);
-            }
-            TextRenderer.DrawText(g, "C" + ctrl.CpuPct, fSmall, new Rectangle(0, by + S(1), W, S(13)), t.Sub,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, "R" + ctrl.RamPct, fSmall, new Rectangle(0, by + S(14), W, S(13)), t.Sub,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-        }
-        by -= S(2);
-
-        // Stacked HH / mm clock
         DateTime now = DateTime.Now;
-        int clkH = S(36);
-        by -= clkH;
-        if (by &lt;= ty + S(4)) return;
-        Rectangle cr = new Rectangle(0, by, W, clkH);
-        zones.Add(new HitZone { Rect = cr, Id = "clock", WorkspaceIdx = -1 });
-        if (hoveredId == "clock")
+        if (by - S(38) &lt; ty) return;
+        by -= S(38);
+        AddZone(g, t, new Rectangle(0, by, W, S(38)), "clock", -1);
+        TextRenderer.DrawText(g, now.ToString("HH"), fBold, new Rectangle(0, by + S(2), W, S(17)), t.Fg, Centred);
+        TextRenderer.DrawText(g, now.ToString("mm"), fBold, new Rectangle(0, by + S(19), W, S(17)), t.Accent, Centred);
+        by -= S(6);
+
+        if (ctrl.WeatherEnabled &amp;&amp; !string.IsNullOrEmpty(ctrl.WeatherTemp) &amp;&amp; by - S(24) &gt;= ty)
         {
-            using (SolidBrush br = new SolidBrush(t.Hover))
-                g.FillRectangle(br, cr.X + 2, cr.Y + 1, cr.Width - 4, cr.Height - 2);
+            by -= S(24);
+            Button(g, t, new Rectangle(0, by, W, S(24)), "weather", ctrl.WeatherTemp, fText, t.Fg);
+            by -= S(4);
         }
-        TextRenderer.DrawText(g, now.ToString("HH"), fBold, new Rectangle(0, by + S(2), W, S(16)), t.Fg,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(g, now.ToString("mm"), fBold, new Rectangle(0, by + S(18), W, S(16)), t.Accent,
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        if (by - S(36) &gt;= ty)
+        {
+            by -= S(36);
+            AddZone(g, t, new Rectangle(0, by, W, S(36)), "sysstats", -1);
+            TextRenderer.DrawText(g, "C " + ctrl.CpuPct, fSmall, new Rectangle(0, by + S(3), W, S(15)), ctrl.CpuPct &gt;= 85 ? t.Fg : t.Sub, Centred);
+            TextRenderer.DrawText(g, "R " + ctrl.RamPct, fSmall, new Rectangle(0, by + S(18), W, S(15)), ctrl.RamPct &gt;= 90 ? t.Fg : t.Sub, Centred);
+            by -= S(4);
+        }
+        if (by - S(30) &gt;= ty)
+        {
+            by -= S(30);
+            visRect = new Rectangle(S(2), by, W - S(4), S(30));
+            zones.Add(new HitZone { Rect = new Rectangle(0, by, W, S(30)), Id = "visualiser", WorkspaceIdx = -1 });
+            PaintVisualiser(g, t);
+        }
     }
 
     protected override void Dispose(bool disposing)
@@ -8949,6 +9127,415 @@ sealed class BarForm : Form
         base.Dispose(disposing);
     }
 }
+
+// ---- Sound: the volume, and the levels for the visualiser
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+class MMDeviceEnumeratorCom { }
+
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator
+{
+    [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IntPtr devices);
+    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice device);
+}
+
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice
+{
+    [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr prms, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    [PreserveSig] int OpenPropertyStore(int access, out IntPtr store);
+    [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+}
+
+[ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioMeterInformation
+{
+    [PreserveSig] int GetPeakValue(out float peak);
+}
+
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume
+{
+    [PreserveSig] int RegisterControlChangeNotify(IntPtr cb);
+    [PreserveSig] int UnregisterControlChangeNotify(IntPtr cb);
+    [PreserveSig] int GetChannelCount(out uint n);
+    [PreserveSig] int SetMasterVolumeLevel(float db, IntPtr ctx);
+    [PreserveSig] int SetMasterVolumeLevelScalar(float v, IntPtr ctx);
+    [PreserveSig] int GetMasterVolumeLevel(out float db);
+    [PreserveSig] int GetMasterVolumeLevelScalar(out float v);
+    [PreserveSig] int SetChannelVolumeLevel(uint ch, float db, IntPtr ctx);
+    [PreserveSig] int SetChannelVolumeLevelScalar(uint ch, float v, IntPtr ctx);
+    [PreserveSig] int GetChannelVolumeLevel(uint ch, out float db);
+    [PreserveSig] int GetChannelVolumeLevelScalar(uint ch, out float v);
+    [PreserveSig] int SetMute(int mute, IntPtr ctx);
+    [PreserveSig] int GetMute(out int mute);
+}
+
+[ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioClient
+{
+    [PreserveSig] int Initialize(int share, uint flags, long duration, long period, IntPtr format, IntPtr session);
+    [PreserveSig] int GetBufferSize(out uint frames);
+    [PreserveSig] int GetStreamLatency(out long latency);
+    [PreserveSig] int GetCurrentPadding(out uint frames);
+    [PreserveSig] int IsFormatSupported(int share, IntPtr format, out IntPtr closest);
+    [PreserveSig] int GetMixFormat(out IntPtr format);
+    [PreserveSig] int GetDevicePeriod(out long normal, out long minimum);
+    [PreserveSig] int Start();
+    [PreserveSig] int Stop();
+    [PreserveSig] int Reset();
+    [PreserveSig] int SetEventHandle(IntPtr ev);
+    [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+}
+
+[ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioCaptureClient
+{
+    [PreserveSig] int GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong devicePos, out ulong qpcPos);
+    [PreserveSig] int ReleaseBuffer(uint frames);
+    [PreserveSig] int GetNextPacketSize(out uint frames);
+}
+
+// Listens to what the PC is playing (never to the microphone) on its own thread. The sound is only turned into bar
+// heights and dropped. An open stream can keep a PC from going to sleep, so one is only open while something plays:
+// until then Windows' own level meter is checked a few times a second, which costs next to nothing.
+sealed class AudioMonitor
+{
+    public const int Bands = 12;
+    const int N = 2048;                     // samples per analysis, about 43 ms
+    const uint LOOPBACK = 0x00020000;
+    const uint SILENT = 2;
+    const int CLSCTX_ALL = 23;
+
+    public volatile bool Paused;
+    public volatile bool Active;            // the bars are moving
+    public volatile bool Muted;
+    public volatile int VolumePct = -1;     // -1: no sound device
+    public volatile float[] Levels = new float[Bands];
+
+    volatile bool stopping;
+    readonly ManualResetEvent wake = new ManualResetEvent(false);
+    Thread thread;
+
+    IMMDeviceEnumerator devices;
+    IMMDevice device;
+    string deviceId = "";
+    IAudioMeterInformation meter;
+    IAudioEndpointVolume volume;
+    IAudioClient client;
+    IAudioCaptureClient capture;
+    int rate, channels, bits, blockAlign;
+    bool isFloat;
+    int thin = 1, mixedCount;               // sound cards at 96 or 192 kHz: average this many samples into one
+    float mixed;
+
+    readonly float[] ring = new float[N];
+    int ringPos;
+    readonly double[] re = new double[N], im = new double[N], window = new double[N];
+    readonly float[] smooth = new float[Bands];
+    double loudest = 0.02;
+    byte[] raw = new byte[0];
+
+    public AudioMonitor()
+    {
+        for (int i = 0; i &lt; N; i++) window[i] = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (N - 1));
+    }
+
+    public void Start()
+    {
+        thread = new Thread(Run);
+        thread.IsBackground = true;
+        thread.Name = "audio";
+        thread.SetApartmentState(ApartmentState.MTA);
+        thread.Start();
+    }
+
+    public void Stop()
+    {
+        stopping = true;
+        wake.Set();
+        if (thread != null) thread.Join(500);
+    }
+
+    void Run()
+    {
+        while (!stopping)
+        {
+            bool switched = false;
+            try { switched = Listen(); }
+            catch (Exception) { }           // the device went away: start over
+            CloseDevice();
+            Levels = new float[Bands];
+            Active = false;
+            wake.WaitOne(switched ? 50 : 2000);
+        }
+        if (devices != null) { Marshal.ReleaseComObject(devices); devices = null; }
+    }
+
+#if BAR_TEST_AUDIO
+    // scripts/test-bar-and-lights.ps1 builds with this: test machines have no sound card, so play a made-up chord
+    bool Listen()
+    {
+        rate = 48000;
+        VolumePct = 64;
+        long n = 0;
+        Random noise = new Random(1);
+        while (!stopping)
+        {
+            for (int i = 0; i &lt; 1600; i++, n++)
+            {
+                double s = (double)n / rate, beat = 0.55 + 0.45 * Math.Sin(s * 7);
+                Push((float)(0.30 * beat * Math.Sin(6.2832 * 70 * s) + 0.16 * Math.Sin(6.2832 * 330 * s)
+                    + 0.10 * beat * Math.Sin(6.2832 * 900 * s) + 0.05 * Math.Sin(6.2832 * 2600 * s) + 0.03 * Math.Sin(6.2832 * 7000 * s)
+                    + 0.12 * (noise.NextDouble() - 0.5)));
+            }
+            Analyse();
+            Active = true;
+            wake.WaitOne(33);
+        }
+        return false;
+    }
+#else
+    // Returns true when Windows switched to another sound device
+    bool Listen()
+    {
+        if (!OpenDevice()) { VolumePct = -1; return false; }
+        int lastSlow = Environment.TickCount - 10000, lastCheck = Environment.TickCount, lastLoud = 0, lastPacket = 0, retryAt = 0;
+        bool mayRetry = true;
+        while (!stopping)
+        {
+            int now = Environment.TickCount;
+            if (now - lastSlow &gt;= 200)
+            {
+                lastSlow = now;
+                float v; int m;
+                if (volume.GetMasterVolumeLevelScalar(out v) != 0 || volume.GetMute(out m) != 0) return false;
+                VolumePct = (int)Math.Round(v * 100);
+                Muted = m != 0;
+            }
+            if (now - lastCheck &gt;= 2000)
+            {
+                lastCheck = now;
+                if (DefaultDeviceId() != deviceId) return true;      // headphones plugged in: follow them
+            }
+            float peak = 0;
+            if (!Paused &amp;&amp; meter.GetPeakValue(out peak) != 0) return false;
+            if (peak &gt; 0.0005f) lastLoud = now;
+
+            if (capture == null)
+            {
+                if (!mayRetry &amp;&amp; now - retryAt &gt;= 0) mayRetry = true;
+                if (peak &gt; 0.0005f &amp;&amp; !Paused &amp;&amp; mayRetry &amp;&amp; !OpenCapture())
+                {
+                    CloseCapture();         // another program has the device to itself
+                    mayRetry = false;
+                    retryAt = now + 5000;
+                }
+                lastPacket = now;
+                if (capture == null) { wake.WaitOne(Paused ? 500 : 150); continue; }
+            }
+            if (Paused || now - lastLoud &gt; 3000)
+            {
+                CloseCapture();
+                Array.Clear(smooth, 0, Bands);
+                Levels = new float[Bands];
+                Active = false;
+                continue;
+            }
+            if (Drain()) lastPacket = now;
+            else if (now - lastPacket &gt; 60) for (int i = 0; i &lt; rate / 30; i++) Push(0);     // nothing arrives while nothing plays
+            Analyse();
+            Active = true;
+            wake.WaitOne(30);
+        }
+        return false;
+    }
+#endif
+
+    string DefaultDeviceId()
+    {
+        IMMDevice d;
+        if (devices.GetDefaultAudioEndpoint(0, 0, out d) != 0 || d == null) return "";
+        string id;
+        try { return d.GetId(out id) == 0 ? id : ""; }
+        finally { Marshal.ReleaseComObject(d); }
+    }
+
+    T Activate&lt;T&gt;() where T : class
+    {
+        Guid iid = typeof(T).GUID;
+        object o;
+        return device.Activate(ref iid, CLSCTX_ALL, IntPtr.Zero, out o) == 0 ? o as T : null;
+    }
+
+    bool OpenDevice()
+    {
+        if (devices == null) devices = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
+        if (devices.GetDefaultAudioEndpoint(0, 0, out device) != 0 || device == null) return false;
+        if (device.GetId(out deviceId) != 0) return false;
+        meter = Activate&lt;IAudioMeterInformation&gt;();
+        volume = Activate&lt;IAudioEndpointVolume&gt;();
+        return meter != null &amp;&amp; volume != null;
+    }
+
+    bool OpenCapture()
+    {
+        client = Activate&lt;IAudioClient&gt;();
+        IntPtr fmt = IntPtr.Zero;
+        if (client == null || client.GetMixFormat(out fmt) != 0) return false;
+        try
+        {
+            int tag = Marshal.ReadInt16(fmt, 0) &amp; 0xFFFF;
+            channels = Marshal.ReadInt16(fmt, 2);
+            rate = Marshal.ReadInt32(fmt, 4);
+            blockAlign = Marshal.ReadInt16(fmt, 12);
+            bits = Marshal.ReadInt16(fmt, 14);
+            if (tag == 0xFFFE) tag = Marshal.ReadInt16(fmt, 24) &amp; 0xFFFF;     // WAVEFORMATEXTENSIBLE: the start of its sub-format
+            isFloat = tag == 3;
+            if (channels &lt; 1 || rate &lt; 8000 || !(isFloat &amp;&amp; bits == 32 || tag == 1 &amp;&amp; (bits == 16 || bits == 24 || bits == 32))) return false;
+            thin = Math.Max(1, rate / 48000);
+            rate /= thin;
+            mixed = 0;
+            mixedCount = 0;
+            if (client.Initialize(0, LOOPBACK, 2000000, 0, fmt, IntPtr.Zero) != 0) return false;
+        }
+        finally { Marshal.FreeCoTaskMem(fmt); }
+        Guid iid = typeof(IAudioCaptureClient).GUID;
+        object o;
+        if (client.GetService(ref iid, out o) != 0) return false;
+        capture = o as IAudioCaptureClient;
+        return capture != null &amp;&amp; client.Start() == 0;
+    }
+
+    void CloseCapture()
+    {
+        if (client != null) { try { client.Stop(); } catch { } }
+        if (capture != null) { Marshal.ReleaseComObject(capture); capture = null; }
+        if (client != null) { Marshal.ReleaseComObject(client); client = null; }
+    }
+
+    void CloseDevice()
+    {
+        try
+        {
+            CloseCapture();
+            if (meter != null) { Marshal.ReleaseComObject(meter); meter = null; }
+            if (volume != null) { Marshal.ReleaseComObject(volume); volume = null; }
+            if (device != null) { Marshal.ReleaseComObject(device); device = null; }
+        }
+        catch { capture = null; client = null; meter = null; volume = null; device = null; }
+        deviceId = "";
+    }
+
+    bool Drain()
+    {
+        bool any = false;
+        uint frames;
+        while (true)
+        {
+            Check(capture.GetNextPacketSize(out frames));
+            if (frames == 0) return any;
+            IntPtr data; uint flags; ulong a, b;
+            Check(capture.GetBuffer(out data, out frames, out flags, out a, out b));
+            int size = (int)frames * blockAlign;
+            bool silent = (flags &amp; SILENT) != 0 || data == IntPtr.Zero;
+            if (!silent)
+            {
+                if (raw.Length &lt; size) raw = new byte[size];
+                Marshal.Copy(data, raw, 0, size);
+            }
+            Check(capture.ReleaseBuffer(frames));
+            for (int f = 0; f &lt; frames; f++)
+            {
+                float sum = 0;
+                if (!silent) for (int c = 0; c &lt; channels; c++) sum += Sample(f * blockAlign + c * (bits / 8));
+                mixed += sum / channels;
+                if (++mixedCount &lt; thin) continue;
+                Push(mixed / thin);
+                mixed = 0;
+                mixedCount = 0;
+            }
+            any = true;
+        }
+    }
+
+    static void Check(int hr) { if (hr &lt; 0) Marshal.ThrowExceptionForHR(hr); }
+
+    float Sample(int at)
+    {
+        if (isFloat) return BitConverter.ToSingle(raw, at);
+        if (bits == 16) return BitConverter.ToInt16(raw, at) / 32768f;
+        if (bits == 24) return ((raw[at] &lt;&lt; 8 | raw[at + 1] &lt;&lt; 16 | raw[at + 2] &lt;&lt; 24) &gt;&gt; 8) / 8388608f;
+        return BitConverter.ToInt32(raw, at) / 2147483648f;
+    }
+
+    void Push(float v)
+    {
+        if (float.IsNaN(v) || float.IsInfinity(v)) v = 0;
+        ring[ringPos] = v;
+        ringPos = (ringPos + 1) % N;
+    }
+
+    // Splits the last 43 ms into 12 bands from bass to treble, evenly spaced to the ear
+    void Analyse()
+    {
+        for (int i = 0; i &lt; N; i++) { re[i] = ring[(ringPos + i) % N] * window[i]; im[i] = 0; }
+        Fft(re, im);
+        double lo = 45, hi = Math.Min(14000, rate * 0.45), top = 0;
+        double[] mags = new double[Bands];
+        for (int b = 0; b &lt; Bands; b++)
+        {
+            int from = Math.Max(1, (int)(lo * Math.Pow(hi / lo, (double)b / Bands) * N / rate));
+            int to = Math.Max(from + 1, (int)(lo * Math.Pow(hi / lo, (double)(b + 1) / Bands) * N / rate));
+            double max = 0;
+            for (int i = from; i &lt; to &amp;&amp; i &lt; N / 2; i++) max = Math.Max(max, Math.Sqrt(re[i] * re[i] + im[i] * im[i]) * 4 / N);
+            mags[b] = max * (1 + b * 0.35);     // music has far less energy in the treble
+            top = Math.Max(top, mags[b]);
+        }
+        // Quiet and loud music both fill the height: measured against the loudest of the last few seconds
+        loudest = Math.Max(0.004, Math.Max(top, loudest * 0.992));
+        float[] next = new float[Bands];
+        for (int b = 0; b &lt; Bands; b++)
+        {
+            double db = 20 * Math.Log10(Math.Max(1e-9, mags[b] / loudest));
+            float want = (float)Math.Max(0, Math.Min(1, 1 + db / 36));
+            smooth[b] = want &gt; smooth[b] ? smooth[b] + (want - smooth[b]) * 0.65f : Math.Max(want, smooth[b] - 0.07f);
+            next[b] = smooth[b];
+        }
+        Levels = next;
+    }
+
+    static void Fft(double[] re, double[] im)
+    {
+        int n = re.Length;
+        for (int i = 1, j = 0; i &lt; n; i++)
+        {
+            int bit = n &gt;&gt; 1;
+            for (; (j &amp; bit) != 0; bit &gt;&gt;= 1) j ^= bit;
+            j ^= bit;
+            if (i &lt; j) { double x = re[i]; re[i] = re[j]; re[j] = x; x = im[i]; im[i] = im[j]; im[j] = x; }
+        }
+        for (int len = 2; len &lt;= n; len &lt;&lt;= 1)
+        {
+            double ang = -2 * Math.PI / len, wr = Math.Cos(ang), wi = Math.Sin(ang);
+            for (int i = 0; i &lt; n; i += len)
+            {
+                double cr = 1, ci = 0;
+                for (int k = i; k &lt; i + len / 2; k++)
+                {
+                    int q = k + len / 2;
+                    double xr = re[q] * cr - im[q] * ci, xi = re[q] * ci + im[q] * cr;
+                    re[q] = re[k] - xr; im[q] = im[k] - xi;
+                    re[k] += xr; im[k] += xi;
+                    double nr = cr * wr - ci * wi;
+                    ci = cr * wi + ci * wr;
+                    cr = nr;
+                }
+            }
+        }
+    }
+}
+
 
 // ---- Shared helper for themed frameless bar popups anchored to any edge (Top/Bottom/Left/Right)
 static class PopupPlacement

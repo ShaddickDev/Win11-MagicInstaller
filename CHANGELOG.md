@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.9.13 — A Better-Looking Native Bar, With a Visualiser
+
+- **New look (`Bar.cs`):** rounded groups, a centred clock, the icon of the active window, and quieter colours for everything you only need now and then.
+- **A small audio visualiser beside the clock** moves with whatever the PC is playing. Click it to play or pause, scroll on it for the volume. It listens to the PC's own sound, never the microphone, and only while something plays, so it doesn't keep the PC awake.
+- **Clearer workspaces:** the current one is a filled pill, ones with windows are bright and empty ones are faint. Click to switch, or scroll on the bar.
+- **Each monitor's bar shows and switches its own workspaces**, with komorebi and with window managers that report every monitor.
+- **The volume is shown in percent**, a network cable has its own icon, and numbers no longer push their neighbours around.
+- **The bar tries again when Explorer refuses it a place** or restarts without telling it.
+- **`scripts/test-bar-and-lights.ps1`** now also tests workspaces, clicks and the visualiser on Windows, and leaves pictures of the bar.
+
 ## 2.9.12 — SignalRGB Loads the Updated Effect
 
 - **An update to the lighting effect reaches your lights (`Sync-SignalRGB.ps1`):** SignalRGB keeps running the copy it loaded at start-up. After an update the old animation stayed on, which could pulse several times too fast on a high refresh rate screen. SignalRGB is now restarted once when the effect's code is newer than what it has loaded.

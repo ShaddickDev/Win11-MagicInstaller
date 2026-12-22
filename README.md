@@ -27,7 +27,7 @@ gh release download --repo ShaddickDev/win11-magic-install -p 'Win11-Magic-Insta
 1. **Run the `.run` or `.exe`** — downloads Windows 11 automatically if no `.iso`/`.esd` is next to it, and guides you through account, region, drive, bar layout, and apps.
 2. **Build USB stick** (8 GB+, ~2–3 min).
 3. **Boot target PC from UEFI USB** — auto-picks the primary internal NVMe (skips USB drives, 10s countdown to cancel).
-4. **Lands straight on your live desktop** (no extra reboot): **Rust Safe WM** (~4 MB RAM, zero global hooks, built-in Anti-Cheat Shield for Valorant/CoD/Secure Boot, BSP/Tall/Wide/Grid layouts), **Stripped Explorer** (~20 MB gaming-safe stub by default; Zero-Explorer mode also selectable), multi-edge Native Bar (workspaces, calendar, weather, CPU/RAM/Battery, media, quick folders, integrated Wi-Fi/Bluetooth/Notifications Quick Settings), themes, Chrome, and zero bloat.
+4. **Lands straight on your live desktop** (no extra reboot): **Rust Safe WM** (~4 MB RAM, zero global hooks, built-in Anti-Cheat Shield for Valorant/CoD/Secure Boot, BSP/Tall/Wide/Grid layouts), **Stripped Explorer** (~20 MB gaming-safe stub by default; Zero-Explorer mode also selectable), multi-edge Native Bar (workspaces, audio visualiser, calendar, weather, CPU/RAM/Battery, media, quick folders, integrated Wi-Fi/Bluetooth/Notifications Quick Settings), themes, Chrome, and zero bloat.
 
 - Need exact drivers / 2023 Secure Boot check for another PC? Run `Win11-Magic-Install.exe --check-pc` (Windows) or `./Win11-Magic-Install.run --check-pc` (Linux) on that PC first.
 
