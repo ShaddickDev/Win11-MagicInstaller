@@ -11222,7 +11222,12 @@ sealed class SettingsForm : Form
     int S(float v) { return (int)Math.Round(v * k); }
 
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); DarkTitle(this, c.Theme); }
-    public static void DarkTitle(Form f, DockTheme t) { int dark = t.Bg.GetBrightness() &lt; .5f ? 1 : 0; Native.DwmSetWindowAttribute(f.Handle, 20, ref dark, 4); }
+    public static void DarkTitle(Form f, DockTheme t)
+    {
+        int dark = t.Bg.GetBrightness() &lt; .5f ? 1 : 0, colour = ColorTranslator.ToWin32(t.Bg);
+        Native.DwmSetWindowAttribute(f.Handle, 20, ref dark, 4);
+        Native.DwmSetWindowAttribute(f.Handle, 35, ref colour, 4);    // the title bar like the rest of the window
+    }
 
     public void Go(string to)
     {
@@ -12111,7 +12116,14 @@ sealed class ExplorerDoor
         string path = null;
         try
         {
-            for (int i = 0; i &lt; 25 &amp;&amp; path == null; i++) { path = PathOf(h); if (path == null) Thread.Sleep(100); }
+            // Explorer can take a while to say what the window shows. Don't keep it hidden that long: it may be Control Panel.
+            Stopwatch wait = Stopwatch.StartNew();
+            bool back = false;
+            while ((path = PathOf(h)) == null &amp;&amp; wait.ElapsedMilliseconds &lt; 8000 &amp;&amp; Native.IsWindow(h))
+            {
+                if (!back &amp;&amp; wait.ElapsedMilliseconds &gt; 1500) { back = true; Native.ShowWindowAsync(h, 5); }
+                Thread.Sleep(100);
+            }
             // Home and This PC are Files' own start page
             bool home = path != null &amp;&amp; (path.StartsWith("::{20D04FE0", StringComparison.OrdinalIgnoreCase) || path.StartsWith("::{F874310E", StringComparison.OrdinalIgnoreCase)) &amp;&amp; path.IndexOf('\\') &lt; 0;
             if (home || (path != null &amp;&amp; Directory.Exists(path)))
