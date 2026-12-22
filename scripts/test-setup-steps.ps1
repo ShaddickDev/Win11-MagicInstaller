@@ -233,6 +233,28 @@ if ($env:OS -eq 'Windows_NT') {
     Remove-Item $k -Recurse -Force
 }
 
+# ---- settings app: "Restart the tiling desktop and bar" restarts the window manager this PC uses
+& {
+    $S = Join-Path ([IO.Path]::GetTempPath()) "w11m-rd-$PID"; $ThemeDir = Join-Path $S 'theme'; New-Item -ItemType Directory -Force -Path $ThemeDir | Out-Null
+    . ([scriptblock]::Create((Get-Function $asts['Win11Custom.ps1'] 'Restart-Desktop')))
+    $script:ran = @(); $script:alive = @(); $script:bar = 'native-top'; $keepLocal = $env:LOCALAPPDATA; $env:LOCALAPPDATA = $S
+    function Busy { }
+    function Start-Sleep { }
+    function Get-BarLayout { $script:bar }
+    function Run-Hidden([string]$file, [string]$arguments) { $script:ran += "$(Split-Path -Leaf $file) $arguments"; $true }
+    function Get-Process { param($Name, $ErrorAction) if ($script:alive -contains $Name) { [pscustomobject]@{ ProcessName = $Name } } }
+    try {
+        [IO.File]::WriteAllText((Join-Path $S 'Win11 Magic Install WM.exe'), '')
+        $script:alive = 'Win11 Magic Install WM', 'Win11 Magic Install Bar'
+        $said = Restart-Desktop
+        Check ($said -eq 'Desktop restarted.' -and "$script:ran" -eq 'Set-Bar.ps1 -RelaunchDesktop') "restart desktop: brings back our window manager and bar ($said)"
+        $script:alive = @('Win11 Magic Install WM'); $said = Restart-Desktop
+        Check ($said -like 'Did not start: bar.*') "restart desktop: says when the bar is missing ($said)"
+        [IO.File]::WriteAllText((Join-Path $ThemeDir 'wm-engine'), 'komorebi'); $script:bar = 'shibumi-top'; $script:alive = 'komorebi', 'yasb'; $said = Restart-Desktop
+        Check ($said -like 'Did not start: shortcuts.*') "restart desktop: still looks after komorebi ($said)"
+    } finally { $env:LOCALAPPDATA = $keepLocal; Remove-Item $S -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 # ---- 5. the setup screen
 if ($env:OS -eq 'Windows_NT') {
     $dir = Join-Path $env:TEMP 'w11m-setupui'; New-Item -ItemType Directory -Force -Path $dir | Out-Null

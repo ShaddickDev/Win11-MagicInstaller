@@ -529,12 +529,36 @@ sealed class AppRef
     {
         try
         {
+            // Store apps: ask Windows itself. Going through explorer.exe starts a second Explorer just to pass this on.
+            if (Target == "explorer.exe" && Args.StartsWith("shell:AppsFolder\\"))
+            {
+                try { StoreApps.Start(Args.Substring(17)); return; }
+                catch (Exception e) { DockApp.Log("Could not start " + Args + " directly: " + e.Message); }
+            }
             ProcessStartInfo i = new ProcessStartInfo(Target, Args);
             i.UseShellExecute = true;
             i.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             using (Process p = Process.Start(i)) { }
         }
         catch (Exception e) { DockApp.Log("Could not start " + Target + ": " + e.Message); }
+    }
+}
+
+static class StoreApps
+{
+    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IApplicationActivationManager
+    {
+        void ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id, [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint pid);
+    }
+    [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] class ApplicationActivationManager { }
+
+    public static void Start(string id)
+    {
+        IApplicationActivationManager m = (IApplicationActivationManager)new ApplicationActivationManager();
+        uint pid;
+        try { m.ActivateApplication(id, null, 0, out pid); }
+        finally { Marshal.ReleaseComObject(m); }
     }
 }
 
@@ -2113,6 +2137,26 @@ sealed class HotkeyWindow : NativeWindow, IDisposable
     }
 }
 
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero && done == (IntPtr)1;
+    }
+}
+
 // Explorer stays the shell that games expect, but its folder windows only open with one shortcut. A folder window that
 // another program opens goes to the Files app instead. Left alone: open and save dialogs (they aren't Explorer windows),
 // Control Panel and other places Files can't show, windows that were open before, and everything when the Files app isn't
@@ -2184,7 +2228,6 @@ sealed class ExplorerDoor
                 if (DateTime.UtcNow < openUntil || !File.Exists(AppRef.FilesExe)) { allowed.Add(h); continue; }
                 busy.Add(h);
                 IntPtr folder = h;
-                Native.ShowWindowAsync(h, 0);
                 Run(delegate { SendToFiles(folder); });
             }
         }
@@ -2195,28 +2238,22 @@ sealed class ExplorerDoor
         string path = null;
         try
         {
-            // Explorer can take a while to say what the window shows. Don't keep it hidden that long: it may be Control Panel.
+            // Explorer can take a while to say what the window shows. It stays visible until then: it may be Control Panel.
             Stopwatch wait = Stopwatch.StartNew();
-            bool back = false;
-            while ((path = PathOf(h)) == null && wait.ElapsedMilliseconds < 8000 && Native.IsWindow(h))
-            {
-                if (!back && wait.ElapsedMilliseconds > 1500) { back = true; Native.ShowWindowAsync(h, 5); }
-                Thread.Sleep(100);
-            }
+            while ((path = PathOf(h)) == null && wait.ElapsedMilliseconds < 8000 && Native.IsWindow(h)) Thread.Sleep(40);
             // Home and This PC are Files' own start page
             bool home = path != null && (path.StartsWith("::{20D04FE0", StringComparison.OrdinalIgnoreCase) || path.StartsWith("::{F874310E", StringComparison.OrdinalIgnoreCase)) && path.IndexOf('\\') < 0;
             if (home || (path != null && Directory.Exists(path)))
             {
+                Native.ShowWindowAsync(h, 0);
                 string arg = home ? "" : "\"" + (path.EndsWith("\\") ? path + "." : path) + "\"";
                 using (Process p = Process.Start(new ProcessStartInfo(AppRef.FilesExe, arg) { UseShellExecute = true })) { }
                 Native.PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero);
                 return;
             }
         }
-        catch (Exception e) { DockApp.Log("Explorer to Files: " + e.Message); }
+        catch (Exception e) { DockApp.Log("Explorer to Files: " + e.Message); Native.ShowWindowAsync(h, 5); }
         lock (allowed) allowed.Add(h);
-        Native.ShowWindowAsync(h, 5);
-        Native.SetForegroundWindow(h);
     }
 
     static string PathOf(IntPtr h)
@@ -2459,6 +2496,7 @@ sealed class DockController : ApplicationContext
     public void RunTool(string name, string args)
     {
         string exe = Path.Combine(scriptsDir, "Win11 Magic Install " + name + ".exe");
+        if (Ready.Open(exe, args)) return;
         try { using (Process p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false })) { } }
         catch (Exception e) { DockApp.Log("Could not start " + exe + ": " + e.Message); }
     }

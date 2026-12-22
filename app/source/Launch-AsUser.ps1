@@ -59,7 +59,7 @@ try {
         $act = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand $enc"
     }
     $pr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
-    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -Priority 4    # normal; without it, tasks and all they open run below normal
     Register-ScheduledTask -TaskName $taskName -TaskPath '\Custom\' -Action $act -Principal $pr -Settings $set -Force | Out-Null
     Start-ScheduledTask -TaskPath '\Custom\' -TaskName $taskName
     Start-Sleep -Milliseconds 300

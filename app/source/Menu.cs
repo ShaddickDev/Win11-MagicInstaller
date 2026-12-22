@@ -46,13 +46,33 @@ static class MenuApp
             }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
             {
                 Application.Run(new MenuForm(dir, startPage, closeEv));
             }
         }
+    }
+}
+
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero && done == (IntPtr)1;
     }
 }
 
@@ -89,7 +109,7 @@ class MenuForm : Form
     int index, top;
     const int Rows = 10;
     readonly TextBox box = new TextBox();
-    Font fText, fTag, fIcon;
+    Font fText, fTag, fIcon, fBox;
     float s;
     bool suppressFilter;
     System.Windows.Forms.Timer closeWatch;
@@ -129,7 +149,8 @@ class MenuForm : Form
         box.BorderStyle = BorderStyle.None;
         box.BackColor = bg;
         box.ForeColor = fg;
-        box.Font = new Font(fText.FontFamily, 14f);
+        fBox = new Font(fText.FontFamily, 14f);
+        box.Font = fBox;
         box.SetBounds((int)(50 * s), (int)(18 * s), w - (int)(72 * s), (int)(28 * s));
         box.TextChanged += delegate { if (!suppressFilter) Filter(); };
         Controls.Add(box);
@@ -168,7 +189,7 @@ class MenuForm : Form
             if (fText != null) { fText.Dispose(); fText = null; }
             if (fTag != null) { fTag.Dispose(); fTag = null; }
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
-            if (box.Font != null) { Font bf = box.Font; box.Font = null; bf.Dispose(); }
+            if (fBox != null) { fBox.Dispose(); fBox = null; }    // not box.Font: closing twice would dispose the font all windows share
         };
     }
 
@@ -184,7 +205,9 @@ class MenuForm : Form
 
     static string FontOr(string want, string fallback)
     {
-        foreach (FontFamily f in FontFamily.Families) if (f.Name == want) return want;
+        // Asking for the font by name is quick; going through every installed one is not. Windows gives another when it's missing.
+        try { using (Font f = new Font(want, 9f)) if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name; }
+        catch { }
         return fallback;
     }
 
@@ -508,6 +531,10 @@ class MenuForm : Form
                 else if (File.Exists(off)) File.Delete(off);
                 RunHeadlessPs("Set-Theme.ps1", "-KeepWallpaper -NoSpotify");
             }
+            else if (it.File.Equals("ps:Open-Path.ps1", StringComparison.OrdinalIgnoreCase))
+            {
+                OpenPath(Environment.ExpandEnvironmentVariables(it.Args.Trim().Trim('"')));
+            }
             else if (it.File.StartsWith("ps:", StringComparison.OrdinalIgnoreCase))
             {
                 RunHeadlessPs(it.File.Substring(3).Trim(), it.Args);
@@ -533,11 +560,22 @@ class MenuForm : Form
                 if (headless) psi.WindowStyle = ProcessWindowStyle.Hidden;
                 else if (it.File.EndsWith("conhost.exe", StringComparison.OrdinalIgnoreCase))
                     psi.WindowStyle = ProcessWindowStyle.Normal;
-                Process.Start(psi);
+                if (headless || !Ready.Open(it.File, it.Args)) Process.Start(psi);
             }
         }
         catch (Exception ex) { MessageBox.Show(it.Label + ": " + ex.Message, "Menu"); }
         Close();
+    }
+
+    // What Open-Path.ps1 does, without waiting for PowerShell: folders open in Files, or in the terminal while Files isn't there
+    static void OpenPath(string path)
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string files = Path.Combine(local, "Files\\Files.App.Launcher.exe"), wt = Path.Combine(local, "Microsoft\\WindowsApps\\wt.exe");
+        bool folder = Directory.Exists(path);
+        if (folder && File.Exists(files)) Process.Start(new ProcessStartInfo(files, "\"" + path + "\"") { UseShellExecute = true });
+        else if (folder && File.Exists(wt)) Process.Start(new ProcessStartInfo(wt, "-d \"" + path + "\"") { UseShellExecute = true });
+        else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
 
     void RunHeadlessPs(string script, string args)

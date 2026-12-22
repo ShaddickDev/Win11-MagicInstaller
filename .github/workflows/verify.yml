@@ -38,7 +38,7 @@ jobs:
       - name: Rebuild and validate autounattend.xml
         run: |
           python3 app/source/build.py app/autounattend.xml
-          git diff --exit-code app/autounattend.xml || echo "Note: regenerated autounattend.xml differs"
+          git diff --quiet app/autounattend.xml || { echo "::error::app/autounattend.xml is not what build.py makes. Run: python3 app/source/build.py app/autounattend.xml"; exit 1; }
       - name: Build & test Linux Rust CLI backend (win11-magic-cli)
         run: |
           (cd rust/win11-magic-cli && cargo test && cargo build --release)
@@ -86,7 +86,8 @@ jobs:
             @{ Src = 'QuickSettings.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Shell.cs';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'AppStore.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
-            @{ Src = 'Capture.cs';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
+            @{ Src = 'Capture.cs';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'Ready.cs';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
           )
           foreach ($t in $targets) {
             $src = Join-Path "app\source" $t.Src
@@ -193,6 +194,19 @@ jobs:
           name: dock-pictures
           path: dock-pictures
           if-no-files-found: ignore
+
+  verify-windows-open-speed:
+    needs: verify
+    if: contains(needs.verify.outputs.jobs, ' open ')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the window manager
+        shell: cmd
+        run: cargo build --release --manifest-path rust\win11-magic-wm\Cargo.toml
+      - name: Open the launcher, menus and folders with their shortcuts and time them
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-open-speed.ps1 -Wm rust\win11-magic-wm\target\release\win11-magic-wm.exe
 
   verify-windows-theme-switch:
     needs: verify
