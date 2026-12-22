@@ -1320,7 +1320,7 @@ try {
     $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Desktop-Shell.ps1'
     $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
     $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest   # elevated, so Super also works over admin windows
-    $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+    $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority 4
     $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
     Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
 } catch { $failed.Add("Super key / taskbar helper: $_") }
@@ -2906,6 +2906,26 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero &amp;&amp; done == (IntPtr)1;
+    }
+}
+
 public static class DesktopShell {
     delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
     [StructLayout(LayoutKind.Sequential)] struct KBD { public uint vk, scan, flags, time; public IntPtr extra; }
@@ -3124,7 +3144,7 @@ public static class DesktopShell {
     }
 
     static void StartAsUser(string exe, string args) {
-        if (string.IsNullOrEmpty(exe)) return;
+        if (string.IsNullOrEmpty(exe) || Ready.Open(exe, args)) return;
         // URIs (ms-screenclip:, ms-settings:, etc.) and .lnk shortcuts route cleanly through Shell.exe IPC (zero explorer.exe)
         bool isUri = exe.IndexOf(':') &gt; 1 &amp;&amp; !exe.StartsWith("\\\\") &amp;&amp; !(exe.Length &gt; 2 &amp;&amp; exe[1] == ':' &amp;&amp; (exe[2] == '\\' || exe[2] == '/'));
         if (isUri || exe.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) {
@@ -3563,8 +3583,8 @@ public static class DesktopShell {
             }
             Process[] exs = Process.GetProcessesByName("explorer");
             for (int i = 0; i &lt; exs.Length; i++) {
-                try { exs[i].PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
-                try { SetProcessWorkingSetSize(exs[i].Handle, (IntPtr)(-1), (IntPtr)(-1)); } catch { }
+                // Earlier versions lowered its priority, which every program it opens takes over
+                try { if (exs[i].PriorityClass == ProcessPriorityClass.BelowNormal) exs[i].PriorityClass = ProcessPriorityClass.Normal; } catch { }
                 finally { try { exs[i].Dispose(); } catch { } }
             }
         } catch { }
@@ -4804,7 +4824,7 @@ try {
             $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $S\Desktop-Shell.ps1"
             $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
             $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
-            $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+            $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority 4
             $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
             Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
         } catch { }
@@ -4812,6 +4832,8 @@ try {
     }
     $dockExe = "$S\Win11 Magic Install Dock.exe"
     if (Test-Path $dockExe) { &amp; "$S\Launch-AsUser.ps1" -Target $dockExe }    # already running: it reloads
+    $readyExe = "$S\Win11 Magic Install Ready.exe"
+    if (Test-Path $readyExe) { &amp; "$S\Launch-AsUser.ps1" -Target $readyExe }    # keeps the launcher and menus loaded
     # Clipboard history, Everything file search, ShareX screenshots (installs what's missing)
     try { foreach ($p in @(&amp; "$S\Setup-Extras.ps1")) { if ($p -like 'PROBLEM: *') { $problems.Add($p.Substring(9)) } } } catch { $problems.Add("Extras: $_") }
     $nativeActive = ($activeBar -like 'native-*')
@@ -5019,7 +5041,7 @@ static class KeybindsApp
             }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
             {
                 Application.Run(new KeybindsForm(dir, closeEv));
@@ -5262,7 +5284,7 @@ class KeybindsForm : Form
     int index, top;
     const int Rows = 12;
     readonly TextBox box = new TextBox();
-    Font fKey, fDesc, fSec, fIcon;
+    Font fKey, fDesc, fSec, fIcon, fBox;
     float s;
     System.Windows.Forms.Timer closeWatch;
 
@@ -5301,7 +5323,8 @@ class KeybindsForm : Form
         box.BorderStyle = BorderStyle.None;
         box.BackColor = bg;
         box.ForeColor = fg;
-        box.Font = new Font(mono, 13.5f);
+        fBox = new Font(mono, 13.5f);
+        box.Font = fBox;
         box.SetBounds((int)(50 * s), (int)(18 * s), w - (int)(72 * s), (int)(28 * s));
         box.TextChanged += delegate { Filter(); };
         Controls.Add(box);
@@ -5342,7 +5365,7 @@ class KeybindsForm : Form
             if (fDesc != null) { fDesc.Dispose(); fDesc = null; }
             if (fSec != null) { fSec.Dispose(); fSec = null; }
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
-            if (box.Font != null) { Font bf = box.Font; box.Font = null; bf.Dispose(); }
+            if (fBox != null) { fBox.Dispose(); fBox = null; }    // not box.Font: closing twice would dispose the font all windows share
         };
     }
 
@@ -5351,7 +5374,9 @@ class KeybindsForm : Form
 
     static string FontOr(string want, string fallback)
     {
-        foreach (FontFamily f in FontFamily.Families) if (f.Name == want) return want;
+        // Asking for the font by name is quick; going through every installed one is not. Windows gives another when it's missing.
+        try { using (Font f = new Font(want, 9f)) if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name; }
+        catch { }
         return fallback;
     }
 
@@ -5587,7 +5612,7 @@ static class LauncherApp
             IntPtr prevWindow = GetForegroundWindow();
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
             {
@@ -5609,6 +5634,26 @@ static class LauncherApp
         keybd_event(0x56, 0, 0, UIntPtr.Zero);
         keybd_event(0x56, 0, Up, UIntPtr.Zero);
         keybd_event(0x11, 0, Up, UIntPtr.Zero);
+    }
+}
+
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero &amp;&amp; done == (IntPtr)1;
     }
 }
 
@@ -5803,17 +5848,21 @@ class LauncherForm : Form
     readonly List&lt;LaunchEntry&gt; catalog = new List&lt;LaunchEntry&gt;();
     readonly List&lt;string&gt; clips = new List&lt;string&gt;();
     readonly Dictionary&lt;string, int&gt; mru = new Dictionary&lt;string, int&gt;(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary&lt;string, Bitmap&gt; iconCache = new Dictionary&lt;string, Bitmap&gt;(StringComparer.OrdinalIgnoreCase);
+    // Kept for the next time it opens (Ready.cs)
+    static readonly Dictionary&lt;string, Bitmap&gt; iconCache = new Dictionary&lt;string, Bitmap&gt;(StringComparer.OrdinalIgnoreCase);
+    static readonly List&lt;string&gt; iconQueue = new List&lt;string&gt;();
+    static volatile LauncherForm current;
     List&lt;LaunchEntry&gt; shown = new List&lt;LaunchEntry&gt;();
     int index, top;
     const int Rows = 8;
     readonly TextBox box = new TextBox();
-    Font fText, fSub, fIcon;
+    Font fText, fSub, fIcon, fBox;
     float s;
     System.Windows.Forms.Timer closeWatch;
 
     public LauncherForm(string dir, bool clipboardMode, IntPtr prev, EventWaitHandle closeEv)
     {
+        current = this;
         scriptsDir = dir;
         clipMode = clipboardMode;
         prevWindow = prev;
@@ -5858,7 +5907,8 @@ class LauncherForm : Form
         box.BorderStyle = BorderStyle.None;
         box.BackColor = bg;
         box.ForeColor = fg;
-        box.Font = new Font(fText.FontFamily, 14.5f);
+        fBox = new Font(fText.FontFamily, 14.5f);
+        box.Font = fBox;
         box.SetBounds((int)(52 * s), (int)(18 * s), w - (int)(74 * s), (int)(30 * s));
         box.TextChanged += delegate { Filter(); };
         Controls.Add(box);
@@ -5896,9 +5946,7 @@ class LauncherForm : Form
             if (fText != null) { fText.Dispose(); fText = null; }
             if (fSub != null) { fSub.Dispose(); fSub = null; }
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
-            if (box.Font != null) { Font bf = box.Font; box.Font = null; bf.Dispose(); }
-            foreach (Bitmap b in iconCache.Values) if (b != null) b.Dispose();
-            iconCache.Clear();
+            if (fBox != null) { fBox.Dispose(); fBox = null; }    // not box.Font: closing twice would dispose the font all windows share
         };
     }
 
@@ -5907,7 +5955,9 @@ class LauncherForm : Form
 
     static string FontOr(string want, string fallback)
     {
-        foreach (FontFamily f in FontFamily.Families) if (f.Name == want) return want;
+        // Asking for the font by name is quick; going through every installed one is not. Windows gives another when it's missing.
+        try { using (Font f = new Font(want, 9f)) if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name; }
+        catch { }
         return fallback;
     }
 
@@ -6179,28 +6229,55 @@ class LauncherForm : Form
         catch { }
     }
 
+    // The icon, or null while a thread of its own looks it up: Windows can take long over one, and the list shouldn't wait
     Bitmap GetAppIcon(LaunchEntry e)
     {
         if (e.Kind != "app" || string.IsNullOrEmpty(e.Target)) return null;
-        Bitmap cached;
-        if (iconCache.TryGetValue(e.Target, out cached)) return cached;
-        Bitmap bmp = null;
+        lock (iconCache)
+        {
+            Bitmap cached;
+            if (iconCache.TryGetValue(e.Target, out cached)) return cached;
+            if (iconQueue.Contains(e.Target)) return null;
+            iconQueue.Add(e.Target);
+            if (iconQueue.Count &gt; 1) return null;    // the thread is already on it
+        }
+        Thread t = new Thread(LoadIcons);
+        t.SetApartmentState(ApartmentState.STA);
+        t.IsBackground = true;
+        t.Start();
+        return null;
+    }
+
+    static void LoadIcons()
+    {
+        while (true)
+        {
+            string file;
+            lock (iconCache) { if (iconQueue.Count == 0) break; file = iconQueue[0]; }
+            Bitmap bmp = ReadIcon(file);
+            lock (iconCache) { iconCache[file] = bmp; iconQueue.RemoveAt(0); }
+            LauncherForm f = current;
+            try { f.BeginInvoke((MethodInvoker)f.Invalidate); } catch (InvalidOperationException) { }    // closed meanwhile
+        }
+    }
+
+    static Bitmap ReadIcon(string file)
+    {
         try
         {
             SHFILEINFO sfi = new SHFILEINFO();
-            IntPtr r = SHGetFileInfo(e.Target, 0, ref sfi, (uint)Marshal.SizeOf(sfi), 0x100 | 0x0);
+            IntPtr r = SHGetFileInfo(file, 0, ref sfi, (uint)Marshal.SizeOf(sfi), 0x100 | 0x0);
             if (r != IntPtr.Zero &amp;&amp; sfi.hIcon != IntPtr.Zero)
             {
                 try
                 {
-                    using (Icon ic = Icon.FromHandle(sfi.hIcon)) bmp = ic.ToBitmap();
+                    using (Icon ic = Icon.FromHandle(sfi.hIcon)) return ic.ToBitmap();
                 }
                 finally { DestroyIcon(sfi.hIcon); }
             }
         }
         catch { }
-        iconCache[e.Target] = bmp;
-        return bmp;
+        return null;
     }
 
     static int FuzzyScore(string text, string query)
@@ -6605,7 +6682,7 @@ class LauncherForm : Form
                     ProcessStartInfo psi = new ProcessStartInfo(it.Target, it.Args);
                     psi.UseShellExecute = true;
                     if (asAdmin) psi.Verb = "runas";
-                    Process.Start(psi);
+                    if (asAdmin || !Ready.Open(it.Target, it.Args)) Process.Start(psi);
                 }
             }
         }
@@ -7051,6 +7128,26 @@ sealed class MiniJson
         if (double.TryParse(s.Substring(start, pos - start), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d))
             return d;
         return 0;
+    }
+}
+
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero &amp;&amp; done == (IntPtr)1;
     }
 }
 
@@ -8181,7 +8278,7 @@ sealed class BarController : ApplicationContext
     {
         string path = Path.Combine(ScriptsDir, exeName);
         if (!File.Exists(path)) path = Path.Combine(@"C:\Windows\Setup\Scripts", exeName);
-        if (File.Exists(path)) RunExe(path, args, false);
+        if (File.Exists(path)) ThreadPool.QueueUserWorkItem(delegate { if (!Ready.Open(path, args)) RunExe(path, args, false); });
     }
 
     public void RunScript(string scriptName, string args)
@@ -10969,12 +11066,36 @@ sealed class AppRef
     {
         try
         {
+            // Store apps: ask Windows itself. Going through explorer.exe starts a second Explorer just to pass this on.
+            if (Target == "explorer.exe" &amp;&amp; Args.StartsWith("shell:AppsFolder\\"))
+            {
+                try { StoreApps.Start(Args.Substring(17)); return; }
+                catch (Exception e) { DockApp.Log("Could not start " + Args + " directly: " + e.Message); }
+            }
             ProcessStartInfo i = new ProcessStartInfo(Target, Args);
             i.UseShellExecute = true;
             i.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             using (Process p = Process.Start(i)) { }
         }
         catch (Exception e) { DockApp.Log("Could not start " + Target + ": " + e.Message); }
+    }
+}
+
+static class StoreApps
+{
+    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IApplicationActivationManager
+    {
+        void ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id, [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint pid);
+    }
+    [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] class ApplicationActivationManager { }
+
+    public static void Start(string id)
+    {
+        IApplicationActivationManager m = (IApplicationActivationManager)new ApplicationActivationManager();
+        uint pid;
+        try { m.ActivateApplication(id, null, 0, out pid); }
+        finally { Marshal.ReleaseComObject(m); }
     }
 }
 
@@ -12553,6 +12674,26 @@ sealed class HotkeyWindow : NativeWindow, IDisposable
     }
 }
 
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero &amp;&amp; done == (IntPtr)1;
+    }
+}
+
 // Explorer stays the shell that games expect, but its folder windows only open with one shortcut. A folder window that
 // another program opens goes to the Files app instead. Left alone: open and save dialogs (they aren't Explorer windows),
 // Control Panel and other places Files can't show, windows that were open before, and everything when the Files app isn't
@@ -12899,6 +13040,7 @@ sealed class DockController : ApplicationContext
     public void RunTool(string name, string args)
     {
         string exe = Path.Combine(scriptsDir, "Win11 Magic Install " + name + ".exe");
+        if (Ready.Open(exe, args)) return;
         try { using (Process p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false })) { } }
         catch (Exception e) { DockApp.Log("Could not start " + exe + ": " + e.Message); }
     }
@@ -13011,13 +13153,33 @@ static class QuickSettingsApp
             }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
             {
                 Application.Run(new QuickSettingsForm(dir, startTab, closeEv));
             }
         }
+    }
+}
+
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero &amp;&amp; done == (IntPtr)1;
     }
 }
 
@@ -13259,8 +13421,9 @@ sealed class QuickSettingsForm : Form
 
     static string FontOr(string want, string fallback)
     {
-        foreach (FontFamily f in FontFamily.Families)
-            if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name;
+        // Asking for the font by name is quick; going through every installed one is not. Windows gives another when it's missing.
+        try { using (Font f = new Font(want, 9f)) if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name; }
+        catch { }
         return fallback;
     }
 
@@ -13658,6 +13821,7 @@ sealed class QuickSettingsForm : Form
         string path = Path.Combine(scriptsDir, exeName);
         if (!File.Exists(path)) path = Path.Combine(@"C:\Windows\Setup\Scripts", exeName);
         if (!File.Exists(path)) return;
+        if (Ready.Open(path, args)) return;
         try { Process.Start(new ProcessStartInfo(path, args ?? "") { UseShellExecute = true }); } catch { }
     }
 
@@ -14859,6 +15023,26 @@ sealed class ShellTheme
     }
 }
 
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero &amp;&amp; done == (IntPtr)1;
+    }
+}
+
 sealed class ShellController : ApplicationContext
 {
     public readonly string ScriptsDir;
@@ -15263,7 +15447,7 @@ sealed class ShellController : ApplicationContext
     public void RunTool(string exeName, string args)
     {
         string path = Path.Combine(ScriptsDir, exeName);
-        if (File.Exists(path)) RunNormal(path, args);
+        if (File.Exists(path) &amp;&amp; !Ready.Open(path, args)) RunNormal(path, args);
     }
 
     public void RunScript(string scriptName, string args)
@@ -15595,7 +15779,7 @@ static class AppStoreProgram
             }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             Application.Run(new AppStoreForm(dir));
         }
@@ -17316,7 +17500,7 @@ static class CaptureProgram
     {
         try { SetProcessDPIAware(); } catch { }
         Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
+        try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
 
         string mode = "region";
         string pinFile = null;
@@ -17415,7 +17599,8 @@ static class CaptureProgram
         {
             bmp.Save(tmp, ImageFormat.Png);
             ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = Application.ExecutablePath;
+            psi.FileName = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Win11 Magic Install Capture.exe");
+            if (!File.Exists(psi.FileName)) psi.FileName = Application.ExecutablePath;
             psi.Arguments = "--pin \"" + tmp + "\"";
             psi.UseShellExecute = false;
             Process.Start(psi);
@@ -18571,6 +18756,227 @@ sealed class ToastForm : Form
     }
 }
 </File>
+    <File path="C:\Windows\Setup\Scripts\Ready.cs">// Ready.cs - keeps the launcher and the menus loaded, so they open at once.
+// Each of them is a small program of its own. Starting one means starting .NET and compiling its code again every
+// time, which is most of the wait. This program loads the same .exe files once, compiles them in the background, and
+// runs them on a thread of its own when asked. It does nothing in between. If it isn't running, whoever wanted to open
+// something starts the .exe as before.
+// Asked with WM_COPYDATA on the hidden window "Win11MagicReady": the .exe name, a tab, its arguments (UTF-16).
+// Built on the PC by Build-Tools.ps1 into "Win11 Magic Install Ready.exe" (strict C# 5).
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+static class ReadyApp
+{
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+    [STAThread]
+    static void Main()
+    {
+        bool fresh;
+        using (Mutex m = new Mutex(true, "Local\\Win11MagicReady", out fresh))
+        {
+            if (!fresh) return;
+            try { SetProcessDPIAware(); } catch { }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            // .NET ties these events to the first thread that asks for them. It has to be this one: the menus' threads end.
+            SystemEvents.UserPreferenceChanged += delegate { };
+            using (ReadyWindow w = new ReadyWindow())
+            {
+                Thread t = new Thread(w.LoadAll);
+                t.IsBackground = true;
+                t.Priority = ThreadPriority.BelowNormal;
+                t.Start();
+                Application.Run();
+            }
+        }
+    }
+}
+
+sealed class Tool
+{
+    public string Path;
+    public MethodInfo Main;
+    public DateTime Stamp;
+}
+
+sealed class ReadyWindow : NativeWindow, IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)] struct COPYDATA { public IntPtr Id; public int Size; public IntPtr Text; }
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, int data, UIntPtr extra);
+
+    // Most used first
+    static readonly string[] Names = { "Launcher", "Menu", "QuickSettings", "Themes", "Keybinds", "Capture", "Apps" };
+    readonly Dictionary&lt;string, Tool&gt; tools = new Dictionary&lt;string, Tool&gt;(StringComparer.OrdinalIgnoreCase);
+
+    public ReadyWindow()
+    {
+        string dir = Path.GetDirectoryName(Application.ExecutablePath);
+        foreach (string n in Names)
+        {
+            string file = "Win11 Magic Install " + n + ".exe";
+            Tool t = new Tool();
+            t.Path = Path.Combine(dir, file);
+            tools[file] = t;
+        }
+        CreateParams cp = new CreateParams();
+        cp.Caption = "Win11MagicReady";
+        cp.ExStyle = 0x80;    // a tool window, never shown
+        CreateHandle(cp);
+    }
+
+    public void Dispose() { DestroyHandle(); }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x4A)
+        {
+            m.Result = IntPtr.Zero;
+            try
+            {
+                COPYDATA d = (COPYDATA)Marshal.PtrToStructure(m.LParam, typeof(COPYDATA));
+                if (d.Size &gt; 0 &amp;&amp; d.Size &lt; 8192 &amp;&amp; Open(Marshal.PtrToStringUni(d.Text, d.Size / 2))) m.Result = (IntPtr)1;
+            }
+            catch (Exception e) { Log(e); }
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    bool Open(string text)
+    {
+        string[] p = text.TrimEnd('\0').Split(new char[] { '\t' }, 2);
+        Tool tool;
+        if (!tools.TryGetValue(p[0], out tool) || !File.Exists(tool.Path)) return false;
+        string[] args = p.Length &gt; 1 ? p[1].Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
+        // Windows only lets the program that got the last input come to the front. An empty mouse event counts as input.
+        mouse_event(1, 0, 0, 0, UIntPtr.Zero);
+        Thread t = new Thread(delegate()
+        {
+            try { Load(tool).Invoke(null, new object[] { args }); }
+            catch (Exception e)
+            {
+                // Open it the slow way, and stop: whoever opens the next one starts this again, fresh
+                Log(e);
+                try { Process.Start(new ProcessStartInfo(tool.Path, p.Length &gt; 1 ? p[1] : "") { UseShellExecute = false }); } catch { }
+                Environment.Exit(1);
+            }
+        });
+        t.SetApartmentState(ApartmentState.STA);
+        t.IsBackground = true;
+        t.Start();
+        return true;
+    }
+
+    // Loaded from memory, so an update can replace the .exe while this runs. A replaced .exe is loaded again.
+    static MethodInfo Load(Tool t)
+    {
+        lock (t)
+        {
+            DateTime stamp = File.GetLastWriteTimeUtc(t.Path);
+            if (t.Main == null || stamp != t.Stamp)
+            {
+                t.Main = Assembly.Load(File.ReadAllBytes(t.Path)).EntryPoint;
+                t.Stamp = stamp;
+            }
+            return t.Main;
+        }
+    }
+
+    public void LoadAll()
+    {
+        foreach (string n in Names)
+        {
+            Tool t = tools["Win11 Magic Install " + n + ".exe"];
+            try { if (File.Exists(t.Path)) Compile(Load(t).Module.Assembly); }
+            catch (Exception e) { Log(e); }
+        }
+        Thread w = new Thread(Warm);
+        w.SetApartmentState(ApartmentState.STA);
+        w.IsBackground = true;
+        w.Priority = ThreadPriority.BelowNormal;
+        w.Start();
+    }
+
+    // The first window of a program also waits for fonts, themes and .NET's drawing code. Makes one like the menus' and
+    // draws it into a picture, without ever showing it, so the first real one doesn't wait.
+    static void Warm()
+    {
+        try
+        {
+            using (Form f = new Form())
+            using (TextBox box = new TextBox())
+            using (Font icon = new Font("JetBrainsMono Nerd Font", 14f))
+            using (Font text = new Font("Segoe UI", 11f))
+            using (Bitmap b = new Bitmap(400, 200))
+            using (Graphics g = Graphics.FromImage(b))
+            using (System.Windows.Forms.Timer t = new System.Windows.Forms.Timer())
+            {
+                f.FormBorderStyle = FormBorderStyle.None;
+                f.ShowInTaskbar = false;
+                f.Opacity = 0.98;
+                f.ClientSize = b.Size;
+                box.BorderStyle = BorderStyle.None;
+                box.Font = text;
+                f.Controls.Add(box);
+                IntPtr h = f.Handle;
+                h = box.Handle;
+                f.DrawToBitmap(b, new Rectangle(Point.Empty, b.Size));
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath p = new GraphicsPath()) { p.AddArc(0, 0, 20, 20, 0, 90); g.FillPath(Brushes.Navy, p); }
+                g.DrawString("Aa", text, Brushes.White, 0, 0);
+                TextRenderer.DrawText(g, "Aa \U000F035C", icon, new Rectangle(0, 0, 200, 40), Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, "Aa", text, new Rectangle(0, 40, 200, 40), Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextRenderer.MeasureText("Aa", text);
+                t.Interval = 1000;
+                t.Start();
+                Application.DoEvents();
+            }
+        }
+        catch (Exception e) { Log(e); }
+    }
+
+    static void Compile(Assembly a)
+    {
+        const BindingFlags all = BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        foreach (Type type in a.GetTypes())
+        {
+            if (type.ContainsGenericParameters) continue;
+            List&lt;MethodBase&gt; list = new List&lt;MethodBase&gt;(type.GetMethods(all));
+            list.AddRange(type.GetConstructors(all));
+            foreach (MethodBase m in list)
+            {
+                if (m.IsAbstract || m.ContainsGenericParameters || m.GetMethodBody() == null) continue;
+                try { RuntimeHelpers.PrepareMethod(m.MethodHandle); } catch { }
+            }
+        }
+    }
+
+    static void Log(Exception e)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CustomDesktop");
+            Directory.CreateDirectory(dir);
+            string f = Path.Combine(dir, "ready.log");
+            if (File.Exists(f) &amp;&amp; new FileInfo(f).Length &gt; 100000) File.Delete(f);
+            File.AppendAllText(f, DateTime.Now.ToString("s") + " " + e + "\r\n");
+        }
+        catch { }
+    }
+}
+</File>
     <File path="C:\Windows\Setup\Scripts\winstall-catalog.json">{
   "version": 1,
   "categories": [
@@ -18776,12 +19182,9 @@ function Trim-ExplorerStub {
     foreach ($proc in @('Widgets', 'WidgetService', 'SearchHost', 'StartMenuExperienceHost', 'CrossDeviceResume', 'PhoneExperienceHost')) {
         Get-Process -Name $proc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
-    if (-not ('ShellTrim.Native' -as [type])) {
-        Add-Type -Namespace ShellTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max);'
-    }
+    # Explorer itself stays as it is. Earlier versions emptied its memory and lowered its priority, which every program it opens takes over.
     foreach ($ex in @(Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-        try { $ex.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
-        try { [void][ShellTrim.Native]::SetProcessWorkingSetSize($ex.Handle, [IntPtr](-1), [IntPtr](-1)) } catch { }
+        try { if ($ex.PriorityClass -eq 'BelowNormal') { $ex.PriorityClass = 'Normal' } } catch { }
     }
 }
 
@@ -19127,7 +19530,7 @@ try {
         $act = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand $enc"
     }
     $pr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
-    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -Priority 4    # normal; without it, tasks and all they open run below normal
     Register-ScheduledTask -TaskName $taskName -TaskPath '\Custom\' -Action $act -Principal $pr -Settings $set -Force | Out-Null
     Start-ScheduledTask -TaskPath '\Custom\' -TaskName $taskName
     Start-Sleep -Milliseconds 300
@@ -22667,7 +23070,7 @@ $ErrorActionPreference = 'Continue'
 $auto = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart'
 New-Item -ItemType Directory -Force -Path $auto | Out-Null
 $startup = [Environment]::GetFolderPath('Startup')
-$names = 'wm', 'yasb', 'dock', 'komorebi', 'whkd', 'notify', 'flow', 'everything', 'sharex', 'handy'
+$names = 'wm', 'yasb', 'dock', 'ready', 'komorebi', 'whkd', 'notify', 'flow', 'everything', 'sharex', 'handy'
 # Shortcuts this script owns (the others are made by setup itself)
 $wsh = New-Object -ComObject WScript.Shell
 function Link([string]$name, [string]$target, [string]$arguments) {
@@ -22686,6 +23089,9 @@ if ($wmEngine -eq 'rust' -and (Test-Path $wmExe)) {
 # The dock, Alt+Tab switcher and desktop widgets (it closes itself when all three are switched off)
 $dockExe = 'C:\Windows\Setup\Scripts\Win11 Magic Install Dock.exe'
 if (Test-Path $dockExe) { Link 'dock' $dockExe '' }
+# Keeps the launcher and menus loaded, so they open at once
+$readyExe = 'C:\Windows\Setup\Scripts\Win11 Magic Install Ready.exe'
+if (Test-Path $readyExe) { Link 'ready' $readyExe '' }
 # No automatic workspaces for apps: you move them yourself (Super+Shift+1-0). Remove the rule from an earlier build.
 Remove-Item (Join-Path $auto 'rules.lnk'), 'C:\Windows\Setup\Scripts\Set-WorkspaceRules.ps1' -Force -ErrorAction SilentlyContinue
 # Everything (instant file search for the launcher), in the background
@@ -22712,7 +23118,7 @@ foreach ($n in $names) {
 # seconds. A small hidden helper raises each desktop process to high priority the moment it appears (priority
 # isn't passed on through conhost or komorebic), and puts them back to normal a minute later.
 $cmd = 'C:\Windows\Setup\Scripts\Start-Desktop.cmd'
-$desk = 'wm', 'komorebi', 'whkd', 'yasb', 'dock', 'notify', 'flow'
+$desk = 'wm', 'komorebi', 'whkd', 'yasb', 'dock', 'ready', 'notify', 'flow'
 $lines = @(
     '@echo off',
     'rem In Zero-Explorer custom shell mode, Shell.exe owns desktop startup (prevents duplicate whkd/bar)',
@@ -22830,6 +23236,7 @@ if ($haveKey) { 'Weather is on.' } else { 'No weather key yet, so the weather is
 #   QuickSettings.cs -&gt; Win11 Magic Install QuickSettings.exe (the integrated Wi-Fi/BT/Notifications Control Center)
 #   Shell.cs         -&gt; Win11 Magic Install Shell.exe         (lean custom desktop shell replacing explorer.exe)
 #   AppStore.cs      -&gt; Win11 Magic Install Apps.exe          (winstall-style bulk winget app store)
+#   Ready.cs         -&gt; Win11 Magic Install Ready.exe         (keeps the launcher and menus loaded, so they open at once)
 #   Capture.cs       -&gt; Win11 Magic Install Capture.exe       (0-MB-idle screenshot, annotate, pin, OCR &amp; color picker)
 # Rebuilds only when the source is newer than the program. Safe to run any number of times.
 $ErrorActionPreference = 'Continue'
@@ -22850,6 +23257,7 @@ $targets = @(
     @{ Src = 'QuickSettings.cs'; Out = 'Win11 Magic Install QuickSettings.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Shell.cs';         Out = 'Win11 Magic Install Shell.exe';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'AppStore.cs';      Out = 'Win11 Magic Install Apps.exe';          Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+    @{ Src = 'Ready.cs';         Out = 'Win11 Magic Install Ready.exe';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Capture.cs';       Out = 'Win11 Magic Install Capture.exe';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
 )
 $jobs = @()
@@ -22962,13 +23370,33 @@ static class MenuApp
             }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
             {
                 Application.Run(new MenuForm(dir, startPage, closeEv));
             }
         }
+    }
+}
+
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero &amp;&amp; done == (IntPtr)1;
     }
 }
 
@@ -23005,7 +23433,7 @@ class MenuForm : Form
     int index, top;
     const int Rows = 10;
     readonly TextBox box = new TextBox();
-    Font fText, fTag, fIcon;
+    Font fText, fTag, fIcon, fBox;
     float s;
     bool suppressFilter;
     System.Windows.Forms.Timer closeWatch;
@@ -23045,7 +23473,8 @@ class MenuForm : Form
         box.BorderStyle = BorderStyle.None;
         box.BackColor = bg;
         box.ForeColor = fg;
-        box.Font = new Font(fText.FontFamily, 14f);
+        fBox = new Font(fText.FontFamily, 14f);
+        box.Font = fBox;
         box.SetBounds((int)(50 * s), (int)(18 * s), w - (int)(72 * s), (int)(28 * s));
         box.TextChanged += delegate { if (!suppressFilter) Filter(); };
         Controls.Add(box);
@@ -23084,7 +23513,7 @@ class MenuForm : Form
             if (fText != null) { fText.Dispose(); fText = null; }
             if (fTag != null) { fTag.Dispose(); fTag = null; }
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
-            if (box.Font != null) { Font bf = box.Font; box.Font = null; bf.Dispose(); }
+            if (fBox != null) { fBox.Dispose(); fBox = null; }    // not box.Font: closing twice would dispose the font all windows share
         };
     }
 
@@ -23100,7 +23529,9 @@ class MenuForm : Form
 
     static string FontOr(string want, string fallback)
     {
-        foreach (FontFamily f in FontFamily.Families) if (f.Name == want) return want;
+        // Asking for the font by name is quick; going through every installed one is not. Windows gives another when it's missing.
+        try { using (Font f = new Font(want, 9f)) if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name; }
+        catch { }
         return fallback;
     }
 
@@ -23424,6 +23855,10 @@ class MenuForm : Form
                 else if (File.Exists(off)) File.Delete(off);
                 RunHeadlessPs("Set-Theme.ps1", "-KeepWallpaper -NoSpotify");
             }
+            else if (it.File.Equals("ps:Open-Path.ps1", StringComparison.OrdinalIgnoreCase))
+            {
+                OpenPath(Environment.ExpandEnvironmentVariables(it.Args.Trim().Trim('"')));
+            }
             else if (it.File.StartsWith("ps:", StringComparison.OrdinalIgnoreCase))
             {
                 RunHeadlessPs(it.File.Substring(3).Trim(), it.Args);
@@ -23449,11 +23884,22 @@ class MenuForm : Form
                 if (headless) psi.WindowStyle = ProcessWindowStyle.Hidden;
                 else if (it.File.EndsWith("conhost.exe", StringComparison.OrdinalIgnoreCase))
                     psi.WindowStyle = ProcessWindowStyle.Normal;
-                Process.Start(psi);
+                if (headless || !Ready.Open(it.File, it.Args)) Process.Start(psi);
             }
         }
         catch (Exception ex) { MessageBox.Show(it.Label + ": " + ex.Message, "Menu"); }
         Close();
+    }
+
+    // What Open-Path.ps1 does, without waiting for PowerShell: folders open in Files, or in the terminal while Files isn't there
+    static void OpenPath(string path)
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string files = Path.Combine(local, "Files\\Files.App.Launcher.exe"), wt = Path.Combine(local, "Microsoft\\WindowsApps\\wt.exe");
+        bool folder = Directory.Exists(path);
+        if (folder &amp;&amp; File.Exists(files)) Process.Start(new ProcessStartInfo(files, "\"" + path + "\"") { UseShellExecute = true });
+        else if (folder &amp;&amp; File.Exists(wt)) Process.Start(new ProcessStartInfo(wt, "-d \"" + path + "\"") { UseShellExecute = true });
+        else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
 
     void RunHeadlessPs(string script, string args)
@@ -24226,13 +24672,33 @@ static class ThemeApp
             }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
             {
                 Application.Run(new ThemeForm(Path.Combine(dir, "themes.json"), dir, args.Length &gt; 0 &amp;&amp; args[0] == "--center", closeEv));
             }
         }
+    }
+}
+
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero &amp;&amp; done == (IntPtr)1;
     }
 }
 
@@ -24263,7 +24729,9 @@ class ThemeForm : Form
     }
     static string FontOr(string want, string fallback)
     {
-        foreach (var f in FontFamily.Families) if (f.Name == want) return want;
+        // Asking for the font by name is quick; going through every installed one is not. Windows gives another when it's missing.
+        try { using (Font f = new Font(want, 9f)) if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name; }
+        catch { }
         return fallback;
     }
 
@@ -24432,7 +24900,7 @@ class ThemeForm : Form
             {
                 string menuExe = Path.Combine(scripts, "Win11 Magic Install Menu.exe");
                 if (!File.Exists(menuExe)) menuExe = @"C:\Windows\Setup\Scripts\Win11 Magic Install Menu.exe";
-                if (File.Exists(menuExe)) Process.Start(new ProcessStartInfo(menuExe, "bar") { UseShellExecute = true });
+                if (File.Exists(menuExe) &amp;&amp; !Ready.Open(menuExe, "bar")) Process.Start(new ProcessStartInfo(menuExe, "bar") { UseShellExecute = true });
             }
             catch (Exception ex) { MessageBox.Show(r.Name + ": " + ex.Message, "Themes"); }
             CloseMenu();
