@@ -299,7 +299,8 @@ if ($Rest -and -not $KeepWallpaper -and $newest -and -not [ThemeSwitch]::HasComm
 $spicetify = Get-Command spicetify.exe -ErrorAction SilentlyContinue
 if (-not $spicetify -and (Test-Path "$env:LOCALAPPDATA\spicetify\spicetify.exe")) { $spicetify = Get-Item "$env:LOCALAPPDATA\spicetify\spicetify.exe" }
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-# (Spotify keeps the theme's own palette: re-applying it restarts Spotify, so a wallpaper change leaves it alone)
+# (Spotify keeps the theme's own palette, so a wallpaper change leaves it alone)
+# -n: Spotify is not restarted, so music never stops. It has the new colours the next time it is opened.
 # Last, and on its own turn: it takes 10 seconds or more, and nothing else waits for it.
 if ($spicetify -and -not $NoSpotify -and -not $KeepWallpaper -and -not $Next) {
     $spotTurn = [ThemeSwitch]::Take('Win11MagicThemeSpotify', 120000)
@@ -338,7 +339,7 @@ misc               = $(Hex (Mix $x.background $x.foreground 0.35))
     if (-not (Test-Path (Join-Path $themeDir 'user.css'))) { Set-Content (Join-Path $themeDir 'user.css') '/* theme colours only */' -Encoding ASCII }
     $bypass = @(); if ($isAdmin) { $bypass = @('--bypass-admin') }
     & $exe config current_theme Desktop color_scheme $Name @bypass | Out-Null
-    & $exe apply @bypass 2>&1 | Out-Null
+    & $exe apply -n @bypass 2>&1 | Out-Null
     [ThemeSwitch]::Log("$Name ${Id}: Spotify done after another $($restClock.ElapsedMilliseconds) ms")
     [ThemeSwitch]::Release($spotTurn)
 }

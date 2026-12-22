@@ -181,7 +181,7 @@ Build "$spice\spicetify.exe" "$work\spice.cs"
 $m = Measure-Switch $exe $themes[1] $themes[1]
 Show 'now, with a slow Spotify' $m
 Check ((Get-Slowest $m) -lt 3000) 'a slow Spotify does not hold up the desktop'
-Check ((Read-File $spiceCalls) -match "color_scheme $($themes[1])\b[\s\S]*apply") 'Spotify still gets the theme'
+Check ((Read-File $spiceCalls) -match "color_scheme $($themes[1])\b[\s\S]*apply -n\b") 'Spotify still gets the theme, without a restart that would stop the music'
 foreach ($t in $themes[2], $themes[3], $themes[0]) { Start-Process $exe $t; Start-Sleep -Milliseconds 700 }
 Start-Sleep 1; Wait-Quiet
 $p = Get-Palette
