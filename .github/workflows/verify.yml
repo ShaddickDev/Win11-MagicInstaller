@@ -166,6 +166,8 @@ jobs:
           if-no-files-found: ignore
 
   verify-windows-open-speed:
+    needs: verify
+    if: contains(needs.verify.outputs.jobs, ' open ')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

@@ -4,7 +4,7 @@
 #   scripts/ci-jobs.sh --test     checks the rules below
 # A new Windows job needs a line in jobs_for and an "if:" like the others. Without the "if:" it always runs.
 set -euo pipefail
-all='csharp setup bar dock rust disk'
+all='csharp setup bar dock open rust disk'
 
 # reads changed paths, one per line
 jobs_for() {
@@ -26,6 +26,10 @@ jobs_for() {
             app/source/Dock.cs | scripts/test-dock.ps1) out+='dock ' ;;
         esac
         case "$f" in
+            app/source/Ready.cs | app/source/Launcher.cs | app/source/Menu.cs | app/source/ThemeMenu.cs | app/source/Keybinds.cs | app/source/QuickSettings.cs | \
+                app/source/Launch-AsUser.ps1 | rust/win11-magic-wm/* | scripts/test-open-speed.ps1) out+='open ' ;;
+        esac
+        case "$f" in
             rust/win11-magic-wm/* | scripts/test-tiling.ps1) out+='rust ' ;;
         esac
         case "$f" in
@@ -44,9 +48,9 @@ if [ "${1:-}" = --test ]; then
     check 'README.md CHANGELOG.md app/autounattend.xml' ''
     check 'app/source/Bar.cs' 'bar csharp'
     check 'app/source/Sync-SignalRGB.ps1' 'bar setup'
-    check 'app/source/Finish-Later.ps1 rust/win11-magic-wm/src/main.rs' 'rust setup'
+    check 'app/source/Finish-Later.ps1 rust/win11-magic-wm/src/main.rs' 'open rust setup'
     check 'app/autowipe.cmd' 'disk'
-    check 'README.md .github/workflows/verify.yml' 'bar csharp disk dock rust setup'
+    check 'README.md .github/workflows/verify.yml' 'bar csharp disk dock open rust setup'
     exit 0
 fi
 
