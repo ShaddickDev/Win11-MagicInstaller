@@ -8,6 +8,7 @@
 - **The launcher shows its list first** and fills in the icons right after.
 - **Explorer runs at normal priority again:** it was slowed down and its memory was emptied again and again, which made it, and everything it started, slow to respond.
 - **What an update or setup starts for you runs at normal priority too**, instead of the low one of scheduled tasks.
+- **Programs that start anti-cheat games are treated as games**, so they're never tiled.
 - **New test:** `scripts/test-open-speed.ps1` presses the real shortcuts on Windows, times them, and fails when a menu doesn't come at once or doesn't get the keyboard.
 
 ## 2.9.23 — A Dock You Can Change, and One Shortcut for Explorer
