@@ -52,7 +52,8 @@ jobs:
           python3 -I app/linux/w11c.py download "$PWD" > /tmp/download.log 2>&1 || { tail -c 2000 /tmp/download.log; exit 1; }
           truncate -s 14G /tmp/stick.img
           dev=$(sudo losetup -fP --show /tmp/stick.img)
-          sudo env W11C_GUI=1 W11C_ASKED=1 W11C_NODRIVERS=1 W11C_ERASE="ERASE $dev" USB_DEVICE="$dev" bash app/linux/make-usb.sh < /dev/null > /tmp/make.log 2>&1 || { tr '\r' '\n' < /tmp/make.log | grep -v 'done$' | tail -60; exit 1; }
+          # The app only takes real USB sticks, so this goes the terminal way: name the disk, then type ERASE (and n to restarting).
+          printf 'ERASE\nn\n' | sudo env W11C_ASKED=1 W11C_NODRIVERS=1 USB_DEVICE="$dev" bash app/linux/make-usb.sh > /tmp/make.log 2>&1 || { tr '\r' '\n' < /tmp/make.log | grep -v 'done$' | tail -60; exit 1; }
           tr '\r' '\n' < /tmp/make.log | grep -a '==>' || true
           sudo losetup -d "$dev"
           sudo rm -rf .work ./*.esd
