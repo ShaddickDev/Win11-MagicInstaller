@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.9.24 — Things Open at Once
+
+- **The launcher, the menus and the quick settings stay loaded (`Ready.cs`):** a small program keeps them ready in the background, so a shortcut or click no longer starts a program first. On Windows test machines their window is there after about 0.02 seconds instead of 0.11, and fully drawn after 0.06 to 0.08 instead of 0.14 to 0.24. It uses about 35 MB of memory and no processor time while nothing is open. If it isn't running, everything opens as before.
+- **Folders and Settings pages open without PowerShell:** Super+E and the menu's folder and settings items waited for PowerShell to start, 1.4 to 1.8 seconds on a real PC. They now open directly.
+- **The dock opens Store apps directly** instead of through a second Explorer.
+- **The launcher shows its list first** and fills in the icons right after.
+- **Explorer runs at normal priority again:** it was slowed down and its memory was emptied every few minutes, which made it, and everything it started, slow to respond.
+- **What an update or setup starts for you runs at normal priority too**, instead of the low one of scheduled tasks.
+- **New test:** `scripts/test-open-speed.ps1` presses the real shortcuts on Windows, times them, and fails when a menu doesn't come at once or doesn't get the keyboard.
+
 ## 2.9.22 — An Install That Finishes by Itself
 
 - **The new Windows starts even with the stick left in:** the installer now tells the PC to start the drive next. Before, a PC that tries USB first went back into the installer. If it still comes back to the stick, the installer hands over to the new Windows once by itself.

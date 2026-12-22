@@ -137,6 +137,9 @@ foreach ($way in $ways) {
     Write-Host ("TIME  {0,-34} first {1,5} ms, then {2,5} ms   [{3}]   there at [{4}]   processor, first: {5}" -f $way[0], $times[0], $rest[2], ($times -join ', '), ($seen -join ', '), $work1)
     if (-not $Compare) {
         Check (@($times | Where-Object { $_ -lt 0 }).Count -eq 0 -and $front -eq 6) "$($way[0]): opens and gets the keyboard every time ($front of 6)"
+        # Starting a program for it takes 100 ms or more on the same machine
+        $usual = @($seen | Sort-Object)[3]
+        if ($way[0] -notmatch 'folder') { Check ($usual -ge 0 -and $usual -lt 80) "$($way[0]): its window is there at once ($usual ms)" }
     }
 }
 if (-not $Compare) {

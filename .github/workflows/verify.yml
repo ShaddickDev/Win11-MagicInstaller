@@ -207,13 +207,6 @@ jobs:
       - name: Open the launcher, menus and folders with their shortcuts and time them
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-open-speed.ps1 -Wm rust\win11-magic-wm\target\release\win11-magic-wm.exe
-      - name: Temporary, the version before for comparison
-        if: always()
-        shell: cmd
-        run: |
-          git fetch --depth 1 origin main && git worktree add ..\before FETCH_HEAD
-          cargo build --release --manifest-path ..\before\rust\win11-magic-wm\Cargo.toml
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-open-speed.ps1 -Compare -Source ..\before\app\source -Wm ..\before\rust\win11-magic-wm\target\release\win11-magic-wm.exe
 
   verify-windows-theme-switch:
     needs: verify
