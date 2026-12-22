@@ -4680,10 +4680,16 @@ try {
     if (Test-Path -LiteralPath $wmSrc) {
         if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
             try { &amp; "$S\Set-WM.ps1" -Cmd 'quit' | Out-Null } catch { }
-            Start-Sleep -Milliseconds 250
-            Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            # It shows the windows of other workspaces again before it closes, so give it a moment
+            Wait-Process -Name 'Win11 Magic Install WM' -Timeout 3 -ErrorAction SilentlyContinue
         }
-        Copy-Item -LiteralPath $wmSrc -Destination (Join-Path $S 'Win11 Magic Install WM.exe') -Force
+        # The desktop shell can start the old copy again in between, so stop it and copy until the new one is in
+        $wmDst = Join-Path $S 'Win11 Magic Install WM.exe'
+        for ($i = 0; $i -lt 10; $i++) {
+            Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            try { Copy-Item -LiteralPath $wmSrc -Destination $wmDst -Force -ErrorAction Stop; break }
+            catch { if ($i -eq 9) { $problems.Add("The window manager could not be replaced: $_") }; Start-Sleep -Milliseconds 300 }
+        }
     }
     Copy-Item (Join-Path $src 'Setup-YubiKey.ps1') "$F\Setup-YubiKey.ps1" -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $src 'config\komorebi\komorebi.json') "$F\komorebi\" -Force
@@ -5082,7 +5088,7 @@ static class KeybindParser
         d["return"] = "Enter"; d["enter"] = "Enter"; d["space"] = "Space"; d["tab"] = "Tab";
         d["back"] = "Backspace"; d["backspace"] = "Backspace"; d["escape"] = "Esc"; d["print"] = "PrtSc";
         d["left"] = "Left"; d["right"] = "Right"; d["up"] = "Up"; d["down"] = "Down";
-        d["oem_plus"] = "="; d["oem_minus"] = "-"; d["oem_2"] = "/"; d["oem_comma"] = ",";
+        d["oem_plus"] = "="; d["oem_minus"] = "-"; d["oem_2"] = "/"; d["oem_3"] = "`"; d["oem_comma"] = ",";
         d["oem_period"] = "."; d["oem_4"] = "["; d["oem_6"] = "]";
         return d;
     }
@@ -5265,6 +5271,11 @@ static class KeybindParser
             }
         }
 
+        if (rust)
+        {
+            AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Drag a title bar", "Move a tile: drop it on another tile to split that one", "");
+            AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Drag an edge", "Resize a tile and its neighbours", "");
+        }
         if (rust) return all;      // the mouse keys below need Desktop-Shell, which only runs beside komorebi
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Left-drag", "Move window (drop on another tile to swap)", "");
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Right-drag", "Resize window from nearest edge or corner", "");
@@ -23577,8 +23588,8 @@ win + shift + alt + 9   : komorebic send-to-workspace 8
 win + shift + alt + 0   : komorebic send-to-workspace 9
 
 # Scratchpad (like Hyprland's special workspace): workspace 10, shown and hidden with one key
-win + s                 : if ((komorebic query focused-workspace-index) -eq 9) { komorebic focus-last-workspace } else { komorebic focus-workspace 9 } # show / hide the scratchpad
-win + alt + s           : komorebic send-to-workspace 9 # send window to the scratchpad
+win + oem_3             : if ((komorebic query focused-workspace-index) -eq 9) { komorebic focus-last-workspace } else { komorebic focus-workspace 9 } # show / hide the scratchpad
+win + alt + oem_3       : komorebic send-to-workspace 9 # send window to the scratchpad
 
 win + tab               : komorebic cycle-workspace next
 win + shift + tab       : komorebic cycle-workspace previous

@@ -8,6 +8,7 @@
 
 mod anticheat;
 mod layout;
+mod tree;
 
 #[cfg(windows)]
 mod hotkeys;
@@ -35,7 +36,7 @@ fn main() {
         WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSW,
     };
 
-    use crate::hotkeys::{apply_shield_hotkeys, dispatch_hotkey, register_all, unregister_all};
+    use crate::hotkeys::{dispatch_hotkey, register_all, retry_hotkeys, suspend_for_shield, unregister_all};
     use crate::ipc::{send_command, start_pipe_server, IpcRequest, WM_APP_IPC};
     use crate::state::WmState;
     use crate::win32::{to_wide, SafeHandle, WinId};
@@ -105,6 +106,7 @@ fn main() {
     struct AppCtx {
         state: WmState,
         ipc_rx: Option<Receiver<IpcRequest>>,
+        ticks: u32,
     }
 
     thread_local! {
@@ -130,15 +132,27 @@ fn main() {
                 0
             }
             WM_TIMER => {
-                let mut shield_change = None;
                 CTX.with(|cell| {
                     if let Some(ctx) = cell.borrow_mut().as_mut() {
-                        shield_change = ctx.state.tick();
+                        ctx.ticks = ctx.ticks.wrapping_add(1);
+                        let st = &mut ctx.state;
+                        match st.tick(ctx.ticks % 4 == 0) {
+                            Some(true) => {
+                                suspend_for_shield(hwnd);
+                                st.failed_hotkeys.clear();
+                            }
+                            Some(false) => {
+                                unregister_all(hwnd);
+                                st.failed_hotkeys = register_all(hwnd, false);
+                            }
+                            // Every ~4s
+                            None if ctx.ticks % 90 == 0 && !st.shield_active && !st.failed_hotkeys.is_empty() => {
+                                retry_hotkeys(hwnd, &mut st.failed_hotkeys);
+                            }
+                            None => {}
+                        }
                     }
                 });
-                if let Some(active) = shield_change {
-                    apply_shield_hotkeys(hwnd, active);
-                }
                 0
             }
             WM_APP_IPC => {
@@ -235,15 +249,15 @@ fn main() {
 
     let ipc_rx = start_pipe_server(hwnd as WinId);
     let mut wm_state = WmState::new(scripts_dir);
+    wm_state.failed_hotkeys = register_all(hwnd, false);
     wm_state.write_state_json(true);
 
     CTX.with(|cell| {
-        *cell.borrow_mut() = Some(AppCtx { state: wm_state, ipc_rx: Some(ipc_rx) });
+        *cell.borrow_mut() = Some(AppCtx { state: wm_state, ipc_rx: Some(ipc_rx), ticks: 0 });
     });
 
-    register_all(hwnd, false);
     unsafe {
-        SetTimer(hwnd, TIMER_ID, 180, None);
+        SetTimer(hwnd, TIMER_ID, 45, None);
     }
 
     let mut msg: MSG = unsafe { std::mem::zeroed() };

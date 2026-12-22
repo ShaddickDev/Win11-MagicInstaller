@@ -10,12 +10,12 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, BOOL, FALSE, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, MAX_PATH, POINT, RECT,
+    CloseHandle, GetLastError, BOOL, FALSE, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, MAX_PATH, POINT, RECT,
     TRUE,
 };
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFOEXW,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::DataExchange::{
@@ -30,19 +30,21 @@ use windows_sys::Win32::System::Threading::{
     SetProcessWorkingSetSize, TerminateProcess, CREATE_NO_WINDOW, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::Shell::{
     SHAppBarMessage, SHQueryUserNotificationState, ShellExecuteW, APPBARDATA,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, FindWindowW, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, GA_ROOT, GWL_EXSTYLE,
+    EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetGUIThreadInfo, GetShellWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync, GA_ROOT, GUITHREADINFO,
+    GUI_INMOVESIZE, GWL_EXSTYLE,
     GWL_STYLE, GW_OWNER, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, WM_CLOSE, WS_CAPTION,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
-use crate::anticheat::{is_never_tile, is_shield_trigger_exe};
+use crate::anticheat::{is_never_tile, is_shield_trigger_exe, is_video_app};
 use crate::layout::Rect;
 
 pub type WinId = usize;
@@ -92,6 +94,8 @@ pub fn to_rect(r: RECT) -> Rect {
 #[derive(Debug, Clone)]
 pub struct MonitorDesc {
     pub id: MonId,
+    /// `\\.\DISPLAY1`: stays the same when Windows hands out new monitor ids
+    pub device: String,
     pub bounds: Rect,
     pub work_area: Rect,
     pub primary: bool,
@@ -101,11 +105,14 @@ pub fn enumerate_monitors() -> Vec<MonitorDesc> {
     let mut list: Vec<MonitorDesc> = Vec::with_capacity(4);
     unsafe extern "system" fn cb(hmon: HMONITOR, _hdc: HDC, _rc: *mut RECT, lparam: LPARAM) -> BOOL {
         let out = &mut *(lparam as *mut Vec<MonitorDesc>);
-        let mut mi: MONITORINFO = std::mem::zeroed();
-        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(hmon, &mut mi) != 0 {
+        let mut ex: MONITORINFOEXW = std::mem::zeroed();
+        ex.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmon, (&mut ex as *mut MONITORINFOEXW).cast()) != 0 {
+            let mi = ex.monitorInfo;
+            let end = ex.szDevice.iter().position(|&c| c == 0).unwrap_or(ex.szDevice.len());
             out.push(MonitorDesc {
                 id: hmon as MonId,
+                device: String::from_utf16_lossy(&ex.szDevice[..end]),
                 bounds: to_rect(mi.rcMonitor),
                 work_area: to_rect(mi.rcWork),
                 primary: (mi.dwFlags & 1) != 0,
@@ -259,21 +266,26 @@ fn query_exe_basename(pid: u32) -> String {
 #[derive(Debug, Clone)]
 pub struct EnumWinInfo {
     pub hwnd: WinId,
-    pub pid: u32,
     pub exe: String,
-    pub class: String,
-    pub title: String,
-    pub monitor: MonId,
     pub rect: Rect,
     pub tileable: bool,
+    pub maximized: bool,
+    /// Covers its whole monitor without a title bar
+    pub fullscreen: bool,
+    /// A protected game, or something full-screen that isn't a known browser or player
     pub shield_trigger: bool,
 }
 
-/// Enumerates visible top-level windows passively (zero hooks!) and classifies tileability + anti-cheat triggers.
-pub fn scan_visible_windows(
-    cache: &mut ProcNameCache,
-    monitors: &[MonitorDesc],
-) -> Vec<EnumWinInfo> {
+fn window_style(hwnd: WinId) -> u32 {
+    unsafe { GetWindowLongW(hwnd as HWND, GWL_STYLE) as u32 }
+}
+
+/// True for a window that covers all of `bounds` and has no title bar: a game, or a video in full screen.
+pub fn is_window_fullscreen(hwnd: WinId, bounds: &Rect) -> bool {
+    (window_style(hwnd) & WS_CAPTION) != WS_CAPTION && window_rect(hwnd).is_some_and(|r| r.covers(&bounds.inset(1)))
+}
+
+fn visible_top_level() -> Vec<WinId> {
     let mut raw: Vec<WinId> = Vec::with_capacity(64);
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if IsWindowVisible(hwnd) != 0 {
@@ -285,7 +297,30 @@ pub fn scan_visible_windows(
     unsafe {
         EnumWindows(Some(cb), (&mut raw as *mut Vec<WinId>) as LPARAM);
     }
+    raw
+}
 
+/// Changes when a window opens, closes, is minimized or gets the focus, or when a mouse button goes down or up.
+/// Costs a fraction of a full scan, so it can run often and new windows are tiled at once.
+pub fn desktop_signature() -> u64 {
+    // The order of the windows doesn't matter, so add up one hash per window
+    fn mix(h: u64) -> u64 {
+        let x = (h ^ (h >> 31)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        x ^ (x >> 29)
+    }
+    let sum = visible_top_level()
+        .into_iter()
+        .filter(|&h| !is_window_minimized(h))
+        .fold(0u64, |acc, h| acc.wrapping_add(mix(h as u64)));
+    sum ^ mix(foreground_window() as u64).rotate_left(17) ^ mix(moving_window() as u64).rotate_left(34) ^ mouse_held() as u64
+}
+
+/// Enumerates visible top-level windows passively (zero hooks!) and classifies tileability + anti-cheat triggers.
+pub fn scan_visible_windows(
+    cache: &mut ProcNameCache,
+    monitors: &[MonitorDesc],
+) -> Vec<EnumWinInfo> {
+    let raw = visible_top_level();
     let mut out = Vec::with_capacity(raw.len());
     for hwnd in raw {
         if is_window_cloaked(hwnd) {
@@ -295,12 +330,12 @@ pub fn scan_visible_windows(
         if root != hwnd {
             continue;
         }
+        let style = window_style(hwnd);
+        let ex_style = unsafe { GetWindowLongW(hwnd as HWND, GWL_EXSTYLE) as u32 };
         let owner = unsafe { GetWindow(hwnd as HWND, GW_OWNER) };
-        if !owner.is_null() {
+        if !owner.is_null() && (ex_style & WS_EX_APPWINDOW) == 0 {
             continue;
         }
-        let style = unsafe { GetWindowLongW(hwnd as HWND, GWL_STYLE) as u32 };
-        let ex_style = unsafe { GetWindowLongW(hwnd as HWND, GWL_EXSTYLE) as u32 };
         if (ex_style & WS_EX_TOOLWINDOW) != 0 || (ex_style & WS_EX_NOACTIVATE) != 0 {
             continue;
         }
@@ -309,108 +344,157 @@ pub fn scan_visible_windows(
             _ => continue,
         };
 
-        let pid = window_pid(hwnd);
-        let exe = cache.get_exe_name(pid);
+        let exe = cache.get_exe_name(window_pid(hwnd));
         let class = window_class(hwnd);
         let title = window_title(hwnd);
-        let mon = monitor_for_window(hwnd);
+        let monitor = monitor_for_window(hwnd);
 
-        let is_ac_exe = is_shield_trigger_exe(&exe);
-        // Also detect borderless-fullscreen games: covers full monitor bounds without caption
-        let is_borderless_full = monitors.iter().any(|m| {
-            m.id == mon
-                && rect.left <= m.bounds.left
-                && rect.top <= m.bounds.top
-                && rect.right >= m.bounds.right
-                && rect.bottom >= m.bounds.bottom
-                && (style & WS_CAPTION) != WS_CAPTION
-                && !exe.is_empty()
-                && exe != "explorer.exe"
-                && !exe.starts_with("win11 magic install")
-        });
-
-        let shield_trigger = is_ac_exe || is_borderless_full;
-        let has_frame = (style & WS_THICKFRAME) != 0 && (style & WS_POPUP) == 0;
+        // Borderless full-screen games cover the full monitor without a caption
+        let fullscreen = monitors.iter().any(|m| m.id == monitor && is_window_fullscreen(hwnd, &m.bounds));
+        let shell = exe == "explorer.exe"
+            || exe.starts_with("win11 magic install")
+            || class == "Progman"
+            || class == "WorkerW";
+        // A borderless game has no resize border; a maximized app that draws its own title bar does
+        let sizable = (style & WS_THICKFRAME) != 0;
+        let shield_trigger =
+            is_shield_trigger_exe(&exe) || (fullscreen && !sizable && !shell && !is_video_app(&exe));
+        let normal_window = sizable && (style & WS_MAXIMIZEBOX) != 0;
         let topmost = (ex_style & WS_EX_TOPMOST) != 0;
         let tileable = !shield_trigger
+            && !fullscreen
             && !topmost
-            && has_frame
+            && normal_window
             && !is_window_minimized(hwnd)
             && !is_never_tile(&exe, &class, &title);
 
         out.push(EnumWinInfo {
             hwnd,
-            pid,
             exe,
-            class,
-            title,
-            monitor: mon,
             rect,
             tileable,
+            maximized: is_window_maximized(hwnd),
+            fullscreen,
             shield_trigger,
         });
     }
     out
 }
 
-/// Checks Windows' native D3D / exclusive fullscreen notification state (QUNS_BUSY / QUNS_RUNNING_D3D_FULL_SCREEN).
-pub fn is_windows_fullscreen_busy() -> bool {
-    let mut state: i32 = 0;
-    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
-    hr == 0 && (state == 2 || state == 3)
+/// The rules for a window you ask to be tiled by hand: anything but games, the shell and our own tools.
+pub fn may_tile_by_hand(cache: &mut ProcNameCache, hwnd: WinId) -> bool {
+    is_window_visible(hwnd)
+        && !is_never_tile(&cache.get_exe_name(window_pid(hwnd)), &window_class(hwnd), &window_title(hwnd))
 }
 
-/// Places a managed window into `target` compensating for Windows 11's invisible DWM shadow borders!
-pub fn place_window_tiled(hwnd: WinId, target: Rect) {
-    if !is_window_alive(hwnd) {
-        return;
+/// The window being dragged or resized with the mouse right now, or 0.
+/// Asks Windows for the state of the foreground thread; nothing is hooked.
+pub fn moving_window() -> WinId {
+    unsafe {
+        let mut gi: GUITHREADINFO = std::mem::zeroed();
+        gi.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(0, &mut gi) == 0 || (gi.flags & GUI_INMOVESIZE) == 0 {
+            return 0;
+        }
+        gi.hwndMoveSize as WinId
+    }
+}
+
+/// A mouse button is down: you may be dragging a window, so nothing should move under your hand.
+pub fn mouse_held() -> bool {
+    unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 | GetAsyncKeyState(VK_RBUTTON as i32) as u16) & 0x8000 != 0 }
+}
+
+/// The desktop itself has the focus (no window does).
+pub fn is_desktop(hwnd: WinId) -> bool {
+    hwnd == 0 || matches!(window_class(hwnd).as_str(), "Progman" | "WorkerW")
+}
+
+pub fn focus_desktop() {
+    unsafe {
+        let shell = GetShellWindow();
+        if !shell.is_null() {
+            SetForegroundWindow(shell);
+        }
+    }
+}
+
+pub fn is_window_hung(hwnd: WinId) -> bool {
+    unsafe { IsHungAppWindow(hwnd as HWND) != 0 }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FullscreenState {
+    No,
+    /// Something covers the screen (QUNS_BUSY): a game, a video or a presentation
+    Covered,
+    /// A game has the screen to itself (QUNS_RUNNING_D3D_FULL_SCREEN)
+    Exclusive,
+}
+
+pub fn fullscreen_state() -> FullscreenState {
+    let mut state: i32 = 0;
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    match (hr, state) {
+        (0, 2) => FullscreenState::Covered,
+        (0, 3) => FullscreenState::Exclusive,
+        _ => FullscreenState::No,
+    }
+}
+
+/// The part of a window you can see, without Windows 11's invisible resize borders.
+pub fn frame_rect(hwnd: WinId) -> Option<Rect> {
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd as HWND,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut r as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    if hr == 0 && r.right > r.left {
+        Some(to_rect(r))
+    } else {
+        window_rect(hwnd)
+    }
+}
+
+/// Moves a window so that its visible part fills `target`.
+/// False when Windows doesn't let us move it (a program running as administrator).
+pub fn place_window_tiled(hwnd: WinId, target: Rect) -> bool {
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    if !is_window_alive(hwnd) || is_window_hung(hwnd) {
+        return true;
     }
     if is_window_maximized(hwnd) {
         unsafe {
             ShowWindow(hwnd as HWND, SW_RESTORE);
         }
     }
-    let mut win_rc: RECT = unsafe { std::mem::zeroed() };
-    let mut ext_rc: RECT = unsafe { std::mem::zeroed() };
-    let (mut dl, mut dt, mut dr, mut db) = (0, 0, 0, 0);
-    unsafe {
-        if GetWindowRect(hwnd as HWND, &mut win_rc) != 0
-            && DwmGetWindowAttribute(
-                hwnd as HWND,
-                DWMWA_EXTENDED_FRAME_BOUNDS,
-                (&mut ext_rc as *mut RECT).cast(),
-                std::mem::size_of::<RECT>() as u32,
-            ) == 0
-        {
-            dl = (ext_rc.left - win_rc.left).clamp(0, 24);
-            dt = (ext_rc.top - win_rc.top).clamp(0, 24);
-            dr = (win_rc.right - ext_rc.right).clamp(0, 24);
-            db = (win_rc.bottom - ext_rc.bottom).clamp(0, 24);
-        }
-    }
-    let x = target.left - dl;
-    let y = target.top - dt;
-    let w = (target.width() + dl + dr).max(64);
-    let h = (target.height() + dt + db).max(64);
-
-    // Skip redundant SetWindowPos if already within 2 px (zero flicker, zero wasted DWM commits)
-    if (win_rc.left - x).abs() <= 2
-        && (win_rc.top - y).abs() <= 2
-        && ((win_rc.right - win_rc.left) - w).abs() <= 2
-        && ((win_rc.bottom - win_rc.top) - h).abs() <= 2
-    {
-        return;
+    let (Some(win), Some(frame)) = (window_rect(hwnd), frame_rect(hwnd)) else {
+        return true;
+    };
+    let dl = (frame.left - win.left).clamp(0, 24);
+    let dt = (frame.top - win.top).clamp(0, 24);
+    let dr = (win.right - frame.right).clamp(0, 24);
+    let db = (win.bottom - frame.bottom).clamp(0, 24);
+    let want = Rect::new(target.left - dl, target.top - dt, target.right + dr, target.bottom + db);
+    // Skip redundant moves (zero flicker, zero wasted DWM commits)
+    if win.near(&want, 2) {
+        return true;
     }
     unsafe {
         SetWindowPos(
             hwnd as HWND,
             null_mut(),
-            x,
-            y,
-            w,
-            h,
+            want.left,
+            want.top,
+            want.width().max(64),
+            want.height().max(64),
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-        );
+        ) != 0
+            || GetLastError() != ERROR_ACCESS_DENIED
     }
 }
 
@@ -450,7 +534,9 @@ pub fn focus_window(hwnd: WinId) {
         return;
     }
     unsafe {
-        if IsIconic(hwnd as HWND) != 0 {
+        if is_window_hung(hwnd) {
+            // Waiting for it would freeze every hotkey
+        } else if IsIconic(hwnd as HWND) != 0 {
             ShowWindow(hwnd as HWND, SW_RESTORE);
         } else if IsWindowVisible(hwnd as HWND) == 0 {
             ShowWindow(hwnd as HWND, SW_SHOW);
@@ -478,7 +564,14 @@ pub fn minimize_window(hwnd: WinId) {
 /// Keeps the Windows taskbar hidden cleanly on all monitors.
 pub fn hide_windows_taskbar(last_tray: &mut WinId) {
     let cls = to_wide("Shell_TrayWnd");
-    let tray = unsafe { FindWindowW(cls.as_ptr(), null()) };
+    // The native bar has a window of this class too, to receive tray icons: that one is not the taskbar
+    let mut tray = null_mut();
+    loop {
+        tray = unsafe { FindWindowExW(null_mut(), tray, cls.as_ptr(), null()) };
+        if tray.is_null() || window_title(tray as WinId) != "Win11MagicTray" {
+            break;
+        }
+    }
     if !tray.is_null() {
         let tid = tray as WinId;
         if tid != *last_tray {

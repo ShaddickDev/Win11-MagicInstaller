@@ -82,10 +82,10 @@ pub const NEVER_TILE_EXES: &[&str] = &[
     "radeonsoftware.exe",
     "rtss.exe",
     "msiafterburner.exe",
-    "steamwebhelper.exe",
     // Win11 Magic Install's own UI tools
     "win11 magic install bar.exe",
     "win11 magic install shell.exe",
+    "win11 magic install dock.exe",
     "win11 magic install launcher.exe",
     "win11 magic install menu.exe",
     "win11 magic install themes.exe",
@@ -96,8 +96,7 @@ pub const NEVER_TILE_EXES: &[&str] = &[
     "win11-magic-wm.exe",
     "yasb.exe",
     "flow.launcher.exe",
-    // Windows shell, UAC, security, system popups
-    "explorer.exe",
+    // Windows shell, UAC, security, system popups (File Explorer windows are allowed in is_never_tile)
     "searchhost.exe",
     "searchapp.exe",
     "startmenuexperiencehost.exe",
@@ -115,6 +114,33 @@ pub const NEVER_TILE_EXES: &[&str] = &[
     "win11 magic install capture.exe",
     "everything.exe",
     "handy.exe",
+    // Small fixed-purpose windows (the same ones komorebi.json floats)
+    "calculatorapp.exe",
+    "systemsettings.exe",
+    "prismlauncher.exe",
+    "hytalelauncher.exe",
+    "yubioath-flutter.exe",
+];
+
+/// Browsers and players that cover the screen for a video. They aren't games, so the Shield stays off;
+/// the full-screen window itself is left alone until it is a normal window again.
+pub const VIDEO_FULLSCREEN_EXES: &[&str] = &[
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "zen.exe",
+    "librewolf.exe",
+    "floorp.exe",
+    "thorium.exe",
+    "chromium.exe",
+    "vlc.exe",
+    "mpv.exe",
+    "mpc-hc64.exe",
+    "spotify.exe",
+    "powerpnt.exe",
 ];
 
 /// The full-screen setup window at first sign-in (SetupUI.cs).
@@ -140,6 +166,7 @@ pub const NEVER_TILE_CLASSES: &[&str] = &[
     "#32768", // Win32 popup menus
     "OperationStatusWindow", // File copy progress dialogs
     "TaskManagerWindow",
+    "MsiDialogCloseClass",
 ];
 
 /// Window titles that must NEVER be tiled.
@@ -147,10 +174,19 @@ pub const NEVER_TILE_TITLES: &[&str] = &[
     "Program Manager",
     "Win11MagicBar",
     "Win11MagicShellCanvas",
+    "Win11MagicDock",
+    "Win11MagicSwitcher",
+    "Win11MagicWidgets",
     "Win11 Magic Install QuickSettings",
-    "Picture-in-Picture",
-    "Picture in picture",
+    // Windows apps share one host process, so these go by title
+    "Calculator",
+    "Settings",
+    "Set a password",
 ];
+
+/// Parts of window titles that must NEVER be tiled (lowercase).
+pub const NEVER_TILE_TITLE_PARTS: &[&str] =
+    &["picture-in-picture", "picture in picture", "hytale launcher", "sharex - image editor"];
 
 /// Returns true if the process name is a protected game or anti-cheat client that should activate Shield Mode.
 pub fn is_shield_trigger_exe(exe_name: &str) -> bool {
@@ -170,12 +206,27 @@ pub fn is_shield_trigger_exe(exe_name: &str) -> bool {
         || lower.starts_with("battleye")
 }
 
+pub fn is_video_app(exe_name: &str) -> bool {
+    VIDEO_FULLSCREEN_EXES.iter().any(|&e| e.eq_ignore_ascii_case(exe_name.trim()))
+}
+
 /// Returns true if a window with this exe/class/title must NEVER be touched by tiling.
 pub fn is_never_tile(exe_name: &str, class_name: &str, title: &str) -> bool {
     if is_shield_trigger_exe(exe_name) {
         return true;
     }
     let exe_l = exe_name.trim().to_ascii_lowercase();
+    // Windows wouldn't say whose window it is, which is how protected games look: hands off
+    if exe_l.is_empty() {
+        return true;
+    }
+    if exe_l == "explorer.exe" && !class_name.eq_ignore_ascii_case("CabinetWClass") {
+        return true;
+    }
+    // Steam's main window only: its friends list, news and sign-in are small windows of their own
+    if exe_l == "steamwebhelper.exe" && title != "Steam" {
+        return true;
+    }
     if NEVER_TILE_EXES.iter().any(|&e| e == exe_l) {
         return true;
     }
@@ -188,7 +239,10 @@ pub fn is_never_tile(exe_name: &str, class_name: &str, title: &str) -> bool {
     if NEVER_TILE_TITLES.iter().any(|&t| t.eq_ignore_ascii_case(title)) {
         return true;
     }
-    false
+    let title_l = title.to_lowercase();
+    NEVER_TILE_TITLE_PARTS.iter().any(|&p| title_l.contains(p))
+        || title_l.starts_with("setup - ")
+        || title_l.ends_with(" installer")
 }
 
 /// Parse a hex color (`#RRGGBB`) into Windows COLORREF (`0x00BBGGRR`).
@@ -219,11 +273,27 @@ mod tests {
 
     #[test]
     fn excludes_shell_dialogs_and_own_tools() {
-        assert!(is_never_tile("explorer.exe", "CabinetWClass", "Files"));
+        assert!(!is_never_tile("explorer.exe", "CabinetWClass", "Files"));
+        assert!(is_never_tile("explorer.exe", "Progman", "Program Manager"));
+        assert!(is_never_tile("explorer.exe", "SomeNewShellPopup", ""));
+        assert!(is_never_tile("", "UnrealWindow", "A protected game"));
+        assert!(!is_never_tile("steamwebhelper.exe", "SDL_app", "Steam"));
+        assert!(is_never_tile("steamwebhelper.exe", "SDL_app", "Friends List"));
+        assert!(is_never_tile("applicationframehost.exe", "ApplicationFrameWindow", "Settings"));
+        assert!(is_never_tile("foo.tmp", "TWizardForm", "Setup - Foo"));
         assert!(is_never_tile("chrome.exe", "#32770", "Save As"));
         assert!(is_never_tile("chrome.exe", "Chrome_WidgetWin_1", "Picture-in-Picture"));
         assert!(is_never_tile("Win11 Magic Install Bar.exe", "WindowsForms10", "Win11MagicBar"));
         assert!(!is_never_tile("WindowsTerminal.exe", "CASCADIA_HOSTING_WINDOW_CLASS", "PowerShell"));
+    }
+
+    #[test]
+    fn full_screen_video_is_not_a_game() {
+        assert!(is_video_app("chrome.exe"));
+        for game in ANTICHEAT_PROTECTED_EXES {
+            assert!(!is_video_app(game));
+        }
+        assert!(!is_video_app(""));
     }
 
     #[test]

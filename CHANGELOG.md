@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.9.17 — Tiling That Works Like Hyprland
+
+- **New windows split the tile you are in (`tree.rs`)**, along its longer side. Before, every window that opened or closed reshuffled the others. Now closing one gives its space to its neighbour, and a minimized window comes back to its place.
+- **Tiles follow the mouse:** drag a title bar onto another tile, on either monitor, and it splits that one. Drag an edge and the neighbours resize too. A window that wanders off by itself is put back.
+- **New windows open on the monitor you are using**, about 0.05 seconds after they appear instead of up to 0.2.
+- **Switching workspaces keeps every window:** switching quickly could mix up the order, pull a window along or lose it. The window you used last gets the focus.
+- **Full-screen video no longer switches tiling and shortcuts off.** Games still do, and are never touched. An unknown game that was tiled before it went full-screen could be moved afterwards; that is fixed.
+- **File Explorer and Steam's main window are tiled**, Calculator, Settings and installers float, and programs running as administrator no longer leave a hole.
+- **New shortcuts:** Super+J turns the split, Super+O floats, Super+Shift+plus and minus change the height, Super+Alt+left and right move a window to the other monitor, Super+Ctrl+Tab goes to the last workspace, Super+Shift+Alt+number sends a window away. The scratchpad is now Super+` (the key left of 1), which leaves Super+S free. Resizing works on the focused tile and repeats while held.
+- **Monitors that sleep or are unplugged** get their windows back when they return.
+- **Hidden windows come back** if the window manager is ever killed. Updates wait for it to close properly and retry until the new version is in place.
+- **`state.json`** also lists every monitor and window, and shortcuts that another program holds.
+- **New test:** `scripts/test-tiling.ps1` tiles, drags and switches real windows on Windows.
 ## 2.9.15 — A Dock, a New Alt+Tab and Desktop Widgets
 
 - **Dock (`Dock.cs`):** pinned and open apps, music controls and the launcher, floating at the bottom of every screen. It hides when a window covers it and comes back when the mouse rests on the bottom edge. Right-click an app to pin it, and the start button for the dock's settings.

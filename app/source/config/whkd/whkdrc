@@ -128,8 +128,8 @@ win + shift + alt + 9   : komorebic send-to-workspace 8
 win + shift + alt + 0   : komorebic send-to-workspace 9
 
 # Scratchpad (like Hyprland's special workspace): workspace 10, shown and hidden with one key
-win + s                 : if ((komorebic query focused-workspace-index) -eq 9) { komorebic focus-last-workspace } else { komorebic focus-workspace 9 } # show / hide the scratchpad
-win + alt + s           : komorebic send-to-workspace 9 # send window to the scratchpad
+win + oem_3             : if ((komorebic query focused-workspace-index) -eq 9) { komorebic focus-last-workspace } else { komorebic focus-workspace 9 } # show / hide the scratchpad
+win + alt + oem_3       : komorebic send-to-workspace 9 # send window to the scratchpad
 
 win + tab               : komorebic cycle-workspace next
 win + shift + tab       : komorebic cycle-workspace previous

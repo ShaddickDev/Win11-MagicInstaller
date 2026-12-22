@@ -147,6 +147,9 @@ jobs:
           Get-Item $exe | Format-List Name, Length
           & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "win11-magic-wm.exe --version failed" }
+      - name: Tile real windows with it
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-tiling.ps1 rust\win11-magic-wm\target\release\win11-magic-wm.exe
 
   build-fat32:
     runs-on: ubuntu-latest

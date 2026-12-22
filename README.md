@@ -42,3 +42,4 @@ gh release download --repo ShaddickDev/win11-magic-install -p 'Win11-Magic-Insta
 | `Super+K` | Keybindings |
 | `Super+Esc` | Power menu |
 | `Super+1..0` | Workspaces |
+| Drag a title bar or an edge | Move or resize a tile |

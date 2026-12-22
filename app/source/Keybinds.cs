@@ -79,7 +79,7 @@ static class KeybindParser
         d["return"] = "Enter"; d["enter"] = "Enter"; d["space"] = "Space"; d["tab"] = "Tab";
         d["back"] = "Backspace"; d["backspace"] = "Backspace"; d["escape"] = "Esc"; d["print"] = "PrtSc";
         d["left"] = "Left"; d["right"] = "Right"; d["up"] = "Up"; d["down"] = "Down";
-        d["oem_plus"] = "="; d["oem_minus"] = "-"; d["oem_2"] = "/"; d["oem_comma"] = ",";
+        d["oem_plus"] = "="; d["oem_minus"] = "-"; d["oem_2"] = "/"; d["oem_3"] = "`"; d["oem_comma"] = ",";
         d["oem_period"] = "."; d["oem_4"] = "["; d["oem_6"] = "]";
         return d;
     }
@@ -262,6 +262,11 @@ static class KeybindParser
             }
         }
 
+        if (rust)
+        {
+            AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Drag a title bar", "Move a tile: drop it on another tile to split that one", "");
+            AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Drag an edge", "Resize a tile and its neighbours", "");
+        }
         if (rust) return all;      // the mouse keys below need Desktop-Shell, which only runs beside komorebi
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Left-drag", "Move window (drop on another tile to swap)", "");
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Right-drag", "Resize window from nearest edge or corner", "");

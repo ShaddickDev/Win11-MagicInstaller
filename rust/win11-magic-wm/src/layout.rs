@@ -1,4 +1,4 @@
-//! Pure-Rust layout geometry engine (Seelen UI-inspired: BSP, Tall, Wide, Grid, Monocle).
+//! Pure-Rust layout geometry (Tall, Wide, Grid, Monocle). BSP is a tree of splits and lives in tree.rs.
 //! Platform-independent so unit tests run on both Linux and Windows CI!
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,29 @@ impl Rect {
     pub const fn height(&self) -> i32 {
         let h = self.bottom - self.top;
         if h > 0 { h } else { 0 }
+    }
+
+    pub const fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+
+    pub const fn covers(&self, o: &Rect) -> bool {
+        self.left <= o.left && self.top <= o.top && self.right >= o.right && self.bottom >= o.bottom
+    }
+
+    /// Same place and size, give or take `px` on each edge.
+    pub fn near(&self, o: &Rect, px: i32) -> bool {
+        (self.left - o.left).abs() <= px
+            && (self.top - o.top).abs() <= px
+            && (self.right - o.right).abs() <= px
+            && (self.bottom - o.bottom).abs() <= px
+    }
+
+    /// A rectangle of this size in the middle of this one.
+    pub const fn centred(&self, w: i32, h: i32) -> Self {
+        let l = self.left + (self.width() - w) / 2;
+        let t = self.top + (self.height() - h) / 2;
+        Self { left: l, top: t, right: l + w, bottom: t + h }
     }
 
     pub fn inset(&self, px: i32) -> Self {
@@ -79,7 +102,7 @@ impl LayoutKind {
     }
 }
 
-/// Computes tile rectangles for `count` windows inside `work_area` with inner & outer gaps.
+/// Computes tile rectangles for `count` windows (every layout but BSP) inside `work_area` with inner & outer gaps.
 /// `master_ratio` is clamped to [0.25, 0.80] and controls the primary split ratio.
 pub fn compute_layout(
     layout: LayoutKind,
@@ -101,42 +124,10 @@ pub fn compute_layout(
     let gap = inner_gap.max(0);
 
     match layout {
-        LayoutKind::Bsp => compute_bsp(area, count, gap, ratio),
-        LayoutKind::Tall => compute_tall(area, count, gap, ratio),
+        LayoutKind::Bsp | LayoutKind::Tall => compute_tall(area, count, gap, ratio),
         LayoutKind::Wide => compute_wide(area, count, gap, ratio),
         LayoutKind::Grid => compute_grid(area, count, gap),
     }
-}
-
-fn compute_bsp(area: Rect, count: usize, gap: i32, ratio: f32) -> Vec<Rect> {
-    let mut out = Vec::with_capacity(count);
-    let mut rem = area;
-    for i in 0..count {
-        if i + 1 == count {
-            out.push(rem);
-            break;
-        }
-        let split_vert = if i == 0 {
-            rem.width() >= rem.height()
-        } else {
-            (i % 2 == 0) == (area.width() >= area.height())
-        };
-        let r = if i == 0 { ratio } else { 0.5 };
-        if split_vert {
-            let avail = (rem.width() - gap).max(2);
-            let left_w = ((avail as f32) * r).round() as i32;
-            let left_w = left_w.clamp(1, avail - 1);
-            out.push(Rect::new(rem.left, rem.top, rem.left + left_w, rem.bottom));
-            rem = Rect::new(rem.left + left_w + gap, rem.top, rem.right, rem.bottom);
-        } else {
-            let avail = (rem.height() - gap).max(2);
-            let top_h = ((avail as f32) * r).round() as i32;
-            let top_h = top_h.clamp(1, avail - 1);
-            out.push(Rect::new(rem.left, rem.top, rem.right, rem.top + top_h));
-            rem = Rect::new(rem.left, rem.top + top_h + gap, rem.right, rem.bottom);
-        }
-    }
-    out
 }
 
 fn compute_tall(area: Rect, count: usize, gap: i32, ratio: f32) -> Vec<Rect> {
@@ -222,69 +213,38 @@ pub enum Direction {
     Down,
 }
 
-/// Finds the nearest neighbor index in `rects` from `current` in the given `dir`.
+/// Finds the tile next to `current` in the given `dir`: past that edge and level with it.
+/// Between several, the closest one wins, then the one that shares most of the edge.
 pub fn find_neighbor(rects: &[Rect], current: usize, dir: Direction) -> Option<usize> {
-    if current >= rects.len() || rects.len() <= 1 {
-        return None;
-    }
-    let me = rects[current];
-    let cx = (me.left + me.right) / 2;
-    let cy = (me.top + me.bottom) / 2;
-
-    let mut best: Option<(usize, i64)> = None;
+    let me = *rects.get(current)?;
+    let mut best: Option<(usize, i32, i32)> = None;
     for (i, r) in rects.iter().enumerate() {
         if i == current {
             continue;
         }
-        let rx = (r.left + r.right) / 2;
-        let ry = (r.top + r.bottom) / 2;
-        let dx = rx - cx;
-        let dy = ry - cy;
-        let ok = match dir {
-            Direction::Left => dx < -4,
-            Direction::Right => dx > 4,
-            Direction::Up => dy < -4,
-            Direction::Down => dy > 4,
+        let gap = match dir {
+            Direction::Left => me.left - r.right,
+            Direction::Right => r.left - me.right,
+            Direction::Up => me.top - r.bottom,
+            Direction::Down => r.top - me.bottom,
         };
-        if !ok {
+        let level = match dir {
+            Direction::Left | Direction::Right => me.bottom.min(r.bottom) - me.top.max(r.top),
+            Direction::Up | Direction::Down => me.right.min(r.right) - me.left.max(r.left),
+        };
+        if gap < 0 || level <= 0 {
             continue;
         }
-        let primary = match dir {
-            Direction::Left | Direction::Right => dx.abs() as i64,
-            Direction::Up | Direction::Down => dy.abs() as i64,
-        };
-        let secondary = match dir {
-            Direction::Left | Direction::Right => dy.abs() as i64,
-            Direction::Up | Direction::Down => dx.abs() as i64,
-        };
-        let score = primary * 2 + secondary * 3;
-        if best.map_or(true, |(_, bs)| score < bs) {
-            best = Some((i, score));
+        if best.map_or(true, |(_, bg, bl)| gap < bg || (gap == bg && level > bl)) {
+            best = Some((i, gap, level));
         }
     }
-    best.map(|(idx, _)| idx)
+    best.map(|(idx, _, _)| idx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bsp_splits_cleanly_within_work_area() {
-        let wa = Rect::new(0, 32, 1920, 1080);
-        let rects = compute_layout(LayoutKind::Bsp, wa, 3, 8, 8, 0.55, false);
-        assert_eq!(rects.len(), 3);
-        for r in &rects {
-            assert!(r.left >= wa.left + 8);
-            assert!(r.top >= wa.top + 8);
-            assert!(r.right <= wa.right - 8);
-            assert!(r.bottom <= wa.bottom - 8);
-            assert!(r.width() > 100 && r.height() > 100);
-        }
-        // First pane on left, 2nd & 3rd stacked on right
-        assert!(rects[0].right < rects[1].left);
-        assert!(rects[1].bottom < rects[2].top);
-    }
 
     #[test]
     fn tall_wide_grid_and_monocle_all_valid() {
@@ -296,7 +256,7 @@ mod tests {
                 assert!(r.width() > 200 && r.height() > 200);
             }
         }
-        let mono = compute_layout(LayoutKind::Bsp, wa, 4, 10, 8, 0.52, true);
+        let mono = compute_layout(LayoutKind::Tall, wa, 4, 10, 8, 0.52, true);
         assert_eq!(mono.len(), 4);
         assert_eq!(mono[0], Rect::new(10, 10, 2550, 1430));
     }
@@ -321,5 +281,19 @@ mod tests {
         assert_eq!(find_neighbor(&rects, 1, Direction::Down), Some(2));
         assert_eq!(find_neighbor(&rects, 2, Direction::Up), Some(1));
         assert_eq!(find_neighbor(&rects, 1, Direction::Left), Some(0));
+    }
+
+    #[test]
+    fn a_neighbor_must_be_in_that_direction() {
+        // A full-height tile on the left, two stacked on the right: nothing is above or below the left one
+        let wa = Rect::new(0, 0, 1920, 1080);
+        let rects = compute_layout(LayoutKind::Tall, wa, 3, 8, 8, 0.5, false);
+        assert_eq!(find_neighbor(&rects, 0, Direction::Down), None);
+        assert_eq!(find_neighbor(&rects, 0, Direction::Up), None);
+        // Two monitors that touch, the left one lower and smaller
+        let mons = [Rect::new(-1920, 182, 0, 1262), Rect::new(0, 0, 2560, 1440)];
+        assert_eq!(find_neighbor(&mons, 1, Direction::Left), Some(0));
+        assert_eq!(find_neighbor(&mons, 0, Direction::Right), Some(1));
+        assert_eq!(find_neighbor(&mons, 0, Direction::Up), None);
     }
 }

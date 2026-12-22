@@ -34,10 +34,16 @@ try {
     if (Test-Path -LiteralPath $wmSrc) {
         if (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) {
             try { & "$S\Set-WM.ps1" -Cmd 'quit' | Out-Null } catch { }
-            Start-Sleep -Milliseconds 250
-            Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            # It shows the windows of other workspaces again before it closes, so give it a moment
+            Wait-Process -Name 'Win11 Magic Install WM' -Timeout 3 -ErrorAction SilentlyContinue
         }
-        Copy-Item -LiteralPath $wmSrc -Destination (Join-Path $S 'Win11 Magic Install WM.exe') -Force
+        # The desktop shell can start the old copy again in between, so stop it and copy until the new one is in
+        $wmDst = Join-Path $S 'Win11 Magic Install WM.exe'
+        for ($i = 0; $i -lt 10; $i++) {
+            Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            try { Copy-Item -LiteralPath $wmSrc -Destination $wmDst -Force -ErrorAction Stop; break }
+            catch { if ($i -eq 9) { $problems.Add("The window manager could not be replaced: $_") }; Start-Sleep -Milliseconds 300 }
+        }
     }
     Copy-Item (Join-Path $src 'Setup-YubiKey.ps1') "$F\Setup-YubiKey.ps1" -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $src 'config\komorebi\komorebi.json') "$F\komorebi\" -Force

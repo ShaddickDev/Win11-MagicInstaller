@@ -133,7 +133,7 @@ pub fn send_command(cmd: &str) -> Result<String, String> {
     if ok == 0 {
         return Err("Failed to send command".to_string());
     }
-    let mut buf = [0u8; 4096];
+    let mut buf = vec![0u8; 65536];
     let mut n_read = 0u32;
     let _ = unsafe { ReadFile(h.0, buf.as_mut_ptr(), buf.len() as u32, &mut n_read, null_mut()) };
     Ok(String::from_utf8_lossy(&buf[..n_read as usize]).trim().to_string())

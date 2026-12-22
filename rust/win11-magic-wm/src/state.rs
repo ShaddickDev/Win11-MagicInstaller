@@ -4,23 +4,36 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use crate::anticheat::{parse_hex_to_colorref, SETUP_COVER_EXE};
-use crate::layout::{compute_layout, find_neighbor, Direction, LayoutKind};
+use crate::anticheat::{is_video_app, parse_hex_to_colorref, SETUP_COVER_EXE};
+use crate::layout::{compute_layout, find_neighbor, Direction, LayoutKind, Rect};
+use crate::tree::{Slot, Tree};
 use crate::win32::{
-    base64_encode, close_window, enumerate_monitors, focus_window, foreground_window,
-    hide_window_workspace, hide_windows_taskbar, is_window_alive, is_windows_fullscreen_busy,
-    minimize_window, place_window_tiled, read_clipboard_text, read_current_wallpaper,
+    base64_encode, close_window, cursor_pos, desktop_signature, enumerate_monitors, focus_desktop,
+    focus_window, foreground_window, frame_rect, fullscreen_state, hide_window_workspace,
+    hide_windows_taskbar, is_desktop, is_window_alive, is_window_fullscreen, is_window_hung,
+    is_window_maximized, is_window_visible, may_tile_by_hand, minimize_window, monitor_for_window,
+    mouse_held, moving_window, place_window_tiled, read_clipboard_text, read_current_wallpaper,
     scan_visible_windows, set_dwm_border_color, show_window_workspace, spawn_hidden,
-    trim_minimal_explorer, trim_own_working_set, EnumWinInfo, MonId, MonitorDesc, ProcNameCache,
-    WinId, DWMWA_COLOR_DEFAULT,
+    trim_minimal_explorer, trim_own_working_set, window_pid, window_rect, EnumWinInfo,
+    FullscreenState, MonitorDesc, ProcNameCache, WinId, DWMWA_COLOR_DEFAULT,
 };
 
 pub const NUM_WORKSPACES: usize = 10;
+const SCRATCHPAD: usize = 9;
+/// How long a window gets to appear or disappear after a workspace switch before we believe what we see.
+const SETTLE: Duration = Duration::from_secs(3);
+/// Programs often put their window back where it was last time just after opening.
+const STARTUP: Duration = Duration::from_millis(2500);
 
 #[derive(Debug, Clone)]
 pub struct Workspace {
-    pub windows: Vec<WinId>,
+    pub tiles: Tree,
+    /// Windows you floated by hand; they belong to this workspace like the tiles do.
+    pub floats: Vec<WinId>,
+    /// The tile used last: new windows open next to it, and it gets the focus when you come back.
+    pub last: WinId,
     pub layout: LayoutKind,
     pub master_ratio: f32,
     pub monocle: bool,
@@ -29,11 +42,53 @@ pub struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
-            windows: Vec::new(),
+            tiles: Tree::default(),
+            floats: Vec::new(),
+            last: 0,
             layout: LayoutKind::Bsp,
             master_ratio: 0.54,
             monocle: false,
         }
+    }
+}
+
+impl Workspace {
+    fn all(&self) -> Vec<WinId> {
+        let mut v = self.tiles.windows();
+        v.extend(&self.floats);
+        v
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tiles.is_empty() && self.floats.is_empty()
+    }
+
+    /// Where every tile goes. `spread` ignores monocle, to know what is next to what.
+    fn rects(&self, work: Rect, outer: i32, inner: i32, spread: bool) -> Vec<(WinId, Rect)> {
+        let monocle = self.monocle && !spread;
+        if self.layout == LayoutKind::Bsp && !monocle {
+            return self.tiles.rects(work.inset(outer), inner);
+        }
+        let wins = self.tiles.windows();
+        let rects = compute_layout(self.layout, work, wins.len(), outer, inner, self.master_ratio, monocle);
+        wins.into_iter().zip(rects).collect()
+    }
+
+    fn remove(&mut self, h: WinId) -> Option<Slot> {
+        self.floats.retain(|&x| x != h);
+        let slot = self.tiles.remove(h);
+        if self.last == h {
+            self.last = slot.as_ref().map_or(0, |s| s.neighbour());
+        }
+        slot
+    }
+
+    /// The window to focus when this workspace is shown.
+    fn preferred(&self) -> Option<WinId> {
+        if self.last != 0 && self.tiles.contains(self.last) {
+            return Some(self.last);
+        }
+        self.tiles.windows().first().or(self.floats.last()).copied()
     }
 }
 
@@ -54,14 +109,56 @@ impl MonitorState {
             workspaces: (0..NUM_WORKSPACES).map(|_| Workspace::default()).collect(),
         }
     }
+
+    fn active(&self) -> &Workspace {
+        &self.workspaces[self.active_ws]
+    }
+
+    fn active_mut(&mut self) -> &mut Workspace {
+        &mut self.workspaces[self.active_ws]
+    }
+}
+
+/// A window being dragged or resized with the mouse, and where it was before.
+struct Drag {
+    hwnd: WinId,
+    start: Rect,
+}
+
+/// Attempts to put a tile in its place. Some programs have a minimum size, so this gives up after a few.
+struct Correction {
+    want: Rect,
+    seen: Rect,
+    tries: u32,
+    total: u32,
 }
 
 pub struct WmState {
     pub monitors: Vec<MonitorState>,
+    /// Monitors that are unplugged or asleep, so their windows can go home when they return.
+    parked: Vec<MonitorState>,
     pub focused_mon: usize,
-    pub floating: HashSet<WinId>,
+    /// Windows you floated by hand, remembered while they are minimized.
+    floating: HashSet<WinId>,
     /// Tracks windows we explicitly hid on inactive workspaces so we ALWAYS restore them on exit.
-    pub hidden_by_wm: HashSet<WinId>,
+    hidden_by_wm: HashSet<WinId>,
+    /// Shows (true) and hides (false) that the window hasn't carried out yet.
+    pending: HashMap<WinId, (bool, Instant)>,
+    /// Where minimized windows go when they come back.
+    slots: HashMap<WinId, Slot>,
+    /// Every window seen so far: one that isn't in here has just been opened.
+    seen: HashSet<WinId>,
+    started: bool,
+    /// Windows of programs running as administrator, which Windows doesn't let us move.
+    unmovable: HashSet<WinId>,
+    opened: HashMap<WinId, Instant>,
+    corrections: HashMap<WinId, Correction>,
+    last_rects: HashMap<WinId, Rect>,
+    drag: Option<Drag>,
+    /// A mouse button was down at the last look; tiles stay put until it is released.
+    held: bool,
+    dirty: HashSet<usize>,
+    signature: u64,
     pub paused: bool,
     pub shield_active: bool,
     pub shield_reason: String,
@@ -71,6 +168,10 @@ pub struct WmState {
     pub border_focused: u32,
     pub border_unfocused: u32,
     pub last_focused: WinId,
+    /// The last window we focused ourselves: seeing it in front says nothing about where you clicked.
+    own_focus: WinId,
+    cursor_mon: Option<usize>,
+    pub failed_hotkeys: Vec<i32>,
     pub proc_cache: ProcNameCache,
     last_tray: WinId,
     wall_seen: Option<String>,
@@ -78,6 +179,7 @@ pub struct WmState {
     last_clip: String,
     last_palette_mtime: Option<std::time::SystemTime>,
     state_json_path: PathBuf,
+    hidden_list_path: PathBuf,
     bar_hidden_path: PathBuf,
     bar_hidden_by_shield: bool,
     tick_count: u64,
@@ -90,17 +192,28 @@ impl WmState {
         let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
         let wm_dir = PathBuf::from(&local).join("Win11MagicWM");
         let _ = fs::create_dir_all(&wm_dir);
-        let state_json_path = wm_dir.join("state.json");
-        let bar_hidden_path = PathBuf::from(&local).join(r"CustomDesktop\bar-hidden");
 
-        let descs = enumerate_monitors();
-        let monitors: Vec<MonitorState> = descs.into_iter().map(MonitorState::new).collect();
+        let monitors: Vec<MonitorState> = enumerate_monitors().into_iter().map(MonitorState::new).collect();
+        let focused_mon = monitors.iter().position(|m| m.desc.primary).unwrap_or(0);
 
         let mut st = Self {
             monitors,
-            focused_mon: 0,
+            parked: Vec::new(),
+            focused_mon,
             floating: HashSet::new(),
             hidden_by_wm: HashSet::new(),
+            pending: HashMap::new(),
+            slots: HashMap::new(),
+            seen: HashSet::new(),
+            started: false,
+            unmovable: HashSet::new(),
+            opened: HashMap::new(),
+            corrections: HashMap::new(),
+            last_rects: HashMap::new(),
+            drag: None,
+            held: false,
+            dirty: HashSet::new(),
+            signature: 0,
             paused: false,
             shield_active: false,
             shield_reason: String::new(),
@@ -110,56 +223,208 @@ impl WmState {
             border_focused: 0x00D0_C088, // Nord frost accent (#88c0d0 -> BGR)
             border_unfocused: 0x005E_4C43,
             last_focused: 0,
+            own_focus: 0,
+            cursor_mon: None,
+            failed_hotkeys: Vec::new(),
             proc_cache: ProcNameCache::new(),
             last_tray: 0,
             wall_seen: read_current_wallpaper(),
             wall_pending: None,
             last_clip: String::new(),
             last_palette_mtime: None,
-            state_json_path,
-            bar_hidden_path,
+            state_json_path: wm_dir.join("state.json"),
+            hidden_list_path: wm_dir.join("hidden-windows.txt"),
+            bar_hidden_path: PathBuf::from(&local).join(r"CustomDesktop\bar-hidden"),
             bar_hidden_by_shield: false,
             tick_count: 0,
             last_json_sig: String::new(),
             scripts_dir,
         };
+        st.show_windows_left_hidden();
         st.reload_theme_colors(true);
         st
     }
 
-    pub fn refresh_monitors(&mut self) {
+    // ---- Windows on other workspaces are hidden. The list on disk brings them back if we were killed. ----
+
+    fn show_windows_left_hidden(&mut self) {
+        let Ok(text) = fs::read_to_string(&self.hidden_list_path) else {
+            return;
+        };
+        for line in text.lines() {
+            let mut f = line.splitn(3, ' ');
+            let (Some(h), Some(pid), Some(exe)) = (
+                f.next().and_then(|s| s.parse::<WinId>().ok()),
+                f.next().and_then(|s| s.parse::<u32>().ok()),
+                f.next(),
+            ) else {
+                continue;
+            };
+            // Window numbers are reused, so it has to be the same program too
+            if is_window_alive(h)
+                && !is_window_visible(h)
+                && window_pid(h) == pid
+                && self.proc_cache.get_exe_name(pid) == exe
+            {
+                show_window_workspace(h);
+            }
+        }
+        let _ = fs::remove_file(&self.hidden_list_path);
+    }
+
+    fn save_hidden_list(&mut self) {
+        let hidden: Vec<WinId> = self.hidden_by_wm.iter().copied().collect();
+        let mut text = String::new();
+        for h in hidden {
+            let pid = window_pid(h);
+            text.push_str(&format!("{} {} {}\n", h, pid, self.proc_cache.get_exe_name(pid)));
+        }
+        let _ = fs::write(&self.hidden_list_path, text);
+    }
+
+    fn hide(&mut self, h: WinId) {
+        self.hidden_by_wm.insert(h);
+        self.pending.insert(h, (false, Instant::now() + SETTLE));
+        hide_window_workspace(h);
+    }
+
+    fn show(&mut self, h: WinId) {
+        self.hidden_by_wm.remove(&h);
+        self.pending.insert(h, (true, Instant::now() + SETTLE));
+        show_window_workspace(h);
+    }
+
+    // ---- Monitors ----
+
+    fn check_monitors(&mut self) {
         let fresh = enumerate_monitors();
         if fresh.is_empty() {
             return;
         }
-        let mut next: Vec<MonitorState> = Vec::with_capacity(fresh.len());
-        for d in fresh {
-            if let Some(old) = self.monitors.iter().find(|m| m.desc.id == d.id) {
-                let mut m = old.clone();
+        let same = fresh.len() == self.monitors.len()
+            && fresh.iter().zip(&self.monitors).all(|(d, m)| d.id == m.desc.id && d.device == m.desc.device);
+        if !same {
+            self.apply_monitors(fresh);
+            return;
+        }
+        // The bar moved or changed size, or the resolution changed
+        for (mi, d) in fresh.into_iter().enumerate() {
+            let m = &mut self.monitors[mi];
+            if m.desc.work_area != d.work_area || m.desc.bounds != d.bounds {
                 m.desc = d;
-                next.push(m);
-            } else {
-                next.push(MonitorState::new(d));
+                self.dirty.insert(mi);
             }
         }
-        // Any orphaned windows from disconnected monitors move to monitor 0's active workspace
-        let kept_ids: HashSet<MonId> = next.iter().map(|m| m.desc.id).collect();
-        for old in &self.monitors {
-            if !kept_ids.contains(&old.desc.id) {
-                for (wi, ws) in old.workspaces.iter().enumerate() {
-                    for &w in &ws.windows {
-                        if is_window_alive(w) && !next[0].workspaces[wi].windows.contains(&w) {
-                            next[0].workspaces[wi].windows.push(w);
+    }
+
+    pub fn refresh_monitors(&mut self) {
+        let fresh = enumerate_monitors();
+        if self.shield_active || fresh.is_empty() {
+            return;
+        }
+        self.apply_monitors(fresh);
+    }
+
+    fn apply_monitors(&mut self, fresh: Vec<MonitorDesc>) {
+        let focused = self.monitors.get(self.focused_mon).map(|m| m.desc.device.clone());
+        let mut old = std::mem::take(&mut self.monitors);
+        let mut returned = Vec::new();
+        for d in fresh {
+            let state = if let Some(i) = old.iter().position(|m| m.desc.device == d.device) {
+                MonitorState { desc: d, ..old.remove(i) }
+            } else if let Some(i) = self.parked.iter().position(|m| m.desc.device == d.device) {
+                returned.push(self.monitors.len());
+                MonitorState { desc: d, ..self.parked.remove(i) }
+            } else {
+                MonitorState::new(d)
+            };
+            self.monitors.push(state);
+        }
+        // A monitor that went away: its windows wait on the main one
+        let main = self.monitors.iter().position(|m| m.desc.primary).unwrap_or(0);
+        for gone in old {
+            for (wi, ws) in gone.workspaces.iter().enumerate() {
+                let into = &mut self.monitors[main].workspaces[wi];
+                for h in ws.tiles.windows() {
+                    into.tiles.insert(None, h, false);
+                }
+                into.floats.extend(&ws.floats);
+            }
+            self.parked.push(gone);
+        }
+        // A monitor that came back: its windows go home, as far as they are still open
+        for back in returned {
+            let homes: Vec<(usize, WinId)> = self.monitors[back]
+                .workspaces
+                .iter()
+                .enumerate()
+                .flat_map(|(wi, ws)| ws.all().into_iter().map(move |h| (wi, h)))
+                .collect();
+            for (wi, h) in homes {
+                let mut found = false;
+                for (mi, mon) in self.monitors.iter_mut().enumerate() {
+                    if mi != back {
+                        for ws in &mut mon.workspaces {
+                            if ws.tiles.contains(h) || ws.floats.contains(&h) {
+                                ws.remove(h);
+                                found = true;
+                            }
                         }
                     }
                 }
+                if !found {
+                    self.monitors[back].workspaces[wi].remove(h);
+                }
             }
         }
-        self.monitors = next;
-        if self.focused_mon >= self.monitors.len() {
-            self.focused_mon = 0;
+        self.focused_mon = self
+            .monitors
+            .iter()
+            .position(|m| Some(&m.desc.device) == focused.as_ref())
+            .unwrap_or(main);
+        self.cursor_mon = None;
+        // Windows can have changed between a shown and a hidden workspace
+        let mut wanted = Vec::new();
+        for mon in &self.monitors {
+            for (wi, ws) in mon.workspaces.iter().enumerate() {
+                wanted.extend(ws.all().into_iter().map(|h| (h, wi == mon.active_ws)));
+            }
         }
-        self.retile_all();
+        for (h, visible) in wanted {
+            if visible && self.hidden_by_wm.contains(&h) {
+                self.show(h);
+            } else if !visible && !self.hidden_by_wm.contains(&h) {
+                self.hide(h);
+            }
+        }
+        self.save_hidden_list();
+        self.dirty.extend(0..self.monitors.len());
+    }
+
+    fn monitor_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.monitors.iter().position(|m| m.desc.bounds.contains(x, y))
+    }
+
+    fn monitor_of(&self, h: WinId) -> usize {
+        let id = monitor_for_window(h);
+        self.monitors.iter().position(|m| m.desc.id == id).unwrap_or(self.focused_mon)
+    }
+
+    /// The monitor and workspace a window belongs to.
+    fn locate(&self, h: WinId) -> Option<(usize, usize)> {
+        if h == 0 {
+            return None;
+        }
+        self.monitors.iter().enumerate().find_map(|(mi, m)| {
+            m.workspaces
+                .iter()
+                .position(|ws| ws.tiles.contains(h) || ws.floats.contains(&h))
+                .map(|wi| (mi, wi))
+        })
+    }
+
+    fn is_tile(&self, h: WinId) -> bool {
+        self.locate(h).is_some_and(|(mi, wi)| self.monitors[mi].workspaces[wi].tiles.contains(h))
     }
 
     /// Reads `~/.config/desktop-theme/palette.json` for theme-matched DWM accent borders.
@@ -184,30 +449,33 @@ impl WmState {
         }
     }
 
-    /// Main periodic reconcile tick (~180ms). Returns `Some(true)` if Shield just activated,
+    /// Runs every ~45ms. Every 4th call (`full`) looks at everything; the others only when a window opened,
+    /// closed or got the focus, or a drag ended. Returns `Some(true)` if Shield just activated,
     /// `Some(false)` if Shield just deactivated (so main loop toggles tiling hotkeys).
-    pub fn tick(&mut self) -> Option<bool> {
-        self.tick_count = self.tick_count.wrapping_add(1);
-
-        // Refresh monitor work areas every ~1.8s (bar edge/visibility changes)
-        if self.tick_count % 10 == 0 {
-            let fresh = enumerate_monitors();
-            let mut wa_changed = false;
-            for d in &fresh {
-                if let Some(m) = self.monitors.iter_mut().find(|m| m.desc.id == d.id) {
-                    if m.desc.work_area != d.work_area || m.desc.bounds != d.bounds {
-                        m.desc = d.clone();
-                        wa_changed = true;
-                    }
-                }
+    pub fn tick(&mut self, full: bool) -> Option<bool> {
+        if self.monitors.is_empty() {
+            self.monitors = enumerate_monitors().into_iter().map(MonitorState::new).collect();
+            return None;
+        }
+        if full {
+            self.tick_count = self.tick_count.wrapping_add(1);
+        }
+        if !self.shield_active {
+            let sig = desktop_signature();
+            if !full && sig == self.signature {
+                return None;
             }
-            if wa_changed && !self.shield_active && !self.paused {
-                self.retile_all();
+            self.signature = sig;
+            // Monitors and work areas every ~1.8s (bar edge/visibility changes)
+            if full && self.tick_count % 10 == 0 {
+                self.check_monitors();
             }
+        } else if !full {
+            return None;
         }
 
         // Theme color reload every ~1s
-        if self.tick_count % 6 == 0 {
+        if full && self.tick_count % 6 == 0 {
             self.reload_theme_colors(false);
         }
 
@@ -217,16 +485,20 @@ impl WmState {
         let fg = foreground_window();
 
         // ---- Anti-Cheat Shield & Fullscreen Game detection
-        let mut trigger_reason: Option<String> = None;
-        for w in &visible {
-            if w.shield_trigger && (w.hwnd == fg || is_windows_fullscreen_busy()) {
-                trigger_reason = Some(if w.exe.is_empty() { "fullscreen-game".to_string() } else { w.exe.clone() });
-                break;
-            }
-        }
-        // The setup screen covers everything too, but it isn't a game: the bar and tiling get ready behind it
-        let setup_cover = visible.iter().any(|w| w.exe == SETUP_COVER_EXE);
-        if trigger_reason.is_none() && !setup_cover && is_windows_fullscreen_busy() {
+        let covered = fullscreen_state();
+        let mut trigger_reason = visible
+            .iter()
+            .find(|w| w.shield_trigger && (w.hwnd == fg || covered != FullscreenState::No))
+            .map(|w| if w.exe.is_empty() { "fullscreen-game".to_string() } else { w.exe.clone() });
+        // The setup screen covers everything too, but it isn't a game: the bar and tiling get ready behind it.
+        // Neither is a full-screen video, which would otherwise stop tiling and hotkeys on every monitor.
+        let harmless = visible
+            .iter()
+            .any(|w| w.exe == SETUP_COVER_EXE || (w.fullscreen && is_video_app(&w.exe)));
+        if trigger_reason.is_none()
+            && (covered == FullscreenState::Exclusive || (covered == FullscreenState::Covered && !harmless))
+            && !visible.iter().any(|w| w.exe == SETUP_COVER_EXE)
+        {
             trigger_reason = Some("fullscreen-app".to_string());
         }
 
@@ -236,6 +508,7 @@ impl WmState {
             if !self.shield_active {
                 self.shield_active = true;
                 self.shield_reason = reason;
+                self.drag = None;
                 self.set_bar_hidden_for_shield(true);
                 self.write_state_json(true);
                 shield_transition = Some(true);
@@ -245,38 +518,902 @@ impl WmState {
         } else if self.shield_active {
             // Require ~1.5s of no game before leaving Shield (prevents alt-tab flicker)
             self.shield_clear_ticks += 1;
-            if self.shield_clear_ticks >= 8 {
-                self.shield_active = false;
-                self.shield_reason.clear();
-                self.shield_clear_ticks = 0;
-                self.set_bar_hidden_for_shield(false);
-                self.retile_all();
-                self.write_state_json(true);
-                shield_transition = Some(false);
-            } else {
+            if self.shield_clear_ticks < 8 {
                 return None;
             }
+            self.shield_active = false;
+            self.shield_reason.clear();
+            self.shield_clear_ticks = 0;
+            self.set_bar_hidden_for_shield(false);
+            // Retiled below, after windows that turned out to be games have been let go
+            self.check_monitors();
+            self.dirty.extend(0..self.monitors.len());
+            shield_transition = Some(false);
         }
 
         // ---- Desktop care (only when NOT in Shield mode)
-        if self.tick_count % 5 == 0 {
-            hide_windows_taskbar(&mut self.last_tray);
-            self.check_wallpaper();
-            self.poll_clipboard();
-        }
-        if self.tick_count % 140 == 1 {
-            trim_minimal_explorer(&mut self.proc_cache);
-            self.proc_cache.prune_if_large();
-        }
-        if self.tick_count % 330 == 0 {
-            trim_own_working_set();
+        if full {
+            if self.tick_count % 5 == 0 {
+                hide_windows_taskbar(&mut self.last_tray);
+                self.check_wallpaper();
+                self.poll_clipboard();
+            }
+            if self.tick_count % 140 == 1 {
+                trim_minimal_explorer(&mut self.proc_cache);
+                self.proc_cache.prune_if_large();
+            }
+            if self.tick_count % 330 == 0 {
+                trim_own_working_set();
+            }
         }
 
         // ---- Reconcile managed windows per monitor/workspace
         self.reconcile_windows(&visible, fg);
-        self.write_state_json(false);
+        self.write_state_json(shield_transition.is_some());
 
         shield_transition
+    }
+
+    fn reconcile_windows(&mut self, visible: &[EnumWinInfo], fg: WinId) {
+        let now = Instant::now();
+        let info: HashMap<WinId, &EnumWinInfo> = visible.iter().map(|w| (w.hwnd, w)).collect();
+
+        self.pending.retain(|&h, &mut (want, until)| {
+            is_window_alive(h) && is_window_visible(h) != want && (now < until || is_window_hung(h))
+        });
+        self.opened.retain(|_, t| now - *t < STARTUP);
+        self.floating.retain(|&h| is_window_alive(h));
+        self.hidden_by_wm.retain(|&h| is_window_alive(h));
+        self.unmovable.retain(|&h| is_window_alive(h));
+        self.slots.retain(|&h, _| is_window_alive(h));
+        self.seen.retain(|&h| is_window_alive(h));
+
+        let moving = moving_window();
+        let held = moving != 0 || mouse_held();
+        let released = std::mem::replace(&mut self.held, held) && !held;
+        let mut dropped = self.drag.take_if(|d| d.hwnd != moving);
+        if dropped.is_none() && released {
+            // Some programs drag their window themselves, without telling Windows
+            if let (Some(&start), Some(end)) = (self.last_rects.get(&fg), window_rect(fg)) {
+                if self.is_tile(fg) && !end.near(&start, 4) {
+                    dropped = Some(Drag { hwnd: fg, start });
+                }
+            }
+        }
+        if moving != 0 && self.drag.is_none() {
+            let start = self.last_rects.get(&moving).copied().or_else(|| window_rect(moving));
+            self.drag = start.map(|start| Drag { hwnd: moving, start });
+        }
+
+        // 1. Let go of windows that closed, were minimized or turned out to be a game
+        let mut focus_next = None;
+        for mi in 0..self.monitors.len() {
+            let active = self.monitors[mi].active_ws;
+            for wi in 0..NUM_WORKSPACES {
+                for h in self.monitors[mi].workspaces[wi].all() {
+                    let alive = is_window_alive(h);
+                    let gone = !alive
+                        || (wi == active
+                            && !self.pending.contains_key(&h)
+                            && info.get(&h).map_or(true, |w| w.shield_trigger));
+                    if !gone {
+                        continue;
+                    }
+                    let slot = self.monitors[mi].workspaces[wi].remove(h);
+                    if wi != active {
+                        continue;
+                    }
+                    self.dirty.insert(mi);
+                    if h == self.last_focused {
+                        focus_next = Some(mi);
+                    }
+                    if let (true, Some(slot)) = (alive, slot) {
+                        self.slots.insert(h, slot);
+                    }
+                }
+            }
+        }
+
+        // 2. Remember which tile you are in before looking at new windows: they open next to it
+        if let Some((mi, wi)) = self.locate(fg) {
+            let mon = &mut self.monitors[mi];
+            if wi == mon.active_ws && mon.workspaces[wi].tiles.contains(fg) {
+                mon.workspaces[wi].last = fg;
+            }
+        }
+
+        // 3. Tile new windows
+        let mut newest: HashMap<usize, WinId> = HashMap::new();
+        for w in visible {
+            let h = w.hwnd;
+            if h == moving || self.pending.contains_key(&h) || self.unmovable.contains(&h) {
+                continue;
+            }
+            if let Some((mi, wi)) = self.locate(h) {
+                // A program brought its window back from another workspace by itself: it joins this one
+                if wi != self.monitors[mi].active_ws && h == fg {
+                    let float = self.monitors[mi].workspaces[wi].floats.contains(&h);
+                    self.monitors[mi].workspaces[wi].remove(h);
+                    self.hidden_by_wm.remove(&h);
+                    self.add_window(mi, h, float);
+                }
+                continue;
+            }
+            if self.floating.contains(&h) {
+                let mi = self.monitor_of(h);
+                self.monitors[mi].active_mut().floats.push(h);
+                continue;
+            }
+            if !w.tileable {
+                continue;
+            }
+            if dropped.as_ref().is_some_and(|d| d.hwnd == h) {
+                continue; // a new window you are holding, such as a tab dragged out of a browser: see 4
+            }
+            // New windows open on the monitor you are using; others stay on theirs
+            let opened_now = self.started && !self.seen.contains(&h);
+            let mi = if opened_now { self.focused_mon } else { self.monitor_of(h) };
+            let ws = self.monitors[mi].active_mut();
+            let back = self.slots.remove(&h).is_some_and(|slot| ws.tiles.insert_at(&slot, h));
+            if !back {
+                let target = newest.get(&mi).copied().unwrap_or(ws.last);
+                ws.tiles.insert(Some(target), h, false);
+                newest.insert(mi, h);
+            }
+            if h == fg || ws.last == 0 {
+                ws.last = h;
+            }
+            self.opened.insert(h, now);
+            self.dirty.insert(mi);
+        }
+        self.seen.extend(visible.iter().map(|w| w.hwnd));
+        self.started = true;
+
+        // 4. A window you just let go of
+        if let Some(d) = dropped {
+            let tileable = info.get(&d.hwnd).is_some_and(|w| w.tileable);
+            self.finish_drag(&d, tileable);
+        }
+
+        // 5. Focus: which monitor you are on, and the accent border
+        self.follow_focus(fg);
+        if let Some(mi) = focus_next {
+            // Windows picks the next window by age, which can be on the other monitor. Stay on this one.
+            let elsewhere = self.locate(fg).map_or(is_desktop(fg), |(m, _)| m != mi);
+            if elsewhere {
+                if let Some(h) = self.monitors[mi].active().preferred() {
+                    self.give_focus(mi, h);
+                }
+            }
+        }
+
+        if held {
+            // Keep the places from before the drag, and add windows that are new
+            for w in visible {
+                self.last_rects.entry(w.hwnd).or_insert(w.rect);
+            }
+        } else {
+            self.last_rects = visible.iter().map(|w| (w.hwnd, w.rect)).collect();
+        }
+
+        // 6. Put everything in its place, but never pull a window out of your hand
+        if !held && !self.paused {
+            for mi in std::mem::take(&mut self.dirty) {
+                self.retile_monitor(mi);
+            }
+            self.correct_tiles(&info, now);
+        }
+    }
+
+    fn follow_focus(&mut self, fg: WinId) {
+        let cursor = cursor_pos().and_then(|(x, y)| self.monitor_at(x, y));
+        if fg != self.last_focused {
+            if fg != self.own_focus {
+                if let Some((mi, _)) = self.locate(fg) {
+                    self.focused_mon = mi;
+                } else if is_desktop(fg) {
+                    self.focused_mon = cursor.unwrap_or(self.focused_mon);
+                }
+            }
+            self.own_focus = 0;
+            for (h, color) in [(self.last_focused, self.border_unfocused), (fg, self.border_focused)] {
+                if self.is_tile(h) {
+                    set_dwm_border_color(h, color);
+                }
+            }
+            self.last_focused = fg;
+        } else if cursor != self.cursor_mon && self.cursor_mon.is_some() && is_desktop(fg) {
+            // No window has the focus, so the monitor you point at is the one you mean
+            self.focused_mon = cursor.unwrap_or(self.focused_mon);
+        }
+        self.cursor_mon = cursor;
+    }
+
+    /// Catches up with a click that came less than a tick before a hotkey.
+    pub fn sync_focus(&mut self) {
+        let fg = foreground_window();
+        if fg == self.last_focused || fg == self.own_focus {
+            return;
+        }
+        if let Some((mi, wi)) = self.locate(fg) {
+            self.focused_mon = mi;
+            if self.monitors[mi].workspaces[wi].tiles.contains(fg) {
+                self.monitors[mi].workspaces[wi].last = fg;
+            }
+        }
+    }
+
+    fn give_focus(&mut self, mi: usize, h: WinId) {
+        self.focused_mon = mi;
+        self.own_focus = h;
+        let ws = self.monitors[mi].active_mut();
+        if ws.tiles.contains(h) {
+            ws.last = h;
+        }
+        focus_window(h);
+    }
+
+    /// Adds a window to the visible workspace of a monitor, next to the tile used last.
+    fn add_window(&mut self, mi: usize, h: WinId, float: bool) {
+        let ws = self.monitors[mi].active_mut();
+        if float {
+            ws.floats.push(h);
+        } else {
+            ws.tiles.insert(Some(ws.last), h, false);
+            ws.last = h;
+        }
+        self.dirty.insert(mi);
+    }
+
+    fn rects_of(&self, mi: usize, spread: bool) -> Vec<(WinId, Rect)> {
+        let m = &self.monitors[mi];
+        m.active().rects(m.desc.work_area, self.outer_gap, self.inner_gap, spread)
+    }
+
+    // ---- Mouse: dropping a tile on another one splits it, dragging an edge resizes the neighbours too ----
+
+    fn finish_drag(&mut self, d: &Drag, tileable: bool) {
+        let h = d.hwnd;
+        let (Some(end), Some((x, y))) = (window_rect(h), cursor_pos()) else {
+            return;
+        };
+        if is_window_maximized(h) {
+            return;
+        }
+        let Some((mi, wi)) = self.locate(h) else {
+            if tileable {
+                self.drop_tile(h, None, x, y);
+            }
+            return;
+        };
+        if wi != self.monitors[mi].active_ws {
+            return;
+        }
+        if self.monitors[mi].active().floats.contains(&h) {
+            let to = self.monitor_of(h);
+            if to != mi {
+                self.monitors[mi].active_mut().remove(h);
+                self.monitors[to].active_mut().floats.push(h);
+                self.focused_mon = to;
+            }
+            return;
+        }
+        self.dirty.insert(mi);
+        let resized = (end.width() - d.start.width()).abs() > 4 || (end.height() - d.start.height()).abs() > 4;
+        // Crossing to a monitor with another scale changes the size too, so that is a move
+        if resized && self.monitor_at(x, y).unwrap_or(mi) == mi {
+            for (edge, px) in [
+                (Direction::Left, end.left - d.start.left),
+                (Direction::Right, end.right - d.start.right),
+                (Direction::Up, end.top - d.start.top),
+                (Direction::Down, end.bottom - d.start.bottom),
+            ] {
+                if px.abs() > 4 {
+                    self.drag_edge(mi, h, edge, px);
+                }
+            }
+        } else {
+            self.drop_tile(h, Some(mi), x, y);
+        }
+    }
+
+    fn drag_edge(&mut self, mi: usize, h: WinId, edge: Direction, px: i32) {
+        let gap = self.inner_gap;
+        let area = self.monitors[mi].desc.work_area.inset(self.outer_gap);
+        let ws = self.monitors[mi].active_mut();
+        if ws.monocle {
+            return;
+        }
+        let master = ws.tiles.windows().first() == Some(&h);
+        let (size, inner_edge) = match ws.layout {
+            LayoutKind::Bsp => {
+                ws.tiles.move_edge(h, edge, px, area, gap);
+                return;
+            }
+            LayoutKind::Tall => (area.width(), if master { Direction::Right } else { Direction::Left }),
+            LayoutKind::Wide => (area.height(), if master { Direction::Down } else { Direction::Up }),
+            LayoutKind::Grid => return,
+        };
+        if edge == inner_edge {
+            ws.master_ratio = (ws.master_ratio + px as f32 / (size - gap).max(2) as f32).clamp(0.25, 0.80);
+        }
+    }
+
+    fn drop_tile(&mut self, h: WinId, from: Option<usize>, x: i32, y: i32) {
+        let to = self.monitor_at(x, y).or(from).unwrap_or(self.focused_mon);
+        let under = self.rects_of(to, false).into_iter().find(|(_, r)| r.contains(x, y));
+        let same = from == Some(to);
+        // Let go over its own place, or between tiles: it goes back
+        if same && under.map_or(true, |(t, _)| t == h) {
+            return;
+        }
+        if let Some(mi) = from {
+            if let (true, Some((t, _))) = (same && self.monitors[to].active().layout != LayoutKind::Bsp, under) {
+                self.monitors[mi].active_mut().tiles.swap(h, t);
+                return;
+            }
+            self.monitors[mi].active_mut().remove(h);
+            self.dirty.insert(mi);
+        }
+        // The half of the tile under the cursor decides the side
+        let first = under.is_some_and(|(t, r)| {
+            let now = self.rects_of(to, true).into_iter().find(|&(w, _)| w == t).map_or(r, |(_, now)| now);
+            if now.width() >= now.height() {
+                x < (r.left + r.right) / 2
+            } else {
+                y < (r.top + r.bottom) / 2
+            }
+        });
+        let ws = self.monitors[to].active_mut();
+        let target = under.map_or(ws.last, |(t, _)| t);
+        ws.tiles.insert(Some(target), h, first);
+        ws.last = h;
+        self.focused_mon = to;
+        self.dirty.insert(to);
+    }
+
+    // ---- Placement ----
+
+    pub fn retile_all(&mut self) {
+        self.corrections.clear();
+        for mi in 0..self.monitors.len() {
+            self.retile_monitor(mi);
+        }
+    }
+
+    pub fn retile_monitor(&mut self, mi: usize) {
+        if self.shield_active || self.paused || mi >= self.monitors.len() {
+            return;
+        }
+        let bounds = self.monitors[mi].desc.bounds;
+        for (h, rect) in self.rects_of(mi, false) {
+            // A full-screen video keeps its tile for later
+            if !is_window_fullscreen(h, &bounds) {
+                self.place(mi, h, rect);
+            }
+        }
+        self.refresh_borders();
+    }
+
+    fn place(&mut self, mi: usize, h: WinId, rect: Rect) {
+        self.last_rects.remove(&h); // it's about to change, and not because of you
+        if !place_window_tiled(h, rect) {
+            self.monitors[mi].active_mut().remove(h);
+            self.unmovable.insert(h);
+            self.dirty.insert(mi);
+        }
+    }
+
+    /// Puts back tiles that moved by themselves, such as programs that restore their old size after opening.
+    fn correct_tiles(&mut self, info: &HashMap<WinId, &EnumWinInfo>, now: Instant) {
+        for mi in 0..self.monitors.len() {
+            for (h, want) in self.rects_of(mi, false) {
+                let Some(w) = info.get(&h) else {
+                    continue;
+                };
+                let settling = self.opened.get(&h).is_some_and(|&t| now - t < STARTUP);
+                // Maximized by you: leave it until the layout changes
+                if w.fullscreen || self.pending.contains_key(&h) || (w.maximized && !settling) {
+                    continue;
+                }
+                let Some(seen) = frame_rect(h) else {
+                    continue;
+                };
+                if seen.near(&want, 4) && !w.maximized {
+                    self.corrections.remove(&h);
+                    continue;
+                }
+                let c = self.corrections.entry(h).or_insert(Correction { want, seen, tries: 0, total: 0 });
+                if c.want != want {
+                    *c = Correction { want, seen, tries: 0, total: 0 };
+                } else if c.seen != seen {
+                    c.seen = seen;
+                    c.tries = 0;
+                }
+                if c.tries < 4 && c.total < 40 {
+                    c.tries += 1;
+                    c.total += 1;
+                    self.place(mi, h, want);
+                }
+            }
+        }
+        self.corrections.retain(|&h, _| is_window_alive(h));
+    }
+
+    fn refresh_borders(&self) {
+        if self.shield_active {
+            return;
+        }
+        let fg = foreground_window();
+        for mon in &self.monitors {
+            for h in mon.active().tiles.windows() {
+                set_dwm_border_color(h, if h == fg { self.border_focused } else { self.border_unfocused });
+            }
+        }
+    }
+
+    // ---- Workspace & Window Commands ----
+
+    /// The monitor commands act on, or `None` while nothing may be touched.
+    fn target(&self) -> Option<usize> {
+        (!self.shield_active && self.focused_mon < self.monitors.len()).then_some(self.focused_mon)
+    }
+
+    pub fn focus_workspace(&mut self, target_ws: usize) {
+        let Some(mi) = self.target() else {
+            return;
+        };
+        let cur = self.monitors[mi].active_ws;
+        if target_ws >= NUM_WORKSPACES || cur == target_ws {
+            return;
+        }
+        self.monitors[mi].prev_ws = cur;
+        self.monitors[mi].active_ws = target_ws;
+        let leaving = self.monitors[mi].workspaces[cur].all();
+        let coming = self.monitors[mi].active().all();
+
+        // Place and show first and hide last, so there is no flash of empty desktop in between
+        self.retile_monitor(mi);
+        for h in coming {
+            self.show(h);
+        }
+        match self.monitors[mi].active().preferred() {
+            Some(h) => self.give_focus(mi, h),
+            None => {
+                // Otherwise Windows gives the focus to a window on the other monitor
+                focus_desktop();
+                self.own_focus = foreground_window();
+            }
+        }
+        for h in leaving {
+            self.hide(h);
+        }
+        self.save_hidden_list();
+        self.write_state_json(true);
+    }
+
+    /// Goes to a window wherever it is: on another workspace, on another monitor or minimized.
+    fn focus_any(&mut self, h: WinId) {
+        if self.target().is_none() || !is_window_alive(h) {
+            return;
+        }
+        match self.locate(h) {
+            Some((mi, wi)) => {
+                self.focused_mon = mi;
+                self.focus_workspace(wi);
+                self.give_focus(mi, h);
+            }
+            None => focus_window(h),
+        }
+        self.write_state_json(false);
+    }
+
+    pub fn focus_last_workspace(&mut self) {
+        if let Some(mi) = self.target() {
+            self.focus_workspace(self.monitors[mi].prev_ws);
+        }
+    }
+
+    pub fn toggle_scratchpad(&mut self) {
+        if let Some(mi) = self.target() {
+            let on = self.monitors[mi].active_ws == SCRATCHPAD;
+            self.focus_workspace(if on { self.monitors[mi].prev_ws } else { SCRATCHPAD });
+        }
+    }
+
+    pub fn cycle_workspace(&mut self, forward: bool) {
+        if let Some(mi) = self.target() {
+            let step = if forward { 1 } else { NUM_WORKSPACES - 1 };
+            self.focus_workspace((self.monitors[mi].active_ws + step) % NUM_WORKSPACES);
+        }
+    }
+
+    pub fn move_focused_to_workspace(&mut self, target_ws: usize, follow: bool) {
+        let fg = foreground_window();
+        let Some((mi, wi)) = self.locate(fg) else {
+            return;
+        };
+        if self.target().is_none() || target_ws >= NUM_WORKSPACES || wi == target_ws {
+            return;
+        }
+        self.focused_mon = mi;
+        let mon = &mut self.monitors[mi];
+        let float = mon.workspaces[wi].floats.contains(&fg);
+        mon.workspaces[wi].remove(fg);
+        let ws = &mut mon.workspaces[target_ws];
+        if float {
+            ws.floats.push(fg);
+        } else {
+            ws.tiles.insert(Some(ws.last), fg, false);
+            ws.last = fg;
+        }
+        if follow {
+            self.focus_workspace(target_ws);
+            self.give_focus(mi, fg);
+        } else {
+            self.retile_monitor(mi);
+            match self.monitors[mi].active().preferred() {
+                Some(h) => self.give_focus(mi, h),
+                None => {
+                    focus_desktop();
+                    self.own_focus = foreground_window();
+                }
+            }
+            self.hide(fg);
+            self.save_hidden_list();
+        }
+        self.write_state_json(true);
+    }
+
+    pub fn cycle_layout(&mut self, forward: bool) {
+        let Some(mi) = self.target() else {
+            return;
+        };
+        let ws = self.monitors[mi].active_mut();
+        ws.monocle = false;
+        ws.layout = if forward { ws.layout.next() } else { ws.layout.prev() };
+        self.retile_monitor(mi);
+        self.write_state_json(true);
+    }
+
+    pub fn toggle_monocle(&mut self) {
+        let Some(mi) = self.target() else {
+            return;
+        };
+        let ws = self.monitors[mi].active_mut();
+        ws.monocle = !ws.monocle;
+        self.retile_monitor(mi);
+        self.write_state_json(true);
+    }
+
+    pub fn toggle_float(&mut self) {
+        let fg = foreground_window();
+        if self.target().is_none() || is_desktop(fg) || self.unmovable.contains(&fg) {
+            return;
+        }
+        if self.is_tile(fg) {
+            let Some((mi, _)) = self.locate(fg) else {
+                return;
+            };
+            let ws = self.monitors[mi].active_mut();
+            ws.remove(fg);
+            ws.floats.push(fg);
+            self.floating.insert(fg);
+            set_dwm_border_color(fg, DWMWA_COLOR_DEFAULT);
+            // Smaller and centred, so it is clearly on top of the tiles
+            let wa = self.monitors[mi].desc.work_area;
+            place_window_tiled(fg, wa.centred(wa.width() * 6 / 10, wa.height() * 7 / 10));
+            self.retile_monitor(mi);
+        } else if may_tile_by_hand(&mut self.proc_cache, fg) {
+            self.floating.remove(&fg);
+            let mi = self.monitor_of(fg);
+            if let Some((mi, wi)) = self.locate(fg) {
+                self.monitors[mi].workspaces[wi].remove(fg);
+            }
+            self.add_window(mi, fg, false);
+            self.retile_monitor(mi);
+        }
+        self.write_state_json(true);
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.set_paused(!self.paused);
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        self.retile_all();
+        self.write_state_json(true);
+    }
+
+    pub fn promote_focused(&mut self) {
+        let Some(mi) = self.target() else {
+            return;
+        };
+        let ws = self.monitors[mi].active_mut();
+        if let Some(&main) = ws.tiles.windows().first() {
+            ws.tiles.swap(main, foreground_window());
+        }
+        self.retile_monitor(mi);
+    }
+
+    /// Makes the focused tile wider or taller (`horizontal` false); its neighbours give or take the space.
+    pub fn resize_focused(&mut self, horizontal: bool, grow: bool) {
+        let Some(mi) = self.target() else {
+            return;
+        };
+        let gap = self.inner_gap;
+        let area = self.monitors[mi].desc.work_area.inset(self.outer_gap);
+        let ws = self.monitors[mi].active_mut();
+        let sign = if grow { 1 } else { -1 };
+        if ws.layout == LayoutKind::Bsp {
+            let step = (if horizontal { area.width() } else { area.height() }) / 20;
+            ws.tiles.grow(foreground_window(), horizontal, sign * step, area, gap);
+        } else {
+            ws.master_ratio = (ws.master_ratio + 0.05 * sign as f32).clamp(0.25, 0.80);
+        }
+        self.retile_monitor(mi);
+    }
+
+    /// Turns the split around the focused tile (Hyprland's togglesplit).
+    pub fn flip_split(&mut self) {
+        let Some(mi) = self.target() else {
+            return;
+        };
+        let gap = self.inner_gap;
+        let area = self.monitors[mi].desc.work_area.inset(self.outer_gap);
+        self.monitors[mi].active_mut().tiles.flip(foreground_window(), area, gap);
+        self.retile_monitor(mi);
+    }
+
+    fn neighbour_monitor(&self, mi: usize, dir: Direction) -> Option<usize> {
+        let bounds: Vec<Rect> = self.monitors.iter().map(|m| m.desc.bounds).collect();
+        find_neighbor(&bounds, mi, dir)
+    }
+
+    fn neighbour_tile(&self, mi: usize, dir: Direction) -> Option<WinId> {
+        let ws = self.monitors[mi].active();
+        let tiles = self.rects_of(mi, true);
+        let fg = foreground_window();
+        let cur = tiles.iter().position(|t| t.0 == fg).or_else(|| tiles.iter().position(|t| t.0 == ws.last))?;
+        let rects: Vec<Rect> = tiles.iter().map(|t| t.1).collect();
+        find_neighbor(&rects, cur, dir).map(|i| tiles[i].0)
+    }
+
+    pub fn focus_dir(&mut self, dir: Direction) {
+        let Some(mi) = self.target() else {
+            return;
+        };
+        if let Some(h) = self.neighbour_tile(mi, dir) {
+            self.give_focus(mi, h);
+        } else {
+            self.focus_monitor(dir);
+        }
+    }
+
+    pub fn focus_monitor(&mut self, dir: Direction) {
+        if let Some(to) = self.target().and_then(|mi| self.neighbour_monitor(mi, dir)) {
+            self.enter_monitor(to);
+        }
+    }
+
+    /// The next monitor from left to right, and round again.
+    fn cycled_monitor(&self, forward: bool) -> Option<usize> {
+        let n = self.monitors.len();
+        self.target().filter(|_| n > 1).map(|mi| (mi + if forward { 1 } else { n - 1 }) % n)
+    }
+
+    fn enter_monitor(&mut self, to: usize) {
+        if let Some(h) = self.monitors[to].active().preferred() {
+            self.give_focus(to, h);
+        } else {
+            self.focused_mon = to;
+            focus_desktop();
+            self.own_focus = foreground_window();
+        }
+        self.write_state_json(false);
+    }
+
+    /// Swaps the focused tile with the one in that direction; at the edge it goes to the next monitor.
+    pub fn move_dir(&mut self, dir: Direction) {
+        let Some(mi) = self.target() else {
+            return;
+        };
+        let fg = foreground_window();
+        if !self.monitors[mi].active().tiles.contains(fg) {
+            return;
+        }
+        if let Some(other) = self.neighbour_tile(mi, dir) {
+            self.monitors[mi].active_mut().tiles.swap(fg, other);
+            self.retile_monitor(mi);
+        } else {
+            self.move_to_monitor(dir);
+        }
+    }
+
+    pub fn move_to_monitor(&mut self, dir: Direction) {
+        if let Some(to) = self.target().and_then(|mi| self.neighbour_monitor(mi, dir)) {
+            self.send_to_monitor(to);
+        }
+    }
+
+    fn send_to_monitor(&mut self, to: usize) {
+        let fg = foreground_window();
+        let (Some(mi), true) = (self.target(), self.is_tile(fg)) else {
+            return;
+        };
+        self.monitors[mi].active_mut().remove(fg);
+        self.add_window(to, fg, false);
+        self.focused_mon = to;
+        self.retile_monitor(mi);
+        self.retile_monitor(to);
+        self.write_state_json(true);
+    }
+
+    pub fn close_focused(&self) {
+        let fg = foreground_window();
+        if !self.shield_active && !is_desktop(fg) {
+            close_window(fg);
+        }
+    }
+
+    pub fn minimize_focused(&self) {
+        let fg = foreground_window();
+        if !self.shield_active && !is_desktop(fg) {
+            minimize_window(fg);
+        }
+    }
+
+    /// Clean-exit safety guarantee: restores ALL windows hidden on off-screen workspaces
+    /// and resets DWM border colors so no user window is ever left hidden or orphaned!
+    pub fn restore_all_on_exit(&mut self) {
+        for h in std::mem::take(&mut self.hidden_by_wm) {
+            show_window_workspace(h);
+        }
+        let _ = fs::remove_file(&self.hidden_list_path);
+        for ws in self.monitors.iter().flat_map(|m| &m.workspaces) {
+            for h in ws.tiles.windows() {
+                set_dwm_border_color(h, DWMWA_COLOR_DEFAULT);
+            }
+        }
+        self.set_bar_hidden_for_shield(false);
+    }
+
+    /// Handles a text command from Named Pipe IPC (`Bar.cs`, `Menu.cs`, `Set-Bar.ps1`, CLI).
+    /// `focus-workspace`, `cycle-workspace` and `cycle-layout` take an optional screen point (`X Y`)
+    /// that picks the monitor, so the bar on each monitor controls its own workspaces.
+    pub fn handle_command(&mut self, raw: &str) -> String {
+        let parts: Vec<&str> = raw.split_whitespace().collect();
+        let Some(verb) = parts.first().map(|v| v.to_ascii_lowercase()) else {
+            return "ok".to_string();
+        };
+        let arg = parts.get(1).copied().unwrap_or("");
+        let index = arg.parse::<usize>().ok();
+        let forward = !arg.eq_ignore_ascii_case("previous");
+        let dir = parse_dir(arg);
+        self.sync_focus();
+        if matches!(verb.as_str(), "focus-workspace" | "cycle-workspace" | "cycle-layout") {
+            let at = |i: usize| parts.get(i).and_then(|s| s.parse::<i32>().ok());
+            if let (Some(x), Some(y)) = (at(2), at(3)) {
+                self.focused_mon = self.monitor_at(x, y).unwrap_or(self.focused_mon);
+            }
+        }
+        match (verb.as_str(), index, dir) {
+            ("focus-workspace", Some(i), _) => self.focus_workspace(i),
+            ("move-to-workspace", Some(i), _) => self.move_focused_to_workspace(i, true),
+            ("send-to-workspace", Some(i), _) => self.move_focused_to_workspace(i, false),
+            ("focus-last-workspace", ..) => self.focus_last_workspace(),
+            ("cycle-workspace", ..) => self.cycle_workspace(forward),
+            ("cycle-layout", ..) => self.cycle_layout(forward),
+            ("set-layout", ..) if !arg.is_empty() => {
+                if let Some(mi) = self.target() {
+                    let ws = self.monitors[mi].active_mut();
+                    ws.monocle = false;
+                    ws.layout = LayoutKind::from_name(arg);
+                    self.retile_monitor(mi);
+                    self.write_state_json(true);
+                }
+            }
+            ("toggle-monocle", ..) => self.toggle_monocle(),
+            ("toggle-float", ..) => self.toggle_float(),
+            ("toggle-pause", ..) => self.toggle_pause(),
+            ("pause", ..) => self.set_paused(true),
+            ("resume", ..) => self.set_paused(false),
+            ("retile", ..) => {
+                self.refresh_monitors();
+                self.retile_all();
+            }
+            ("promote", ..) => self.promote_focused(),
+            ("flip-layout" | "toggle-split", ..) => self.flip_split(),
+            ("resize-axis", ..) => {
+                let grow = !parts.get(2).is_some_and(|s| s.eq_ignore_ascii_case("decrease"));
+                self.resize_focused(!arg.eq_ignore_ascii_case("vertical"), grow);
+            }
+            ("reload-theme" | "reload-configuration", ..) => {
+                self.reload_theme_colors(true);
+                self.retile_all();
+            }
+            ("focus-window", Some(h), _) => self.focus_any(h),
+            ("focus", _, Some(d)) => self.focus_dir(d),
+            ("move", _, Some(d)) => self.move_dir(d),
+            ("focus-monitor", _, Some(d)) => self.focus_monitor(d),
+            ("move-to-monitor", _, Some(d)) => self.move_to_monitor(d),
+            ("cycle-monitor", ..) => {
+                if let Some(to) = self.cycled_monitor(forward) {
+                    self.enter_monitor(to);
+                }
+            }
+            ("cycle-move-to-monitor", ..) => {
+                if let Some(to) = self.cycled_monitor(forward) {
+                    self.send_to_monitor(to);
+                }
+            }
+            ("close", ..) => self.close_focused(),
+            ("minimize", ..) => self.minimize_focused(),
+            ("status", ..) => return self.build_state_json(),
+            _ => return format!("unknown command: {}", raw.trim()),
+        }
+        "ok".to_string()
+    }
+
+    fn build_state_json(&self) -> String {
+        let mode = if self.shield_active {
+            Some("SHIELD")
+        } else if self.paused {
+            Some("PAUSE")
+        } else {
+            None
+        };
+        let workspaces = |m: &MonitorState| -> String {
+            let ws = m.active();
+            let pops: Vec<&str> =
+                m.workspaces.iter().map(|w| if w.is_empty() { "false" } else { "true" }).collect();
+            format!(
+                "\"active_workspace\":{},\"layout\":\"{}\",\"populated\":[{}]",
+                m.active_ws,
+                mode.unwrap_or(if ws.monocle { "MONO" } else { ws.layout.as_str() }),
+                pops.join(",")
+            )
+        };
+        let mons: Vec<String> = self
+            .monitors
+            .iter()
+            .enumerate()
+            .map(|(mi, m)| {
+                let b = m.desc.bounds;
+                format!(
+                    "{{\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"focused\":{},{}}}",
+                    b.left,
+                    b.top,
+                    b.width(),
+                    b.height(),
+                    mi == self.focused_mon,
+                    workspaces(m)
+                )
+            })
+            .collect();
+        let mut windows: Vec<String> = Vec::new();
+        for (mi, m) in self.monitors.iter().enumerate() {
+            for (wi, ws) in m.workspaces.iter().enumerate() {
+                for h in ws.all() {
+                    windows.push(format!("{{\"id\":{},\"monitor\":{},\"workspace\":{}}}", h, mi, wi));
+                }
+            }
+        }
+        let current = self.monitors.get(self.focused_mon).map(&workspaces).unwrap_or_else(|| {
+            format!("\"active_workspace\":0,\"layout\":\"BSP\",\"populated\":[{}]", ["false"; NUM_WORKSPACES].join(","))
+        });
+        let ids: Vec<String> = self.failed_hotkeys.iter().map(|i| i.to_string()).collect();
+        format!(
+            "{{\"engine\":\"rust\",\"online\":true,{},\"paused\":{},\"shield\":{},\"shield_reason\":\"{}\",\"monitors\":[{}],\"windows\":[{}],\"failed_hotkeys\":[{}]}}",
+            current,
+            self.paused,
+            self.shield_active,
+            self.shield_reason.replace('\\', "\\\\").replace('"', "\\\""),
+            mons.join(","),
+            windows.join(","),
+            ids.join(",")
+        )
     }
 
     fn set_bar_hidden_for_shield(&mut self, hide: bool) {
@@ -297,543 +1434,6 @@ impl WmState {
             }
             self.bar_hidden_by_shield = false;
         }
-    }
-
-    fn reconcile_windows(&mut self, visible: &[EnumWinInfo], fg: WinId) {
-        let mut dirty_mons: HashSet<usize> = HashSet::new();
-
-        // 1. Prune dead windows & windows that closed on the active workspace
-        let visible_set: HashSet<WinId> = visible.iter().map(|w| w.hwnd).collect();
-        self.floating.retain(|&h| is_window_alive(h));
-        self.hidden_by_wm.retain(|&h| is_window_alive(h));
-
-        for (mi, mon) in self.monitors.iter_mut().enumerate() {
-            let active = mon.active_ws;
-            for (wi, ws) in mon.workspaces.iter_mut().enumerate() {
-                let before = ws.windows.len();
-                ws.windows.retain(|&h| {
-                    if !is_window_alive(h) {
-                        return false;
-                    }
-                    if wi == active {
-                        // On active workspace, drop if minimized/closed/hidden externally
-                        visible_set.contains(&h) && !self.floating.contains(&h)
-                    } else {
-                        true
-                    }
-                });
-                if wi == active && ws.windows.len() != before {
-                    dirty_mons.insert(mi);
-                }
-            }
-        }
-
-        // Build lookup of all already-tracked windows across all monitors/workspaces
-        let mut tracked: HashMap<WinId, (usize, usize)> = HashMap::new();
-        for (mi, mon) in self.monitors.iter().enumerate() {
-            for (wi, ws) in mon.workspaces.iter().enumerate() {
-                for &h in &ws.windows {
-                    tracked.insert(h, (mi, wi));
-                }
-            }
-        }
-
-        // 2. Discover new tileable windows and attach them to their monitor's active workspace
-        for w in visible {
-            if !w.tileable || self.floating.contains(&w.hwnd) {
-                continue;
-            }
-            if let Some(&(mi, wi)) = tracked.get(&w.hwnd) {
-                // If an app restored itself from an inactive workspace, switch it cleanly to current
-                if wi != self.monitors[mi].active_ws && w.hwnd == fg {
-                    self.hidden_by_wm.remove(&w.hwnd);
-                    self.monitors[mi].workspaces[wi].windows.retain(|&x| x != w.hwnd);
-                    let cur_ws = self.monitors[mi].active_ws;
-                    self.monitors[mi].workspaces[cur_ws].windows.push(w.hwnd);
-                    dirty_mons.insert(mi);
-                }
-                continue;
-            }
-            let mi = self
-                .monitors
-                .iter()
-                .position(|m| m.desc.id == w.monitor)
-                .unwrap_or(self.focused_mon.min(self.monitors.len().saturating_sub(1)));
-            if let Some(mon) = self.monitors.get_mut(mi) {
-                let aw = mon.active_ws;
-                mon.workspaces[aw].windows.push(w.hwnd);
-                tracked.insert(w.hwnd, (mi, aw));
-                dirty_mons.insert(mi);
-            }
-        }
-
-        // Track focused monitor
-        if let Some(&(mi, _)) = tracked.get(&fg) {
-            self.focused_mon = mi;
-        }
-
-        // 3. Apply layout on dirty monitors (if not paused)
-        if !self.paused {
-            for mi in dirty_mons {
-                self.retile_monitor(mi);
-            }
-        }
-
-        // 4. Update native DWM accent border on focus change
-        if fg != self.last_focused {
-            if self.last_focused != 0 && tracked.contains_key(&self.last_focused) {
-                set_dwm_border_color(self.last_focused, self.border_unfocused);
-            }
-            if fg != 0 && tracked.contains_key(&fg) {
-                set_dwm_border_color(fg, self.border_focused);
-            }
-            self.last_focused = fg;
-        }
-    }
-
-    pub fn retile_all(&self) {
-        if self.shield_active || self.paused {
-            return;
-        }
-        for mi in 0..self.monitors.len() {
-            self.retile_monitor(mi);
-        }
-    }
-
-    pub fn retile_monitor(&self, mi: usize) {
-        if self.shield_active || self.paused {
-            return;
-        }
-        let Some(mon) = self.monitors.get(mi) else {
-            return;
-        };
-        let ws = &mon.workspaces[mon.active_ws];
-        if ws.windows.is_empty() {
-            return;
-        }
-        let rects = compute_layout(
-            ws.layout,
-            mon.desc.work_area,
-            ws.windows.len(),
-            self.outer_gap,
-            self.inner_gap,
-            ws.master_ratio,
-            ws.monocle,
-        );
-        for (&hwnd, &rect) in ws.windows.iter().zip(rects.iter()) {
-            place_window_tiled(hwnd, rect);
-        }
-        self.refresh_borders();
-    }
-
-    fn refresh_borders(&self) {
-        if self.shield_active {
-            return;
-        }
-        let fg = foreground_window();
-        for mon in &self.monitors {
-            let ws = &mon.workspaces[mon.active_ws];
-            for &hwnd in &ws.windows {
-                let col = if hwnd == fg { self.border_focused } else { self.border_unfocused };
-                set_dwm_border_color(hwnd, col);
-            }
-        }
-    }
-
-    // ---- Workspace & Window Commands ----
-
-    pub fn focus_workspace(&mut self, target_ws: usize) {
-        if self.shield_active || target_ws >= NUM_WORKSPACES || self.monitors.is_empty() {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let cur = self.monitors[mi].active_ws;
-        if cur == target_ws {
-            return;
-        }
-        // Hide current workspace windows
-        let to_hide: Vec<WinId> = self.monitors[mi].workspaces[cur].windows.clone();
-        for h in to_hide {
-            hide_window_workspace(h);
-            self.hidden_by_wm.insert(h);
-        }
-        self.monitors[mi].prev_ws = cur;
-        self.monitors[mi].active_ws = target_ws;
-
-        // Show target workspace windows
-        let to_show: Vec<WinId> = self.monitors[mi].workspaces[target_ws]
-            .windows
-            .iter()
-            .copied()
-            .filter(|&h| is_window_alive(h))
-            .collect();
-        self.monitors[mi].workspaces[target_ws].windows = to_show.clone();
-        for &h in &to_show {
-            self.hidden_by_wm.remove(&h);
-            show_window_workspace(h);
-        }
-        self.retile_monitor(mi);
-        if let Some(&first) = to_show.first() {
-            focus_window(first);
-        }
-        self.write_state_json(true);
-    }
-
-    pub fn toggle_scratchpad(&mut self) {
-        if self.monitors.is_empty() {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        if self.monitors[mi].active_ws == 9 {
-            let prev = self.monitors[mi].prev_ws;
-            self.focus_workspace(prev);
-        } else {
-            self.focus_workspace(9);
-        }
-    }
-
-    pub fn cycle_workspace(&mut self, forward: bool) {
-        if self.monitors.is_empty() {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let cur = self.monitors[mi].active_ws;
-        let next = if forward {
-            (cur + 1) % NUM_WORKSPACES
-        } else {
-            (cur + NUM_WORKSPACES - 1) % NUM_WORKSPACES
-        };
-        self.focus_workspace(next);
-    }
-
-    pub fn move_focused_to_workspace(&mut self, target_ws: usize, follow: bool) {
-        if self.shield_active || target_ws >= NUM_WORKSPACES || self.monitors.is_empty() {
-            return;
-        }
-        let fg = foreground_window();
-        if fg == 0 {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let cur = self.monitors[mi].active_ws;
-        if cur == target_ws {
-            return;
-        }
-        if !self.monitors[mi].workspaces[cur].windows.contains(&fg) {
-            return;
-        }
-        self.monitors[mi].workspaces[cur].windows.retain(|&h| h != fg);
-        if !self.monitors[mi].workspaces[target_ws].windows.contains(&fg) {
-            self.monitors[mi].workspaces[target_ws].windows.push(fg);
-        }
-        if follow {
-            self.focus_workspace(target_ws);
-            focus_window(fg);
-        } else {
-            hide_window_workspace(fg);
-            self.hidden_by_wm.insert(fg);
-            self.retile_monitor(mi);
-        }
-        self.write_state_json(true);
-    }
-
-    pub fn cycle_layout(&mut self, forward: bool) {
-        if self.shield_active || self.monitors.is_empty() {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let aw = self.monitors[mi].active_ws;
-        let ws = &mut self.monitors[mi].workspaces[aw];
-        ws.monocle = false;
-        ws.layout = if forward { ws.layout.next() } else { ws.layout.prev() };
-        self.retile_monitor(mi);
-        self.write_state_json(true);
-    }
-
-    pub fn toggle_monocle(&mut self) {
-        if self.shield_active || self.monitors.is_empty() {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let aw = self.monitors[mi].active_ws;
-        self.monitors[mi].workspaces[aw].monocle = !self.monitors[mi].workspaces[aw].monocle;
-        self.retile_monitor(mi);
-        self.write_state_json(true);
-    }
-
-    pub fn toggle_float(&mut self) {
-        if self.shield_active || self.monitors.is_empty() {
-            return;
-        }
-        let fg = foreground_window();
-        if fg == 0 {
-            return;
-        }
-        if self.floating.remove(&fg) {
-            // Re-tile on current monitor/workspace
-            let mi = self.focused_mon.min(self.monitors.len() - 1);
-            let aw = self.monitors[mi].active_ws;
-            if !self.monitors[mi].workspaces[aw].windows.contains(&fg) {
-                self.monitors[mi].workspaces[aw].windows.push(fg);
-            }
-            self.retile_monitor(mi);
-        } else {
-            self.floating.insert(fg);
-            set_dwm_border_color(fg, DWMWA_COLOR_DEFAULT);
-            for mi in 0..self.monitors.len() {
-                let aw = self.monitors[mi].active_ws;
-                let before = self.monitors[mi].workspaces[aw].windows.len();
-                self.monitors[mi].workspaces[aw].windows.retain(|&h| h != fg);
-                if self.monitors[mi].workspaces[aw].windows.len() != before {
-                    self.retile_monitor(mi);
-                }
-            }
-        }
-        self.write_state_json(true);
-    }
-
-    pub fn toggle_pause(&mut self) {
-        self.paused = !self.paused;
-        if !self.paused {
-            self.retile_all();
-        }
-        self.write_state_json(true);
-    }
-
-    pub fn promote_focused(&mut self) {
-        if self.shield_active || self.monitors.is_empty() {
-            return;
-        }
-        let fg = foreground_window();
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let aw = self.monitors[mi].active_ws;
-        let wins = &mut self.monitors[mi].workspaces[aw].windows;
-        if let Some(pos) = wins.iter().position(|&h| h == fg) {
-            if pos > 0 {
-                let w = wins.remove(pos);
-                wins.insert(0, w);
-                self.retile_monitor(mi);
-            }
-        }
-    }
-
-    pub fn adjust_ratio(&mut self, delta: f32) {
-        if self.shield_active || self.monitors.is_empty() {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let aw = self.monitors[mi].active_ws;
-        let ws = &mut self.monitors[mi].workspaces[aw];
-        ws.master_ratio = (ws.master_ratio + delta).clamp(0.25, 0.80);
-        self.retile_monitor(mi);
-    }
-
-    pub fn focus_dir(&mut self, dir: Direction) {
-        if self.shield_active || self.monitors.is_empty() {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let mon = &self.monitors[mi];
-        let ws = &mon.workspaces[mon.active_ws];
-        if ws.windows.len() <= 1 {
-            return;
-        }
-        let fg = foreground_window();
-        let cur = ws.windows.iter().position(|&h| h == fg).unwrap_or(0);
-        let rects = compute_layout(
-            ws.layout,
-            mon.desc.work_area,
-            ws.windows.len(),
-            self.outer_gap,
-            self.inner_gap,
-            ws.master_ratio,
-            false,
-        );
-        if let Some(next_idx) = find_neighbor(&rects, cur, dir) {
-            focus_window(ws.windows[next_idx]);
-        }
-    }
-
-    pub fn swap_dir(&mut self, dir: Direction) {
-        if self.shield_active || self.monitors.is_empty() {
-            return;
-        }
-        let mi = self.focused_mon.min(self.monitors.len() - 1);
-        let aw = self.monitors[mi].active_ws;
-        let ws = &self.monitors[mi].workspaces[aw];
-        if ws.windows.len() <= 1 {
-            return;
-        }
-        let fg = foreground_window();
-        let Some(cur) = ws.windows.iter().position(|&h| h == fg) else {
-            return;
-        };
-        let rects = compute_layout(
-            ws.layout,
-            self.monitors[mi].desc.work_area,
-            ws.windows.len(),
-            self.outer_gap,
-            self.inner_gap,
-            ws.master_ratio,
-            false,
-        );
-        if let Some(other) = find_neighbor(&rects, cur, dir) {
-            self.monitors[mi].workspaces[aw].windows.swap(cur, other);
-            self.retile_monitor(mi);
-        }
-    }
-
-    pub fn close_focused(&self) {
-        if self.shield_active {
-            return;
-        }
-        let fg = foreground_window();
-        if fg != 0 {
-            close_window(fg);
-        }
-    }
-
-    pub fn minimize_focused(&self) {
-        if self.shield_active {
-            return;
-        }
-        let fg = foreground_window();
-        if fg != 0 {
-            minimize_window(fg);
-        }
-    }
-
-    /// Clean-exit safety guarantee: restores ALL windows hidden on off-screen workspaces
-    /// and resets DWM border colors so no user window is ever left hidden or orphaned!
-    pub fn restore_all_on_exit(&mut self) {
-        let to_restore: Vec<WinId> = self.hidden_by_wm.drain().collect();
-        for h in to_restore {
-            show_window_workspace(h);
-        }
-        for mon in &self.monitors {
-            for ws in &mon.workspaces {
-                for &h in &ws.windows {
-                    if is_window_alive(h) {
-                        set_dwm_border_color(h, DWMWA_COLOR_DEFAULT);
-                    }
-                }
-            }
-        }
-        self.set_bar_hidden_for_shield(false);
-    }
-
-    /// Handles a text command from Named Pipe IPC (`Bar.cs`, `Menu.cs`, `Set-Bar.ps1`, CLI).
-    pub fn handle_command(&mut self, raw: &str) -> String {
-        let parts: Vec<&str> = raw.trim().split_whitespace().collect();
-        if parts.is_empty() {
-            return "ok".to_string();
-        }
-        match parts[0].to_ascii_lowercase().as_str() {
-            "focus-workspace" => {
-                if let Some(idx) = parts.get(1).and_then(|s| s.parse::<usize>().ok()) {
-                    self.focus_workspace(idx);
-                }
-            }
-            "move-to-workspace" => {
-                if let Some(idx) = parts.get(1).and_then(|s| s.parse::<usize>().ok()) {
-                    self.move_focused_to_workspace(idx, true);
-                }
-            }
-            "send-to-workspace" => {
-                if let Some(idx) = parts.get(1).and_then(|s| s.parse::<usize>().ok()) {
-                    self.move_focused_to_workspace(idx, false);
-                }
-            }
-            "cycle-workspace" => {
-                let prev = parts.get(1).map_or(false, |s| s.eq_ignore_ascii_case("previous"));
-                self.cycle_workspace(!prev);
-            }
-            "cycle-layout" => {
-                let prev = parts.get(1).map_or(false, |s| s.eq_ignore_ascii_case("previous"));
-                self.cycle_layout(!prev);
-            }
-            "set-layout" => {
-                if let Some(name) = parts.get(1) {
-                    if let Some(mon) = self.monitors.get_mut(self.focused_mon) {
-                        let aw = mon.active_ws;
-                        mon.workspaces[aw].monocle = false;
-                        mon.workspaces[aw].layout = LayoutKind::from_name(name);
-                    }
-                    self.retile_all();
-                    self.write_state_json(true);
-                }
-            }
-            "toggle-monocle" => self.toggle_monocle(),
-            "toggle-float" => self.toggle_float(),
-            "toggle-pause" => self.toggle_pause(),
-            "pause" => {
-                self.paused = true;
-                self.write_state_json(true);
-            }
-            "resume" => {
-                self.paused = false;
-                self.retile_all();
-                self.write_state_json(true);
-            }
-            "retile" => {
-                self.refresh_monitors();
-                self.retile_all();
-            }
-            "promote" => self.promote_focused(),
-            "reload-theme" | "reload-configuration" => {
-                self.reload_theme_colors(true);
-                self.retile_all();
-            }
-            "focus" => {
-                if let Some(d) = parts.get(1).and_then(|s| parse_dir(s)) {
-                    self.focus_dir(d);
-                }
-            }
-            "move" => {
-                if let Some(d) = parts.get(1).and_then(|s| parse_dir(s)) {
-                    self.swap_dir(d);
-                }
-            }
-            "status" => {
-                return self.build_state_json();
-            }
-            _ => {}
-        }
-        "ok".to_string()
-    }
-
-    fn build_state_json(&self) -> String {
-        let (active_ws, layout, pop) = if let Some(mon) = self.monitors.get(self.focused_mon) {
-            let aw = mon.active_ws;
-            let ws = &mon.workspaces[aw];
-            let lay = if self.shield_active {
-                "SHIELD"
-            } else if self.paused {
-                "PAUSE"
-            } else if ws.monocle {
-                "MONO"
-            } else {
-                ws.layout.as_str()
-            };
-            let mut pops = [false; NUM_WORKSPACES];
-            for (i, w) in mon.workspaces.iter().enumerate() {
-                pops[i] = !w.windows.is_empty();
-            }
-            (aw, lay, pops)
-        } else {
-            (0, "BSP", [false; NUM_WORKSPACES])
-        };
-        let pop_str: Vec<&str> = pop.iter().map(|&b| if b { "true" } else { "false" }).collect();
-        let esc_reason = self.shield_reason.replace('\\', "\\\\").replace('"', "\\\"");
-        format!(
-            "{{\"engine\":\"rust\",\"online\":true,\"active_workspace\":{},\"layout\":\"{}\",\"paused\":{},\"shield\":{},\"shield_reason\":\"{}\",\"populated\":[{}]}}",
-            active_ws,
-            layout,
-            self.paused,
-            self.shield_active,
-            esc_reason,
-            pop_str.join(",")
-        )
     }
 
     pub fn write_state_json(&mut self, force: bool) {

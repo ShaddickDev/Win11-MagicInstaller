@@ -1,6 +1,6 @@
 [package]
 name = "win11-magic-wm"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2021"
 description = "Anti-cheat-safe, zero-hook, low-RAM Rust tiling window manager and desktop core for Win11 Magic Install"
 
