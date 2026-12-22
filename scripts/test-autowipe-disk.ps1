@@ -33,6 +33,14 @@ function Invoke-Layout([string]$Text) {
     $script:out = [IO.File]::ReadAllText("$x\log.txt")
     if ($out -match 'the same layout runs again') { Write-Host '      a drive letter was still in use; the layout ran again' }
 }
+# :own_ntfs from autowipe.cmd as it is: our own NTFS, grown by diskpart, checked by chkdsk
+function Invoke-OwnNtfs {
+    $m = [regex]::Match($src, '(?s)\r\n(:own_ntfs\r\n.*?)\r\nrem ----')
+    [IO.File]::WriteAllText("$x\ntfs.cmd", "@echo off`r`nsetlocal EnableExtensions EnableDelayedExpansion`r`nset `"LOG=X:\ntfs.txt`"`r`nset `"WL=W`"`r`nset `"U=$(Split-Path $own)`"`r`ncall :own_ntfs`r`nif defined WIN_OK exit 0`r`nexit 1`r`n" + $m.Groups[1].Value)
+    cmd /d /c X:\ntfs.cmd
+    if ($LASTEXITCODE) { $script:why += 'our own NTFS formatter failed' }
+    Write-Host ([IO.File]::ReadAllText("$x\ntfs.txt"))
+}
 function Format-Drive([string]$Letter, [string]$Arguments) {
     cmd /c "format ${Letter}: $Arguments <nul >`"$txt.out`" 2>&1"
     if ($LASTEXITCODE) { $script:why += "format ${Letter}: $Arguments ended with $LASTEXITCODE" }
@@ -46,19 +54,19 @@ try {
     $disk = Get-DiskImage $vhd | Get-Disk
     if (-not $disk -or $disk.Size -ne 65536MB) { throw 'the virtual disk was not found' }
     $n = $disk.Number
-    $own = "$PSScriptRoot\..\app\bin\w11m-fat32.exe"
-    # 5 = layout 4 formatted by w11m-fat32.exe
-    foreach ($i in 1..5) {
+    $own = (Resolve-Path "$PSScriptRoot\..\app\bin\w11m-fat32.exe").Path
+    # 5 = layout 4 formatted by w11m-fat32.exe, 6 = the same with the Windows partition formatted by it too
+    foreach ($i in 1..6) {
         $why = @()
         Invoke-Layout (Get-Block "aw-lay$([Math]::Min($i, 4)).txt" $(if ($i -eq 1) { 'rem blank drive, nothing to clean' } else { 'clean' }))
         if ($code) { $why += "diskpart ended with $code" }
         if ($i -ge 3) {
-            if ($i -eq 5) {
+            if ($i -ge 5) {
                 $o = & $own W: --test; if ($LASTEXITCODE) { $why += "w11m-fat32 W: --test ended with ${LASTEXITCODE}: $o" }
                 $o = & $own S:; if ($LASTEXITCODE) { $why += "w11m-fat32 S: ended with ${LASTEXITCODE}: $o" }
                 Write-Host ($o -join "`n")
             } else { Format-Drive S '/FS:FAT32 /V:System /Y /Q /X /NoTrim' }
-            Format-Drive W '/FS:NTFS /V:Windows /Y /Q /X /NoTrim'
+            if ($i -eq 6) { Invoke-OwnNtfs } else { Format-Drive W '/FS:NTFS /V:Windows /Y /Q /X /NoTrim' }
             Invoke-Diskpart (Get-Block 'aw-efiguid.txt' '')
             if ($code) { $why += "setting the EFI type ended with $code" }
         }
@@ -82,6 +90,16 @@ try {
             if ((Get-FileHash S:\big.bin).Hash -ne (Get-FileHash "$txt.big").Hash) { $why += 'a 100 MB file came back different' }
             $o = chkdsk S:; if ($LASTEXITCODE) { $why += "chkdsk after copying ended with ${LASTEXITCODE}: $($o -join ' ')" }
             & $own W: | Out-Null; if ($LASTEXITCODE -ne 1) { $why += 'w11m-fat32 did not refuse the NTFS partition' }
+        }
+        if ($i -eq 6 -and -not $why) {
+            # it fills the whole partition, holds a real Windows folder, and Windows' checker finds nothing wrong
+            if ((Get-Volume -DriveLetter W).Size -lt $win[0].Size - 1MB) { $why += "W: is only $((Get-Volume -DriveLetter W).Size) bytes" }
+            robocopy C:\Windows\System32\drivers W:\copy /E /MT:16 /R:1 /W:1 /NFL /NDL /NP | Out-Null
+            $big = New-Object byte[] 1048576; (New-Object Random 2).NextBytes($big)
+            $f = [IO.File]::Create('W:\big.bin'); foreach ($k in 1..3000) { $f.Write($big, 0, $big.Length) }; $f.Close()
+            $dif = @(Get-ChildItem C:\Windows\System32\drivers -Recurse -File -Filter *.sys | Where-Object { (Get-FileHash $_.FullName).Hash -ne (Get-FileHash ($_.FullName -replace '^C:\\Windows\\System32\\drivers', 'W:\copy')).Hash })
+            if ($dif) { $why += "$($dif.Count) copied files differ" }
+            $o = chkdsk W: /f /x; if ($LASTEXITCODE) { $why += "chkdsk W: ended with ${LASTEXITCODE}: $($o -join ' ')" }
         }
         if ($why) {
             $failed++

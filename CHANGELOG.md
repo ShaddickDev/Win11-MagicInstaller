@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.9.22 — A Dock You Can Change, and One Shortcut for Explorer
+## 2.9.23 — A Dock You Can Change, and One Shortcut for Explorer
 
 - **Dock settings (`Dock.cs`):** right-click the dock, or System menu > Style > Dock, Alt+Tab & widgets. Changes show at once, and updates keep them.
 - **Apps:** add programs, files, folders and websites, or drop them on the dock. Drag to change the order, and give each its own name and icon.
@@ -12,6 +12,19 @@
 - **Left alone:** open and save dialogs, Control Panel and other places Files can't show, and windows that were already open. Explorer keeps running underneath, as games expect.
 - **No lock-out:** nothing is redirected when the Files app is missing, another program holds the shortcut, the dock isn't running or a game is full screen. Ctrl+Esc still opens the Start menu.
 - **Clicking the screenshot pop-up (`Capture.cs`)** opens the Files app.
+
+## 2.9.22 — An Install That Finishes by Itself
+
+- **The new Windows starts even with the stick left in:** the installer now tells the PC to start the drive next. Before, a PC that tries USB first went back into the installer. If it still comes back to the stick, the installer hands over to the new Windows once by itself.
+- **Drives that refuse Windows' own formatting:** the installer now has its own formatter for the Windows partition too, not only for the small boot partition.
+- **Copying Windows tries again:** after a read or write error it waits for the stick, empties the partition and copies once more, up to three times. Making the drive bootable also gets three tries, and `autounattend.xml` is checked before anything is erased.
+- **No internet no longer stops setup:** it waits 15 minutes, or until you press "Set up without internet". The apps install by themselves once the PC is online.
+- **Apps that failed are tried again** at the next two sign-ins, instead of being left out.
+- **Setup can't get stuck on a driver** that never finishes installing, and a PC with a wrong clock sets it from the web first, so downloads work.
+- **Making the USB stick:** files that don't match after copying are copied once more before it gives up.
+- **A quick update checks its own window manager:** a folder can hold one left over from an older version. The update now notices, says so and changes nothing.
+- **A restart waits for apps that ask to save your work:** setup used to make Windows close every app after 2 seconds. New installs no longer do that, and a quick update puts Windows' own behaviour back, unless you chose other values.
+- **Running setup again (`repair-setup.cmd`) brings every script up to date**, the window manager included, instead of a fixed list that had fallen behind.
 
 ## 2.9.21 — The Bar Does Everything Explorer's Taskbar Did
 

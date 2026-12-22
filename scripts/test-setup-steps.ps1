@@ -124,7 +124,19 @@ Set-Content $verFile '2.9.15'       # as autowipe.cmd writes it
 Check ((Get-OlderReason ([version]'2.9.9') $verFile) -like 'not updated:*2.9.9*2.9.15*AllowOlder*') '2.9.9 over 2.9.15 is refused, with the reason and the switch'
 Check (-not (Get-OlderReason ([version]'2.9.15') $verFile) -and -not (Get-OlderReason ([version]'2.10.0') $verFile)) 'the same or a newer version goes on'
 $refuse = $ua.Extent.Text.IndexOf('throw $refused')
-Check ($refuse -gt 0 -and $refuse -lt $ua.Extent.Text.IndexOf('Copy-Item $_') -and $ua.Extent.Text -match 'if \(-not \$AllowOlder\) \{ Get-OlderReason') 'it is refused before anything is copied, unless you say so'
+Check ($refuse -gt 0 -and $refuse -lt $ua.Extent.Text.IndexOf('Copy-Item $_') -and $ua.Extent.Text -match 'if \(-not \$AllowOlder\) \{\s+\$why = Get-OlderReason') 'it is refused before anything is copied, unless you say so'
+
+# ---- a folder with programs left over from another version is noticed
+. ([scriptblock]::Create((Get-Function $ua 'Get-ProgramsReason')))
+$bin = Join-Path $tmp 'bin'; New-Item -ItemType Directory -Force $bin | Out-Null; $wm = Join-Path $bin 'win11-magic-wm.exe'; $v = [version]'2.9.20'
+Check (-not (Get-ProgramsReason $bin $v)) 'a folder without built programs is fine'
+Set-Content $wm 'new'; $sum = (Get-FileHash $wm -Algorithm SHA256).Hash.ToLowerInvariant()
+Check ((Get-ProgramsReason $bin $v) -like 'not updated:*may be old*') 'programs without a list are refused'
+[IO.File]::WriteAllText("$bin/programs.txt", "version 2.9.20`n$sum  win11-magic-wm.exe`n")
+Check (-not (Get-ProgramsReason $bin $v)) 'the right programs go on'
+Check ((Get-ProgramsReason $bin ([version]'2.9.21')) -like 'not updated:*not from version 2.9.21*') 'programs from another version are refused'
+Set-Content $wm 'old'
+Check ((Get-ProgramsReason $bin $v) -like 'not updated:*window manager*2.9.20*') 'an old window manager in a newer folder is refused'
 
 # ---- one update at a time
 foreach ($n in 'Lock-Update', 'Find-OtherUpdate') { . ([scriptblock]::Create((Get-Function $ua $n))) }
@@ -171,6 +183,55 @@ Check ((Get-GpuVendor @('Intel(R) Arc(TM) A770 Graphics Intel Corporation', 'AMD
 Check ((Get-GpuVendor @('Intel(R) Arc(TM) Graphics Intel Corporation', 'AMD Radeon RX 7800 XT Advanced Micro Devices, Inc.')) -eq 'amd') 'OBS: a Radeon card comes before the graphics inside a Core Ultra'
 Check ((Get-GpuVendor @('Intel(R) UHD Graphics 770 Intel Corporation', 'NVIDIA GeForce RTX 4070 NVIDIA')) -eq 'nvidia' -and (Get-GpuVendor @('Microsoft Basic Display Adapter (Standard display types)')) -eq 'cpu') 'OBS: NVIDIA first, and no driver means the CPU'
 Check ($ua.Extent.Text -match 'Setup-OBS\.ps1" -Upgrade') 'OBS: a quick update runs the repair'
+# ---- a clock that is years off (empty mainboard battery) is set from the web, a right one is left alone
+. ([scriptblock]::Create((Get-Function $fa 'Repair-Clock')))
+$script:set = $null; $script:web = (Get-Date).AddYears(1)
+function Set-Date($d) { $script:set = $d }
+function Invoke-WebRequest { [pscustomobject]@{ Headers = @{ Date = $script:web.ToUniversalTime().ToString('r', [Globalization.CultureInfo]::InvariantCulture) } } }
+Repair-Clock 6>$null
+Check ($script:set -and [Math]::Abs(($script:set - $script:web).TotalSeconds) -lt 2) 'a clock that is a year off is set right'
+$script:set = $null; $script:web = (Get-Date).AddMinutes(2)
+Repair-Clock 6>$null
+Check (-not $script:set) 'a clock that is right is left alone'
+Remove-Item function:Set-Date, function:Invoke-WebRequest
+
+# ---- setting up without internet always ends, and nothing is dropped
+$fText = $fa.Extent.Text; $lText = $asts['Finish-Later.ps1'].Extent.Text
+$wait = $fa.Find({ param($a) $a -is [System.Management.Automation.Language.WhileStatementAst] -and $a.Condition.Extent.Text -match '-not \$online' }, $true)
+Check ($wait -and $wait.Condition.Extent.Text -match 'noNet' -and $wait.Condition.Extent.Text -match 'TotalMinutes') 'the wait for the internet has a button and a limit'
+Check ($fText -match '-not \$winget -or -not \$online\) \{ \$later\.User = \$true; Save-Later -Everything') 'without internet every app is kept for later'
+$tail = $lText.Substring($lText.IndexOf('# Apps that still aren''t in'))
+$tail = [scriptblock]::Create($tail.Substring(0, $tail.IndexOf('$prob = Join-Path')).Replace('$S\later.json', '$S/later.json').Replace('Unregister-ScheduledTask', '$script:ended = $true; Out-Null #'))
+$S = Join-Path ([IO.Path]::GetTempPath()) 'w11m-later'; New-Item -ItemType Directory -Force $S | Out-Null
+function Invoke-Tail([bool]$haveWinget, $goes, $left) {
+    $script:ended = $false; $online = $true; $winget = if ($haveWinget) { 'winget' }; $appsLeft = @($left)
+    $failed = [System.Collections.Generic.List[string]]::new()
+    $later = [pscustomobject]@{ Apps = @([pscustomobject]@{ Id = 'a.a'; Name = 'A' }, [pscustomobject]@{ Id = 'b.b'; Name = 'B' }); User = $false; Desktop = $true; Goes = $goes }
+    Set-Content "$S\later.json" 'old'
+    . $tail 6>$null
+    if (Test-Path "$S\later.json") { Get-Content "$S\later.json" -Raw | ConvertFrom-Json }
+}
+$env:LOCALAPPDATA = $(if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $S })
+$j = Invoke-Tail $false $null @(); Check (@($j.Apps).Count -eq 2 -and $j.Goes -eq 1 -and -not $script:ended) 'without winget every app waits for the next sign-in'
+$j = Invoke-Tail $true 1 @([pscustomobject]@{ Id = 'b.b'; Name = 'B'; Why = 'code 5' }); Check (@($j.Apps).Count -eq 1 -and $j.Apps[0].Id -eq 'b.b' -and $j.Goes -eq 2) 'only the app that failed is tried again'
+$j = Invoke-Tail $true 2 @([pscustomobject]@{ Id = 'b.b'; Name = 'B'; Why = 'code 5' }); Check (-not $j -and $script:ended) 'after the third go it ends'
+$j = Invoke-Tail $true $null @(); Check (-not $j -and $script:ended) 'and it ends straight away when everything is in'
+
+# ---- a restart waits for apps that ask to save your work
+Check ($fa.Extent.Text -notmatch 'AutoEndTasks|WaitToKill|HungAppTimeout') 'setup leaves the waiting times of a restart alone'
+if ($env:OS -eq 'Windows_NT') {
+    . ([scriptblock]::Create((Get-Function $asts['Tune.ps1'] 'Restore-ShutdownDefaults')))
+    $done = [System.Collections.Generic.List[string]]::new(); $k = 'HKCU:\Software\W11MTest'
+    Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue; New-Item "$k\d", "$k\c" -Force | Out-Null
+    foreach ($n in 'AutoEndTasks=1', 'WaitToKillAppTimeout=2000', 'HungAppTimeout=3000', 'MenuShowDelay=0') { New-ItemProperty "$k\d" -Name $n.Split('=')[0] -Value $n.Split('=')[1] | Out-Null }
+    New-ItemProperty "$k\c" -Name WaitToKillServiceTimeout -Value '2000' | Out-Null
+    Restore-ShutdownDefaults "$k\d" "$k\c"
+    $d = Get-ItemProperty "$k\d"
+    Check ($null -eq $d.AutoEndTasks -and $null -eq $d.WaitToKillAppTimeout -and (Get-ItemProperty "$k\c").WaitToKillServiceTimeout -eq '5000') 'the values setup wrote go back to the defaults'
+    Check ($d.HungAppTimeout -eq '3000' -and $d.MenuShowDelay -eq '0') 'values you chose stay'
+    Restore-ShutdownDefaults "$k\d" "$k\c"; Check ($done.Count -eq 3) 'a second time does nothing'
+    Remove-Item $k -Recurse -Force
+}
 
 # ---- 5. the setup screen
 if ($env:OS -eq 'Windows_NT') {

@@ -19,3 +19,4 @@ Thumbs.db
 rust/*/target/
 /app/bin/
 /app/linux/win11-magic-cli
+app/source/ntfs-template.h
