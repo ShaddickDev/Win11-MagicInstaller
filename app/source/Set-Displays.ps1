@@ -169,7 +169,8 @@ if ($Capture) {
 if ($screens.Count -eq 0) { Log 'No displays found'; exit 0 }
 $gpu = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name)
 Log "graphics: $($gpu -join ', ')"
-foreach ($s in $screens) { Log "found  $s ($($s.Maker) $($s.Product))" }
+# ($sc, not $s: PowerShell ignores case, so $s would overwrite the $S folder above)
+foreach ($sc in $screens) { Log "found  $sc ($($sc.Maker) $($sc.Product))" }
 
 # ---- the arrangement saved from the PC the stick was built on
 $want = @(); if ($Prof -and $Prof.displays) { $want = @($Prof.displays) }
@@ -259,7 +260,7 @@ if ($pairs.Count) {
     else { Log "set in a row: $(@($row | ForEach-Object { "$($_.Name) $($_.Best.dmPelsWidth)x$($_.Best.dmPelsHeight)@$($_.Best.dmDisplayFrequency)" }) -join ' | '), main $($mainScreen.Name)$(if (-not $Main) { ' (the best screen)' })" }
 }
 $now = [Displays]::List()
-foreach ($s in $now) { Log "now    $s" }
+foreach ($sc in $now) { Log "now    $sc" }
 
 # komorebi's animations run at the fastest screen's refresh rate
 $hz = ($now | ForEach-Object { $_.Current.dmDisplayFrequency } | Measure-Object -Maximum).Maximum

@@ -93,10 +93,10 @@ try {
     try { & "$S\Set-Weather.ps1" | Out-Host } catch { }   # weather shown only when a key is set
     Write-Host 'Desktop settings copied.'
 
-    # Your theme again (recolours the new komorebi/bar files). Spotify is left alone.
+    # Your theme again (recolours the new komorebi/bar files). Your wallpaper and Spotify are left alone.
     $theme = (Get-Content "$cfg\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
     if (-not $theme) { $theme = 'nord' }
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$S\Set-Theme.ps1" $theme.Trim() -NoSpotify | Out-Host
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$S\Set-Theme.ps1" $theme.Trim() -KeepWallpaper -NoSpotify | Out-Host
 
     # Privacy and speed settings
     try { & "$S\Tune.ps1" | Out-Host } catch { $problems.Add("Tune: $_") }
@@ -108,12 +108,20 @@ try {
     function Link([string]$name, [string]$target, [string]$arguments) {
         $l = $wsh.CreateShortcut((Join-Path $startup "$name.lnk")); $l.TargetPath = $target; $l.Arguments = $arguments; $l.WindowStyle = 7; $l.Save()
     }
+    # The built-in window manager replaces komorebi and whkd (same choice as Set-Autostart.ps1)
+    $wmExe = Join-Path $S 'Win11 Magic Install WM.exe'
+    $engFile = Join-Path $themeState 'wm-engine'
+    $wmEngine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
+    if (-not $wmEngine) { $wmEngine = if (Test-Path -LiteralPath $wmExe) { 'rust' } else { 'komorebi' } }
+    $rustWm = $wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)
     $komorebic = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
     if (-not $komorebic) { $komorebic = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
     $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
     if (-not $whkd) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
-    if (Test-Path $komorebic) { Link 'komorebi' 'conhost.exe' "--headless `"$komorebic`" start" } else { $problems.Add('komorebi is not installed: use Run setup again') }
-    if (Test-Path $whkd) { Link 'whkd' 'conhost.exe' "--headless `"$whkd`"" } else { $problems.Add('whkd is not installed: use Run setup again') }
+    if ($rustWm) { }   # neither is needed, and their sign-in links would start a second window manager
+    elseif (Test-Path $komorebic) { Link 'komorebi' 'conhost.exe' "--headless `"$komorebic`" start" } else { $problems.Add('komorebi is not installed: use Run setup again') }
+    if ($rustWm) { }
+    elseif (Test-Path $whkd) { Link 'whkd' 'conhost.exe' "--headless `"$whkd`"" } else { $problems.Add('whkd is not installed: use Run setup again') }
     # Theme picker for the bar's palette button and the Control Center "Theme" button: dropdown under the icon when built
     New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
     $l = $wsh.CreateShortcut('C:\ProgramData\CustomDesktop\Theme.lnk')
@@ -160,14 +168,10 @@ try {
 
     # ---------------------------------------------------------------- restart the desktop helpers
     Write-Host 'Restarting the desktop helpers...'
-    $wmExe = Join-Path $S 'Win11 Magic Install WM.exe'
-    $engFile = Join-Path $themeState 'wm-engine'
-    $wmEngine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
-    if (-not $wmEngine) { $wmEngine = if (Test-Path -LiteralPath $wmExe) { 'rust' } else { 'komorebi' } }
 
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match 'Notify-Bar\.ps1|Desktop-Shell\.ps1' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+    if ($rustWm) {
         Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         try { Disable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
         if (-not (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
@@ -219,7 +223,7 @@ try {
         if ($yasbc -and (Get-Process yasb -ErrorAction SilentlyContinue)) { & $yasbc reload 2>$null | Out-Null }
         else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { & "$S\Launch-AsUser.ps1" -Target $l } }
     }
-    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+    if ($rustWm) {
         for ($i = 0; $i -lt 16 -and -not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
         if (-not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) { $problems.Add('Win11 Magic Install WM did not start') }
     } else {

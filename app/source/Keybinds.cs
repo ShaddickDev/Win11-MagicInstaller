@@ -26,7 +26,8 @@ static class KeybindsApp
         string dir = Path.GetDirectoryName(Application.ExecutablePath);
         if (args.Length > 0 && (args[0] == "--print" || args[0] == "-p"))
         {
-            Console.OutputEncoding = Encoding.UTF8;
+            // not Console.OutputEncoding: that throws in a program without a console window, like this one
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
             foreach (KeyRow r in KeybindParser.Load(dir))
                 Console.WriteLine(string.Format("{0,-14}  {1,-28}  {2}", r.Section, r.Keys, r.Desc));
             return;
@@ -161,8 +162,18 @@ static class KeybindParser
         return string.Join("+", toks.ToArray());
     }
 
+    // The built-in window manager when it's the one running (it takes the same commands as komorebic), else null
+    public static string RustWm(string scriptsDir)
+    {
+        Process[] running = Process.GetProcessesByName("Win11 Magic Install WM");
+        foreach (Process p in running) p.Dispose();
+        string exe = Path.Combine(scriptsDir, "Win11 Magic Install WM.exe");
+        return running.Length > 0 && File.Exists(exe) ? exe : null;
+    }
+
     public static List<KeyRow> Load(string scriptsDir)
     {
+        bool rust = RustWm(scriptsDir) != null;
         List<KeyRow> all = new List<KeyRow>();
         HashSet<string> seenDesc = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         HashSet<string> seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -222,6 +233,9 @@ static class KeybindParser
                     rest = rest.Substring(0, hash).Trim();
                 }
 
+                // komorebi features the built-in window manager doesn't have
+                if (rust && Regex.IsMatch(rest, "^komorebic\\s+(stack|unstack|cycle-stack|cycle-move-workspace-to-monitor)\\b")) continue;
+
                 string pretty = PrettyKeys(keyPart);
                 string desc = Describe(rest, note);
 
@@ -248,6 +262,7 @@ static class KeybindParser
             }
         }
 
+        if (rust) return all;      // the mouse keys below need Desktop-Shell, which only runs beside komorebi
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Left-drag", "Move window (drop on another tile to swap)", "");
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Right-drag", "Resize window from nearest edge or corner", "");
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Scroll", "Next / previous workspace", "");
@@ -267,6 +282,7 @@ class KeybindsForm : Form
     Color bg = Color.FromArgb(46, 52, 64), fg = Color.FromArgb(216, 222, 233), ac = Color.FromArgb(136, 192, 208);
     Color sel, muted, lineCol;
     readonly List<KeyRow> all;
+    readonly string scripts;
     List<KeyRow> shown;
     int index, top;
     const int Rows = 12;
@@ -277,6 +293,7 @@ class KeybindsForm : Form
 
     public KeybindsForm(string scriptsDir, EventWaitHandle closeEv)
     {
+        scripts = scriptsDir;
         LoadTheme(Path.Combine(scriptsDir, "themes.json"));
         sel = Mix(bg, fg, 0.08);
         muted = Mix(bg, fg, 0.45);
@@ -468,7 +485,13 @@ class KeybindsForm : Form
         {
             if (r.IsShellBuiltIn)
             {
-                Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + r.Command + "\"") { UseShellExecute = false, CreateNoWindow = true });
+                // "C:\path\tool.exe" arguments
+                int end = r.Command.IndexOf('"', 1);
+                Process.Start(new ProcessStartInfo(r.Command.Substring(1, end - 1), r.Command.Substring(end + 1).Trim()) { UseShellExecute = false });
+            }
+            else if (r.Command.StartsWith("komorebic ", StringComparison.OrdinalIgnoreCase) && KeybindParser.RustWm(scripts) != null)
+            {
+                Process.Start(new ProcessStartInfo(KeybindParser.RustWm(scripts), "cmd " + r.Command.Substring(10).Trim()) { UseShellExecute = false, CreateNoWindow = true });
             }
             else
             {

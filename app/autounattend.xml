@@ -4735,10 +4735,10 @@ try {
     try { &amp; "$S\Set-Weather.ps1" | Out-Host } catch { }   # weather shown only when a key is set
     Write-Host 'Desktop settings copied.'
 
-    # Your theme again (recolours the new komorebi/bar files). Spotify is left alone.
+    # Your theme again (recolours the new komorebi/bar files). Your wallpaper and Spotify are left alone.
     $theme = (Get-Content "$cfg\desktop-theme\current-theme" -ErrorAction SilentlyContinue | Select-Object -First 1)
     if (-not $theme) { $theme = 'nord' }
-    &amp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$S\Set-Theme.ps1" $theme.Trim() -NoSpotify | Out-Host
+    &amp; powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$S\Set-Theme.ps1" $theme.Trim() -KeepWallpaper -NoSpotify | Out-Host
 
     # Privacy and speed settings
     try { &amp; "$S\Tune.ps1" | Out-Host } catch { $problems.Add("Tune: $_") }
@@ -4750,12 +4750,20 @@ try {
     function Link([string]$name, [string]$target, [string]$arguments) {
         $l = $wsh.CreateShortcut((Join-Path $startup "$name.lnk")); $l.TargetPath = $target; $l.Arguments = $arguments; $l.WindowStyle = 7; $l.Save()
     }
+    # The built-in window manager replaces komorebi and whkd (same choice as Set-Autostart.ps1)
+    $wmExe = Join-Path $S 'Win11 Magic Install WM.exe'
+    $engFile = Join-Path $themeState 'wm-engine'
+    $wmEngine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
+    if (-not $wmEngine) { $wmEngine = if (Test-Path -LiteralPath $wmExe) { 'rust' } else { 'komorebi' } }
+    $rustWm = $wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)
     $komorebic = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
     if (-not $komorebic) { $komorebic = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
     $whkd = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
     if (-not $whkd) { $whkd = "$env:ProgramFiles\whkd\bin\whkd.exe" }
-    if (Test-Path $komorebic) { Link 'komorebi' 'conhost.exe' "--headless `"$komorebic`" start" } else { $problems.Add('komorebi is not installed: use Run setup again') }
-    if (Test-Path $whkd) { Link 'whkd' 'conhost.exe' "--headless `"$whkd`"" } else { $problems.Add('whkd is not installed: use Run setup again') }
+    if ($rustWm) { }   # neither is needed, and their sign-in links would start a second window manager
+    elseif (Test-Path $komorebic) { Link 'komorebi' 'conhost.exe' "--headless `"$komorebic`" start" } else { $problems.Add('komorebi is not installed: use Run setup again') }
+    if ($rustWm) { }
+    elseif (Test-Path $whkd) { Link 'whkd' 'conhost.exe' "--headless `"$whkd`"" } else { $problems.Add('whkd is not installed: use Run setup again') }
     # Theme picker for the bar's palette button and the Control Center "Theme" button: dropdown under the icon when built
     New-Item -ItemType Directory -Force -Path 'C:\ProgramData\CustomDesktop' | Out-Null
     $l = $wsh.CreateShortcut('C:\ProgramData\CustomDesktop\Theme.lnk')
@@ -4802,14 +4810,10 @@ try {
 
     # ---------------------------------------------------------------- restart the desktop helpers
     Write-Host 'Restarting the desktop helpers...'
-    $wmExe = Join-Path $S 'Win11 Magic Install WM.exe'
-    $engFile = Join-Path $themeState 'wm-engine'
-    $wmEngine = if (Test-Path -LiteralPath $engFile) { ([IO.File]::ReadAllText($engFile)).Trim().ToLowerInvariant() } else { '' }
-    if (-not $wmEngine) { $wmEngine = if (Test-Path -LiteralPath $wmExe) { 'rust' } else { 'komorebi' } }
 
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match 'Notify-Bar\.ps1|Desktop-Shell\.ps1' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+    if ($rustWm) {
         Get-Process komorebi, whkd -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         try { Disable-ScheduledTask -TaskPath '\Custom\' -TaskName 'DesktopShell' -ErrorAction SilentlyContinue | Out-Null } catch { }
         if (-not (Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) {
@@ -4861,7 +4865,7 @@ try {
         if ($yasbc -and (Get-Process yasb -ErrorAction SilentlyContinue)) { &amp; $yasbc reload 2&gt;$null | Out-Null }
         else { $l = Join-Path $startup 'yasb.lnk'; if (Test-Path $l) { &amp; "$S\Launch-AsUser.ps1" -Target $l } }
     }
-    if ($wmEngine -eq 'rust' -and (Test-Path -LiteralPath $wmExe)) {
+    if ($rustWm) {
         for ($i = 0; $i -lt 16 -and -not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
         if (-not (Get-Process 'Win11 Magic Install WM' -ErrorAction SilentlyContinue)) { $problems.Add('Win11 Magic Install WM did not start') }
     } else {
@@ -5019,7 +5023,8 @@ static class KeybindsApp
         string dir = Path.GetDirectoryName(Application.ExecutablePath);
         if (args.Length &gt; 0 &amp;&amp; (args[0] == "--print" || args[0] == "-p"))
         {
-            Console.OutputEncoding = Encoding.UTF8;
+            // not Console.OutputEncoding: that throws in a program without a console window, like this one
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
             foreach (KeyRow r in KeybindParser.Load(dir))
                 Console.WriteLine(string.Format("{0,-14}  {1,-28}  {2}", r.Section, r.Keys, r.Desc));
             return;
@@ -5154,8 +5159,18 @@ static class KeybindParser
         return string.Join("+", toks.ToArray());
     }
 
+    // The built-in window manager when it's the one running (it takes the same commands as komorebic), else null
+    public static string RustWm(string scriptsDir)
+    {
+        Process[] running = Process.GetProcessesByName("Win11 Magic Install WM");
+        foreach (Process p in running) p.Dispose();
+        string exe = Path.Combine(scriptsDir, "Win11 Magic Install WM.exe");
+        return running.Length &gt; 0 &amp;&amp; File.Exists(exe) ? exe : null;
+    }
+
     public static List&lt;KeyRow&gt; Load(string scriptsDir)
     {
+        bool rust = RustWm(scriptsDir) != null;
         List&lt;KeyRow&gt; all = new List&lt;KeyRow&gt;();
         HashSet&lt;string&gt; seenDesc = new HashSet&lt;string&gt;(StringComparer.OrdinalIgnoreCase);
         HashSet&lt;string&gt; seenKeys = new HashSet&lt;string&gt;(StringComparer.OrdinalIgnoreCase);
@@ -5215,6 +5230,9 @@ static class KeybindParser
                     rest = rest.Substring(0, hash).Trim();
                 }
 
+                // komorebi features the built-in window manager doesn't have
+                if (rust &amp;&amp; Regex.IsMatch(rest, "^komorebic\\s+(stack|unstack|cycle-stack|cycle-move-workspace-to-monitor)\\b")) continue;
+
                 string pretty = PrettyKeys(keyPart);
                 string desc = Describe(rest, note);
 
@@ -5241,6 +5259,7 @@ static class KeybindParser
             }
         }
 
+        if (rust) return all;      // the mouse keys below need Desktop-Shell, which only runs beside komorebi
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Left-drag", "Move window (drop on another tile to swap)", "");
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Right-drag", "Resize window from nearest edge or corner", "");
         AddBuiltIn(all, seenDesc, seenKeys, "Mouse", "Super + Scroll", "Next / previous workspace", "");
@@ -5260,6 +5279,7 @@ class KeybindsForm : Form
     Color bg = Color.FromArgb(46, 52, 64), fg = Color.FromArgb(216, 222, 233), ac = Color.FromArgb(136, 192, 208);
     Color sel, muted, lineCol;
     readonly List&lt;KeyRow&gt; all;
+    readonly string scripts;
     List&lt;KeyRow&gt; shown;
     int index, top;
     const int Rows = 12;
@@ -5270,6 +5290,7 @@ class KeybindsForm : Form
 
     public KeybindsForm(string scriptsDir, EventWaitHandle closeEv)
     {
+        scripts = scriptsDir;
         LoadTheme(Path.Combine(scriptsDir, "themes.json"));
         sel = Mix(bg, fg, 0.08);
         muted = Mix(bg, fg, 0.45);
@@ -5461,7 +5482,13 @@ class KeybindsForm : Form
         {
             if (r.IsShellBuiltIn)
             {
-                Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + r.Command + "\"") { UseShellExecute = false, CreateNoWindow = true });
+                // "C:\path\tool.exe" arguments
+                int end = r.Command.IndexOf('"', 1);
+                Process.Start(new ProcessStartInfo(r.Command.Substring(1, end - 1), r.Command.Substring(end + 1).Trim()) { UseShellExecute = false });
+            }
+            else if (r.Command.StartsWith("komorebic ", StringComparison.OrdinalIgnoreCase) &amp;&amp; KeybindParser.RustWm(scripts) != null)
+            {
+                Process.Start(new ProcessStartInfo(KeybindParser.RustWm(scripts), "cmd " + r.Command.Substring(10).Trim()) { UseShellExecute = false, CreateNoWindow = true });
             }
             else
             {
@@ -16771,7 +16798,8 @@ if ($Capture) {
 if ($screens.Count -eq 0) { Log 'No displays found'; exit 0 }
 $gpu = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name)
 Log "graphics: $($gpu -join ', ')"
-foreach ($s in $screens) { Log "found  $s ($($s.Maker) $($s.Product))" }
+# ($sc, not $s: PowerShell ignores case, so $s would overwrite the $S folder above)
+foreach ($sc in $screens) { Log "found  $sc ($($sc.Maker) $($sc.Product))" }
 
 # ---- the arrangement saved from the PC the stick was built on
 $want = @(); if ($Prof -and $Prof.displays) { $want = @($Prof.displays) }
@@ -16861,7 +16889,7 @@ if ($pairs.Count) {
     else { Log "set in a row: $(@($row | ForEach-Object { "$($_.Name) $($_.Best.dmPelsWidth)x$($_.Best.dmPelsHeight)@$($_.Best.dmDisplayFrequency)" }) -join ' | '), main $($mainScreen.Name)$(if (-not $Main) { ' (the best screen)' })" }
 }
 $now = [Displays]::List()
-foreach ($s in $now) { Log "now    $s" }
+foreach ($sc in $now) { Log "now    $sc" }
 
 # komorebi's animations run at the fastest screen's refresh rate
 $hz = ($now | ForEach-Object { $_.Current.dmDisplayFrequency } | Measure-Object -Maximum).Maximum
@@ -20974,8 +21002,11 @@ if ($online -and $intelGpu) {
         } catch { }
         if (-not $url) { $url = 'https://downloadmirror.intel.com/932273/gfx_win_101.9175.exe' }   # known-good fallback (Nov 2026)
         $gfx = Join-Path $env:TEMP ([IO.Path]::GetFileName($url))
-        try { Invoke-WebRequest -UseBasicParsing -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -Uri $url -OutFile $gfx }
-        catch { return [pscustomobject]@{ Url = $url; Result = "download failed: $($_.Exception.Message)" } }
+        try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1800 -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -Uri $url -OutFile $gfx }
+        catch {
+            Remove-Item $gfx -Force -ErrorAction SilentlyContinue
+            return [pscustomobject]@{ Url = $url; Result = "download failed: $($_.Exception.Message)"; NoDownload = $true }
+        }
         # Installs straight away, alongside the apps, instead of waiting for its turn
         $sig = Get-AuthenticodeSignature $gfx
         if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Intel Corporation') {
@@ -21010,7 +21041,7 @@ if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-S
             try {
                 $dir = Join-Path $env:TEMP 'msicenter'; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
                 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-                Invoke-WebRequest -UseBasicParsing -UserAgent $ua -Uri 'https://download-2.msi.com/uti_exe/desktop/MSI-Center.zip' -OutFile "$dir\mc.zip"
+                Invoke-WebRequest -UseBasicParsing -TimeoutSec 900 -UserAgent $ua -Uri 'https://download-2.msi.com/uti_exe/desktop/MSI-Center.zip' -OutFile "$dir\mc.zip"
                 Expand-Archive "$dir\mc.zip" "$dir\x" -Force
                 $exe = Get-ChildItem "$dir\x" -Recurse -Filter '*.exe' | Sort-Object Length -Descending | Select-Object -First 1
                 if (-not $exe) { $out.Add('MSI Center: the download had no installer') }
@@ -21033,11 +21064,14 @@ if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-S
                     Sort-Object { [version]([regex]::Match($_, '_(\d+\.\d+\.\d+(\.\d+)?)\.exe').Groups[1].Value) } -Descending | Select-Object -First 1
                 if (-not $url) { throw 'no download link on the AMD page' }
                 $f = Join-Path $env:TEMP ([IO.Path]::GetFileName($url))
-                Invoke-WebRequest -UseBasicParsing -UserAgent $ua -Headers @{ Referer = 'https://www.amd.com/' } -Uri $url -OutFile $f
+                Invoke-WebRequest -UseBasicParsing -TimeoutSec 900 -UserAgent $ua -Headers @{ Referer = 'https://www.amd.com/' } -Uri $url -OutFile $f
                 if (-not (Signed $f 'Advanced Micro Devices')) { $out.Add('AMD chipset driver: NOT installed, the download was not signed by AMD') }
                 else {
                     $p = Start-Process $f -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
-                    if ($p.ExitCode -notin 0, 3010, 1641) { $out.Add("AMD chipset driver: installer exit code $($p.ExitCode)") }
+                    # It can also end with 2 after installing fine: then it only counts as a problem if Windows doesn't list it
+                    $in = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+                        Where-Object { $_.DisplayName -like 'AMD*Chipset*Software*' }
+                    if ($p.ExitCode -notin 0, 3010, 1641 -and -not ($p.ExitCode -eq 2 -and $in)) { $out.Add("AMD chipset driver: installer exit code $($p.ExitCode)") }
                 }
                 Remove-Item $f -Force -ErrorAction SilentlyContinue
             } catch { $out.Add("AMD chipset driver from amd.com skipped ($($_.Exception.Message)); Windows Update's version is used") }
@@ -21309,7 +21343,10 @@ if ($intelJob) {
     try {
         $dl = Receive-Job $intelJob -Wait -AutoRemoveJob -ErrorAction Stop | Select-Object -Last 1
         if (-not $dl) { throw 'download did not finish' }
-        if ($dl.Result -ne 'ok') { $failed.Add("Intel graphics driver: $($dl.Result)") }
+        # Intel's site sometimes refuses the download (403). Not a problem when Windows Update has put Intel's driver in
+        $wuDriver = $dl.NoDownload -and (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'Intel' -and $_.Name -notmatch 'Basic' -and $_.DriverVersion })
+        if ($wuDriver) { Write-Host "Intel graphics driver: $($dl.Result); using the one from Windows Update" }
+        elseif ($dl.Result -ne 'ok') { $failed.Add("Intel graphics driver: $($dl.Result)") }
         else { &amp; "$S\Set-Displays.ps1" }   # a new driver can reset refresh rates: set them again
     } catch { $failed.Add("Intel graphics driver: $_ (get it from intel.com &gt; Intel Arc &amp; Iris Xe Graphics)") }
 }
@@ -22861,9 +22898,6 @@ widgets:
           button_menu_icon: "\ue76c"
       callbacks:
         on_left: "toggle_menu"
-      keybindings:
-        - keys: "win+a"
-          action: "toggle_menu"
   audio_visualizer:
     type: "yasb.audio_visualizer.AudioVisualizerWidget"
     options:
@@ -25483,9 +25517,6 @@ widgets:
           button_menu_icon: "\ue76c"
       callbacks:
         on_left: "toggle_menu"
-      keybindings:
-        - keys: "win+a"
-          action: "toggle_menu"
   audio_visualizer:
     type: "yasb.audio_visualizer.AudioVisualizerWidget"
     options:
@@ -28173,9 +28204,6 @@ widgets:
           button_menu_icon: "\ue76c"
       callbacks:
         on_left: "toggle_menu"
-      keybindings:
-        - keys: "win+a"
-          action: "toggle_menu"
   audio_visualizer:
     type: "yasb.audio_visualizer.AudioVisualizerWidget"
     options:
@@ -30867,9 +30895,6 @@ widgets:
           button_menu_icon: "\ue76c"
       callbacks:
         on_left: "toggle_menu"
-      keybindings:
-        - keys: "win+a"
-          action: "toggle_menu"
   audio_visualizer:
     type: "yasb.audio_visualizer.AudioVisualizerWidget"
     options:
@@ -33560,9 +33585,6 @@ widgets:
           button_menu_icon: "\ue76c"
       callbacks:
         on_left: "toggle_menu"
-      keybindings:
-        - keys: "win+a"
-          action: "toggle_menu"
   audio_visualizer:
     type: "yasb.audio_visualizer.AudioVisualizerWidget"
     options:
@@ -36256,9 +36278,6 @@ widgets:
           button_menu_icon: "\ue76c"
       callbacks:
         on_left: "toggle_menu"
-      keybindings:
-        - keys: "win+a"
-          action: "toggle_menu"
   audio_visualizer:
     type: "yasb.audio_visualizer.AudioVisualizerWidget"
     options:
@@ -38898,9 +38917,6 @@ widgets:
           button_menu_icon: "\ue76c"
       callbacks:
         on_left: "toggle_menu"
-      keybindings:
-        - keys: "win+a"
-          action: "toggle_menu"
   audio_visualizer:
     type: "yasb.audio_visualizer.AudioVisualizerWidget"
     options:

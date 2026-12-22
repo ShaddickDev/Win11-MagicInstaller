@@ -20,6 +20,14 @@ function Get-Ast([string]$file) {
 $asts = @{}
 foreach ($f in Get-ChildItem $src -Filter *.ps1) { $asts[$f.Name] = Get-Ast $f.FullName }
 
+# PowerShell ignores case: a $s in a script that keeps its folder in $S changes the folder
+$clash = foreach ($n in $asts.Keys) {
+    $vars = @($asts[$n].FindAll({ param($a) $a -is [System.Management.Automation.Language.AssignmentStatementAst] }, $false) | ForEach-Object { "$($_.Left)" }) +
+        @($asts[$n].FindAll({ param($a) $a -is [System.Management.Automation.Language.ForEachStatementAst] }, $false) | ForEach-Object { "$($_.Variable)" })
+    if ($vars -ccontains '$S' -and $vars -ccontains '$s') { $n }
+}
+Check (-not $clash) "no script overwrites its own folder variable $clash"
+
 # ---- 2. app retries
 $fl = $asts['Finish-Later.ps1']
 foreach ($n in 'Test-NetworkCode', 'Install-Apps') {

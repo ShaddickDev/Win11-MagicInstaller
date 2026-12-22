@@ -94,8 +94,11 @@ if ($online -and $intelGpu) {
         } catch { }
         if (-not $url) { $url = 'https://downloadmirror.intel.com/932273/gfx_win_101.9175.exe' }   # known-good fallback (Nov 2026)
         $gfx = Join-Path $env:TEMP ([IO.Path]::GetFileName($url))
-        try { Invoke-WebRequest -UseBasicParsing -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -Uri $url -OutFile $gfx }
-        catch { return [pscustomobject]@{ Url = $url; Result = "download failed: $($_.Exception.Message)" } }
+        try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1800 -UserAgent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' -Uri $url -OutFile $gfx }
+        catch {
+            Remove-Item $gfx -Force -ErrorAction SilentlyContinue
+            return [pscustomobject]@{ Url = $url; Result = "download failed: $($_.Exception.Message)"; NoDownload = $true }
+        }
         # Installs straight away, alongside the apps, instead of waiting for its turn
         $sig = Get-AuthenticodeSignature $gfx
         if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Intel Corporation') {
@@ -130,7 +133,7 @@ if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-S
             try {
                 $dir = Join-Path $env:TEMP 'msicenter'; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
                 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-                Invoke-WebRequest -UseBasicParsing -UserAgent $ua -Uri 'https://download-2.msi.com/uti_exe/desktop/MSI-Center.zip' -OutFile "$dir\mc.zip"
+                Invoke-WebRequest -UseBasicParsing -TimeoutSec 900 -UserAgent $ua -Uri 'https://download-2.msi.com/uti_exe/desktop/MSI-Center.zip' -OutFile "$dir\mc.zip"
                 Expand-Archive "$dir\mc.zip" "$dir\x" -Force
                 $exe = Get-ChildItem "$dir\x" -Recurse -Filter '*.exe' | Sort-Object Length -Descending | Select-Object -First 1
                 if (-not $exe) { $out.Add('MSI Center: the download had no installer') }
@@ -153,11 +156,14 @@ if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-S
                     Sort-Object { [version]([regex]::Match($_, '_(\d+\.\d+\.\d+(\.\d+)?)\.exe').Groups[1].Value) } -Descending | Select-Object -First 1
                 if (-not $url) { throw 'no download link on the AMD page' }
                 $f = Join-Path $env:TEMP ([IO.Path]::GetFileName($url))
-                Invoke-WebRequest -UseBasicParsing -UserAgent $ua -Headers @{ Referer = 'https://www.amd.com/' } -Uri $url -OutFile $f
+                Invoke-WebRequest -UseBasicParsing -TimeoutSec 900 -UserAgent $ua -Headers @{ Referer = 'https://www.amd.com/' } -Uri $url -OutFile $f
                 if (-not (Signed $f 'Advanced Micro Devices')) { $out.Add('AMD chipset driver: NOT installed, the download was not signed by AMD') }
                 else {
                     $p = Start-Process $f -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
-                    if ($p.ExitCode -notin 0, 3010, 1641) { $out.Add("AMD chipset driver: installer exit code $($p.ExitCode)") }
+                    # It can also end with 2 after installing fine: then it only counts as a problem if Windows doesn't list it
+                    $in = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+                        Where-Object { $_.DisplayName -like 'AMD*Chipset*Software*' }
+                    if ($p.ExitCode -notin 0, 3010, 1641 -and -not ($p.ExitCode -eq 2 -and $in)) { $out.Add("AMD chipset driver: installer exit code $($p.ExitCode)") }
                 }
                 Remove-Item $f -Force -ErrorAction SilentlyContinue
             } catch { $out.Add("AMD chipset driver from amd.com skipped ($($_.Exception.Message)); Windows Update's version is used") }
@@ -429,7 +435,10 @@ if ($intelJob) {
     try {
         $dl = Receive-Job $intelJob -Wait -AutoRemoveJob -ErrorAction Stop | Select-Object -Last 1
         if (-not $dl) { throw 'download did not finish' }
-        if ($dl.Result -ne 'ok') { $failed.Add("Intel graphics driver: $($dl.Result)") }
+        # Intel's site sometimes refuses the download (403). Not a problem when Windows Update has put Intel's driver in
+        $wuDriver = $dl.NoDownload -and (Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'Intel' -and $_.Name -notmatch 'Basic' -and $_.DriverVersion })
+        if ($wuDriver) { Write-Host "Intel graphics driver: $($dl.Result); using the one from Windows Update" }
+        elseif ($dl.Result -ne 'ok') { $failed.Add("Intel graphics driver: $($dl.Result)") }
         else { & "$S\Set-Displays.ps1" }   # a new driver can reset refresh rates: set them again
     } catch { $failed.Add("Intel graphics driver: $_ (get it from intel.com > Intel Arc & Iris Xe Graphics)") }
 }

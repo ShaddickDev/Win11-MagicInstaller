@@ -751,9 +751,6 @@ widgets:
           button_menu_icon: "\ue76c"
       callbacks:
         on_left: "toggle_menu"
-      keybindings:
-        - keys: "win+a"
-          action: "toggle_menu"
   audio_visualizer:
     type: "yasb.audio_visualizer.AudioVisualizerWidget"
     options:

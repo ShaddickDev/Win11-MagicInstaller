@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.9.14 — Quick Updates and Shortcuts That Fit the Built-in Window Manager
+
+- **Shortcuts list (`Keybinds.cs`):** picking a tiling shortcut sends it to the built-in window manager when that's the one running. It used to call komorebi, and nothing happened. Shortcuts that window manager doesn't have are hidden, and tools open directly instead of through cmd. `--print` no longer crashes without a console window.
+- **Quick update (`Apply-Update.ps1`):** keeps your wallpaper instead of picking a random one. With the built-in window manager it no longer adds komorebi and whkd to sign-in, or reports them as missing.
+- **Displays (`Set-Displays.ps1`):** the sign-in check counts its runs again, so it stops after ten. A variable clash sent the count to a path that doesn't exist. A new test checks every script for this.
+- **Super+A:** the YASB bars no longer try to claim it; it opens Quick Settings.
+- **Drivers (`Finish-Later.ps1`):** driver downloads have a time limit. A refused Intel download isn't reported when Windows already has an Intel graphics driver, and AMD's exit code 2 isn't when its chipset software is installed.
+
 ## 2.9.13 — A Better-Looking Native Bar, With a Visualiser
 
 - **New look (`Bar.cs`):** rounded groups, a centred clock, the icon of the active window, and quieter colours for everything you only need now and then.
