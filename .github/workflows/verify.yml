@@ -84,6 +84,10 @@ jobs:
       - name: Run the native bar and the SignalRGB sync
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-bar-and-lights.ps1
+      - name: Use the screenshot tool
+        if: always()
+        shell: cmd
+        run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts\test-capture.ps1
 
   verify-windows-rust:
     runs-on: windows-latest

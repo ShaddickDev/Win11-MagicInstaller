@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.9.11 — Screenshots Without the Error Window
+
+- **No more "Starting a second message loop" error (`Capture.cs`):** picking a region, a colour or text took the screenshot and then stopped with a .NET error instead of showing the "copied" pop-up. Until that error was closed, new region, colour and text captures did nothing.
+- **The next screenshot can start straight away**, while the pop-up from the last one still shows.
+- **New test:** `scripts/test-capture.ps1` uses the screenshot tool with the mouse on Windows.
+
 ## 2.9.10 — A Calmer Native Bar, and Lights That Follow the Theme
 
 - **The native bar no longer blinks (`Bar.cs`):** every theme or wallpaper change took the bar away and put it back, so all windows jumped. It now recolours in place, and changing the edge moves it without a restart.

@@ -186,6 +186,7 @@ static class CaptureProgram
         }
 
         // Prevent stacking two interactive overlays at once
+        ToastForm result = null;
         bool fresh;
         using (Mutex m = new Mutex(true, "Local\\Win11MagicCaptureOverlay", out fresh))
         {
@@ -229,8 +230,12 @@ static class CaptureProgram
             using (CaptureOverlayForm overlay = new CaptureOverlayForm(frozen, vs, theme, mode))
             {
                 Application.Run(overlay);
+                result = overlay.Result;
             }
         }
+        // Only now: a second message loop inside the overlay's own one is not allowed. The lock is free again too, so
+        // the next screenshot doesn't have to wait for this pop-up to go away.
+        if (result != null) using (result) Application.Run(result);
     }
 
     public static void SpawnPin(Bitmap bmp)
@@ -404,6 +409,9 @@ sealed class CaptureOverlayForm : Form
     string _hoverBtn = null;
     string _toastMsg = null;
 
+    // The "copied" pop-up, shown by Main once this window has closed
+    public ToastForm Result;
+
     readonly Font _fUi;
     readonly Font _fUiBold;
     readonly Font _fMono;
@@ -544,12 +552,11 @@ sealed class CaptureOverlayForm : Form
             Color c = SamplePixel(e.Location);
             string hex = string.Format("#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B);
             CaptureProgram.CopyTextSafe(hex);
-            Hide();
             using (Bitmap swatch = new Bitmap(44, 44))
             using (Graphics g = Graphics.FromImage(swatch))
             {
                 g.Clear(c);
-                CaptureProgram.ShowToast(_t, swatch, "Color copied: " + hex, string.Format("rgb({0}, {1}, {2})", c.R, c.G, c.B), null);
+                Result = new ToastForm(_t, swatch, "Color copied: " + hex, string.Format("rgb({0}, {1}, {2})", c.R, c.G, c.B), null);
             }
             Close();
             return;
@@ -797,11 +804,10 @@ sealed class CaptureOverlayForm : Form
             if (bmp == null) { Close(); return; }
             CaptureProgram.CopyBitmapSafe(bmp);
             string saved = CaptureProgram.SavePng(bmp, "Screenshot");
-            Hide();
             if (showToast)
-                CaptureProgram.ShowToast(_t, bmp, "Screenshot copied & saved", Path.GetFileName(saved), saved);
+                Result = new ToastForm(_t, bmp, "Screenshot copied & saved", Path.GetFileName(saved), saved);
             else
-                CaptureProgram.ShowToast(_t, bmp, "Saved PNG & copied", saved, saved);
+                Result = new ToastForm(_t, bmp, "Saved PNG & copied", saved, saved);
         }
         Close();
     }
@@ -827,16 +833,15 @@ sealed class CaptureOverlayForm : Form
         using (Bitmap bmp = RenderFinalCrop())
         {
             string text = CaptureProgram.RunWindowsOcr(bmp);
-            Hide();
             if (!string.IsNullOrEmpty(text))
             {
                 CaptureProgram.CopyTextSafe(text);
                 string preview = text.Length > 70 ? text.Substring(0, 70) + "..." : text;
-                CaptureProgram.ShowToast(_t, bmp, "OCR text copied (" + text.Length + " chars)", preview.Replace("\r\n", " "), null);
+                Result = new ToastForm(_t, bmp, "OCR text copied (" + text.Length + " chars)", preview.Replace("\r\n", " "), null);
             }
             else
             {
-                CaptureProgram.ShowToast(_t, bmp, "OCR found no text", "Try selecting a sharper text region", null);
+                Result = new ToastForm(_t, bmp, "OCR found no text", "Try selecting a sharper text region", null);
             }
         }
         Close();
@@ -1347,7 +1352,7 @@ sealed class ToastForm : Form
         _timer = new System.Windows.Forms.Timer();
         _timer.Interval = 2800;
         _timer.Tick += delegate { Close(); };
-        _timer.Start();
+        Shown += delegate { _timer.Start(); };
     }
 
     protected override bool ShowWithoutActivation { get { return true; } }
