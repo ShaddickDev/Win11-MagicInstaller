@@ -166,6 +166,8 @@ jobs:
           if-no-files-found: ignore
 
   verify-windows-theme-switch:
+    needs: verify
+    if: contains(needs.verify.outputs.jobs, ' theme ')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
