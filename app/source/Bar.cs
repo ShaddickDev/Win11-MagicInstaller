@@ -1457,6 +1457,8 @@ sealed class BarController : ApplicationContext
 
     public void RunScript(string scriptName, string args)
     {
+        string fast = Path.Combine(ScriptsDir, "Win11 Magic Install ThemeSwitch.exe");
+        if (scriptName == "Next-Wallpaper.ps1" && File.Exists(fast)) { RunExe(fast, "-Next", true); return; }
         string path = Path.Combine(ScriptsDir, scriptName);
         if (!File.Exists(path)) path = Path.Combine(@"C:\Windows\Setup\Scripts", scriptName);
         if (!File.Exists(path)) return;

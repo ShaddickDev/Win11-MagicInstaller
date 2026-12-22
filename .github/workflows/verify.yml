@@ -77,6 +77,7 @@ jobs:
             @{ Src = 'SetupUI.cs';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.DirectoryServices.AccountManagement.dll') },
             @{ Src = 'Menu.cs';          Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'ThemeMenu.cs';     Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'ThemeSwitch.cs';   Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'FullscreenKey.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Launcher.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Keybinds.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
@@ -184,6 +185,16 @@ jobs:
           git fetch --depth 1 origin main && git worktree add ..\before FETCH_HEAD
           cargo build --release --manifest-path ..\before\rust\win11-magic-wm\Cargo.toml
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-open-speed.ps1 -Compare -Source ..\before\app\source -Wm ..\before\rust\win11-magic-wm\target\release\win11-magic-wm.exe
+
+  verify-windows-theme-switch:
+    needs: verify
+    if: contains(needs.verify.outputs.jobs, ' theme ')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Change themes for real and time it
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-theme-switch.ps1
 
   verify-windows-rust:
     needs: verify

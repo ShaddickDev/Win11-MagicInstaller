@@ -69,6 +69,7 @@ EMBED = {
     r"C:\Windows\Setup\Scripts\Setup-Extras.ps1": SRC / "Setup-Extras.ps1",
     r"C:\Windows\Setup\Scripts\Setup-OBS.ps1": SRC / "Setup-OBS.ps1",
     r"C:\Windows\Setup\Scripts\ThemeMenu.cs": SRC / "ThemeMenu.cs",
+    r"C:\Windows\Setup\Scripts\ThemeSwitch.cs": SRC / "ThemeSwitch.cs",
     r"C:\Windows\Setup\Scripts\wallpapers.json": SRC / "wallpapers.json",
     r"C:\Windows\Setup\Scripts\Get-Wallpapers.ps1": SRC / "Get-Wallpapers.ps1",
     r"C:\Windows\Setup\Scripts\Next-Wallpaper.ps1": SRC / "Next-Wallpaper.ps1",

@@ -274,7 +274,7 @@ class ThemeForm : Form
             CloseMenu();
             return;
         }
-        string ps;
+        string ps, fast = null;       // fast: the same thing for ThemeSwitch.exe, which doesn't have to start PowerShell first
         if (r.Key == "#match")
         {
             // Switch it over and recolour straight away, keeping the wallpaper that's on screen
@@ -286,17 +286,24 @@ class ThemeForm : Form
             }
             catch { }
             ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Set-Theme.ps1") + "\" -KeepWallpaper -NoSpotify";
+            fast = "-KeepWallpaper -NoSpotify";
         }
         else if (r.Key == "#signalrgb")
         {
             ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Sync-SignalRGB.ps1") + (signalRgbSync ? "\" -Disable" : "\" -Enable");
         }
-        else ps = r.Action
+        else
+        {
+            fast = r.Action ? "-Next" : r.Key;
+            ps = r.Action
             ? "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Next-Wallpaper.ps1") + "\""
             : "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Set-Theme.ps1") + "\" " + r.Key;
+        }
+        string exe = Path.Combine(scripts, "Win11 Magic Install ThemeSwitch.exe");
+        bool direct = fast != null && File.Exists(exe);
         try
         {
-            var psi = new ProcessStartInfo("conhost.exe", ps) { UseShellExecute = false, CreateNoWindow = true };
+            var psi = new ProcessStartInfo(direct ? exe : "conhost.exe", direct ? fast : ps) { UseShellExecute = false, CreateNoWindow = true };
             Process.Start(psi);
         }
         catch (Exception ex) { MessageBox.Show(r.Name + ": " + ex.Message, "Themes"); }

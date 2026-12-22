@@ -3,6 +3,7 @@
 #   SetupUI.cs       -> Win11 Magic Install Setup.exe    (the setup progress window)
 #   Menu.cs          -> Win11 Magic Install Menu.exe     (the Omarchy system menu on Super+Alt+Space)
 #   ThemeMenu.cs     -> Win11 Magic Install Themes.exe   (the theme dropdown under the bar's palette icon)
+#   ThemeSwitch.cs   -> Win11 Magic Install ThemeSwitch.exe (changes the theme on everything you can see)
 #   FullscreenKey.cs -> Win11 Magic Install F11.exe      (the fullscreen hotkey helper)
 #   Launcher.cs      -> Win11 Magic Install Launcher.exe (the native app launcher on Super+Space / Super tap)
 #   Keybinds.cs      -> Win11 Magic Install Keybinds.exe (the searchable keybindings menu on Super+K)
@@ -23,6 +24,7 @@ $targets = @(
     @{ Src = 'SetupUI.cs';       Out = 'Win11 Magic Install Setup.exe';    Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.DirectoryServices.AccountManagement.dll') },
     @{ Src = 'Menu.cs';          Out = 'Win11 Magic Install Menu.exe';     Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'ThemeMenu.cs';     Out = 'Win11 Magic Install Themes.exe';   Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+    @{ Src = 'ThemeSwitch.cs';   Out = 'Win11 Magic Install ThemeSwitch.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'FullscreenKey.cs'; Out = 'Win11 Magic Install F11.exe';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Launcher.cs';      Out = 'Win11 Magic Install Launcher.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Keybinds.cs';      Out = 'Win11 Magic Install Keybinds.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },

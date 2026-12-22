@@ -4,7 +4,7 @@
 #   scripts/ci-jobs.sh --test     checks the rules below
 # A new Windows job needs a line in jobs_for and an "if:" like the others. Without the "if:" it always runs.
 set -euo pipefail
-all='csharp setup bar dock open rust disk'
+all='csharp setup bar theme dock open rust disk'
 
 # reads changed paths, one per line
 jobs_for() {
@@ -21,6 +21,9 @@ jobs_for() {
         esac
         case "$f" in
             app/source/Bar.cs | app/source/Capture.cs | app/source/Sync-SignalRGB.ps1 | app/source/themes.json | scripts/test-bar-and-lights.ps1 | scripts/test-capture.ps1) out+='bar ' ;;
+        esac
+        case "$f" in
+            app/source/ThemeSwitch.cs | app/source/Set-Theme.ps1 | app/source/Next-Wallpaper.ps1 | app/source/Sync-SignalRGB.ps1 | app/source/themes.json | app/source/Bar.cs | scripts/test-theme-switch.ps1) out+='theme ' ;;
         esac
         case "$f" in
             app/source/Dock.cs | scripts/test-dock.ps1) out+='dock ' ;;
@@ -46,11 +49,12 @@ if [ "${1:-}" = --test ]; then
         echo "ok    $1: ${2:-nothing}"
     }
     check 'README.md CHANGELOG.md app/autounattend.xml' ''
-    check 'app/source/Bar.cs' 'bar csharp'
-    check 'app/source/Sync-SignalRGB.ps1' 'bar setup'
+    check 'app/source/Bar.cs' 'bar csharp theme'
+    check 'app/source/Sync-SignalRGB.ps1' 'bar setup theme'
+    check 'app/source/ThemeSwitch.cs' 'csharp theme'
     check 'app/source/Finish-Later.ps1 rust/win11-magic-wm/src/main.rs' 'open rust setup'
     check 'app/autowipe.cmd' 'disk'
-    check 'README.md .github/workflows/verify.yml' 'bar csharp disk dock open rust setup'
+    check 'README.md .github/workflows/verify.yml' 'bar csharp disk dock open rust setup theme'
     exit 0
 fi
 

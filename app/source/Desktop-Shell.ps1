@@ -676,7 +676,9 @@ public static class DesktopShell {
         if (now != wallPending) { wallPending = now; return; }           // changed: wait one more tick
         wallSeen = now; wallPending = null;
         try {
-            Process.Start(new ProcessStartInfo("conhost.exe", "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Setup\\Scripts\\Set-Theme.ps1 -KeepWallpaper -Auto -NoSpotify")
+            const string fast = @"C:\Windows\Setup\Scripts\Win11 Magic Install ThemeSwitch.exe";
+            bool direct = System.IO.File.Exists(fast);
+            Process.Start(new ProcessStartInfo(direct ? fast : "conhost.exe", (direct ? "" : "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Setup\\Scripts\\Set-Theme.ps1 ") + "-KeepWallpaper -Auto -NoSpotify")
                 { UseShellExecute = false, CreateNoWindow = true });
         } catch { }
     }
