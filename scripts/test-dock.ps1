@@ -44,10 +44,14 @@ public static class W {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint m, uint v);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
     public static bool AltTabFree() { bool ok = RegisterHotKey(IntPtr.Zero, 77, 1, 9); if (ok) UnregisterHotKey(IntPtr.Zero, 77); return ok; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
+    public static IntPtr NextFolder(IntPtr after) { return FindWindowEx(IntPtr.Zero, after, "CabinetWClass", null); }
+    public static void Press(params byte[] keys) { foreach (byte k in keys) Key(k, false); System.Threading.Thread.Sleep(60); Array.Reverse(keys); foreach (byte k in keys) Key(k, true); }
     public static IntPtr Find(string t) { return FindWindow(null, t); }    // PowerShell would pass "" for the class
     public static string Title(IntPtr h) { StringBuilder b = new StringBuilder(300); GetWindowText(h, b, 300); return b.ToString(); }
     public static bool Shown(string t) { IntPtr h = FindWindow(null, t); return h != IntPtr.Zero && IsWindowVisible(h); }
     public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(250); mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(40); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+    public static void Drag(int x, int y, int x2, int y2) { SetCursorPos(x, y); System.Threading.Thread.Sleep(250); mouse_event(2, 0, 0, 0, UIntPtr.Zero); for (int i = 1; i <= 20; i++) { SetCursorPos(x + (x2 - x) * i / 20, y + (y2 - y) * i / 20); System.Threading.Thread.Sleep(20); } mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
     public static void Key(byte v, bool up) { keybd_event(v, 0, up ? 2u : 0u, UIntPtr.Zero); }
 }
 '@
@@ -77,6 +81,7 @@ $refs = '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll'
 using System; using System.Drawing; using System.Windows.Forms;
 class A { [STAThread] static void Main(string[] a) { Form f = new Form(); f.Text = a[0]; f.StartPosition = FormStartPosition.Manual;
     f.Bounds = new Rectangle(int.Parse(a[1]), int.Parse(a[2]), int.Parse(a[3]), int.Parse(a[4])); f.BackColor = ColorTranslator.FromHtml(a[5]);
+    if (a.Length > 6 && a[6] == "dialog") { OpenFileDialog d = new OpenFileDialog(); d.Title = a[0]; d.ShowDialog(); return; }
     if (a.Length > 6) { f.FormBorderStyle = FormBorderStyle.None; f.Bounds = Screen.PrimaryScreen.Bounds; f.TopMost = true; } Application.Run(f); } }
 '@)
 [IO.File]::WriteAllText("$work\wm.cs", @'
@@ -97,6 +102,17 @@ function Line([string]$exe) { $p = "$work\$exe.exe"; "$($p.ToLowerInvariant())`t
 
 $ek = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'
 Remove-ItemProperty $ek -Name AltTabSettings -ErrorAction SilentlyContinue
+# As setup does it: Explorer gives up its Win shortcuts, and the Files app (a stand-in that notes what it is asked) opens folders
+$policy = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+if (-not (Test-Path $policy)) { New-Item $policy -Force | Out-Null }
+New-ItemProperty $policy -Name NoWinKeys -Value 1 -PropertyType DWord -Force | Out-Null
+$files = Join-Path $env:LOCALAPPDATA 'Files\Files.App.Launcher.exe'
+New-Item -ItemType Directory -Force -Path (Split-Path $files) | Out-Null
+$note = 'using System; using System.IO; class N { static void Main(string[] a) { File.AppendAllText(Path.Combine(Path.GetTempPath(), "w11m-dock-test\\") + Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]) + ".txt", "[" + string.Join("|", a) + "]\r\n"); } }'
+[IO.File]::WriteAllText("$work\note.cs", $note)
+& $csc /nologo /target:winexe "/out:$files" "$work\note.cs"
+function Get-Folders { $n = 0; $x = [IntPtr]::Zero; while (($x = [W]::NextFolder($x)) -ne [IntPtr]::Zero) { if ([W]::IsWindowVisible($x)) { $n++ } }; $n }
+function Close-Folders { foreach ($w in @((New-Object -ComObject Shell.Application).Windows())) { try { $w.Quit() } catch { } }; [void](Wait-For { (Get-Folders) -eq 0 }) }
 Check (-not [W]::AltTabFree()) 'Explorer holds Alt+Tab to begin with'
 $dock = Start-Process $dockExe -PassThru
 Check (Wait-For { (Get-ItemProperty $ek).AltTabSettings -eq 1 }) 'the dock asks Explorer to leave Alt+Tab to it'
@@ -170,6 +186,69 @@ Check (-not [W]::Shown('Win11MagicSwitcher')) "Alt+Tab in a game is Windows' own
 [W]::Key(0x1B, $false); [W]::Key(0x1B, $true); [W]::Key(0x12, $true)
 Get-Process Game | Stop-Process -Force
 Check (Wait-For { [W]::Shown('Win11MagicDock') -and [W]::Shown('Win11MagicWidgets') } 10) 'and they come back afterwards'
+
+# Explorer: one way in
+Start-Process explorer.exe -ArgumentList 'C:\Windows\Web'
+Check (Wait-For { (Get-Content "$work\Files.App.Launcher.txt" -ErrorAction SilentlyContinue) -contains '[C:\Windows\Web]' } 15) 'a folder that another program opens in Explorer goes to the Files app'
+Check (Wait-For { (Get-Folders) -eq 0 }) 'and its Explorer window closes'
+foreach ($verb in 'open', 'explore') { $k = "HKCU:\SOFTWARE\Classes\Folder\shell\$verb\command"; New-Item $k -Force | Out-Null; New-ItemProperty $k -Name '(default)' -Value "`"$files`" `"%1`"" -Force | Out-Null; New-ItemProperty $k -Name DelegateExecute -Value '' -Force | Out-Null }
+[W]::Press(0x5B, 0x53)
+Check (Wait-For { (Get-Folders) -eq 1 } 15) 'Win+S opens Explorer, also with Files as the default file manager'
+Start-Sleep -Seconds 3
+Check ((Get-Folders) -eq 1) 'and it stays open'
+Save-Shot '6-explorer'
+Close-Folders
+Start-Process $dockExe -ArgumentList '--explorer-key', 'ctrl+alt+e' -Wait; Start-Sleep -Seconds 1
+[W]::Press(0x11, 0x12, 0x45)
+Check (Wait-For { (Get-Folders) -eq 1 } 15) 'the shortcut can be changed'
+Close-Folders
+Start-Sleep -Seconds 8
+# With Files as the default file manager, Windows asks Files itself for Control Panel. This is about a window that Explorer opened
+foreach ($verb in 'open', 'explore') { Remove-Item "HKCU:\SOFTWARE\Classes\Folder\shell\$verb" -Recurse -Force }
+Start-Process control.exe
+Check (Wait-For { (Get-Folders) -eq 1 } 15) 'Control Panel, which Files cannot show, still opens'
+Start-Sleep -Seconds 3; Check ((Get-Folders) -eq 1) 'and stays open'
+Close-Folders
+$dlg = Open-App 'Beta' @('Picker', '0', '0', '10', '10', '#000000', 'dialog')
+Start-Sleep -Seconds 2
+Check ([W]::Shown('Picker')) 'an open dialog inside a program is left alone'
+Save-Shot '7-dialog'
+
+# Settings: the window, dragging, and each change on the dock itself
+Get-Process Beta, control -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+(New-Object -ComObject Shell.Application).MinimizeAll(); [void][W]::SetCursorPos(900, 400); Start-Sleep -Seconds 1
+function Set-Dock([string]$what) { Start-Process $dockExe -ArgumentList '--set', $what -Wait; Start-Sleep -Milliseconds 900 }
+function Get-Pins { @(Get-Content "$state\dock-pins.txt" | ForEach-Object { $_.Split("`t")[1] }) -join ',' }
+[void](Wait-For { [W]::Shown('Win11MagicDock') })
+$r = [W]::Rect([W]::Find('Win11MagicDock')); $iconY = $r.B - 34; $icon1 = $r.L + 90 + 12 + 44 + 8 + 17 + 22
+[W]::Drag($icon1, $iconY, ($icon1 + 52), $iconY)
+Check (Wait-For { (Get-Pins) -eq 'Beta,Alpha' }) "dragging a pinned app gives it another place ($(Get-Pins))"
+[void][W]::SetCursorPos(900, 400)
+Set-Dock 'size=64'
+Check (([W]::Rect([W]::Find('Win11MagicDock')).B - [W]::Rect([W]::Find('Win11MagicDock')).T) -eq 126) 'the icon size can be changed'
+Set-Dock 'size=9999'; Set-Dock 'edge=sideways'
+Check (([W]::Rect([W]::Find('Win11MagicDock')).B - [W]::Rect([W]::Find('Win11MagicDock')).T) -eq 142) 'a value that is too large becomes the largest, and nonsense is ignored'
+Set-Dock 'size=44'; Set-Dock 'clock=on'
+foreach ($e in 'left', 'right', 'top') {
+    Set-Dock "edge=$e"
+    $r = [W]::Rect([W]::Find('Win11MagicDock'))
+    Check ([W]::Shown('Win11MagicDock') -and $(if ($e -eq 'left') { $r.L -eq 12 } elseif ($e -eq 'right') { $r.R -eq $screen.Right - 12 } else { $r.T -eq 12 })) "it can be at the $e"
+    if ($e -eq 'left') { Save-Shot '8-left' }
+}
+Start-Process $dockExe -ArgumentList '--settings' -Wait
+Check (Wait-For { [W]::Shown('Dock settings') }) 'the settings window opens'
+Start-Sleep -Seconds 1
+Save-Shot '9-settings-apps'
+[W]::Press(0x11, 0x09); Start-Sleep -Milliseconds 500; Save-Shot '10-settings-look'
+[W]::Press(0x28); [W]::Press(0x27); Start-Sleep -Milliseconds 700
+Check ((Get-Content "$state\dock.txt") -contains 'size=45') 'the settings window changes and saves a setting with the keyboard'
+[W]::Press(0x11, 0x09); Start-Sleep -Milliseconds 500; Save-Shot '11-settings-place'
+[W]::Press(0x1B)
+Check (Wait-For { -not [W]::Shown('Dock settings') }) 'Esc closes it'
+$ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicDockQuit'); [void]$ev.Set(); $ev.Dispose(); [void]$dock.WaitForExit(5000)
+$dock = Start-Process $dockExe -PassThru
+Check ((Wait-For { [W]::Shown('Win11MagicDock') }) -and [W]::Rect([W]::Find('Win11MagicDock')).T -lt 20 -and (Get-Pins) -eq 'Beta,Alpha') 'everything is still there after a restart'
+Set-Dock 'edge=bottom'; Set-Dock 'size=44'; Start-Sleep -Seconds 2
 
 # Load, switches and closing
 $dock.Refresh(); $cpu = $dock.TotalProcessorTime.TotalMilliseconds; Start-Sleep -Seconds 5; $dock.Refresh()

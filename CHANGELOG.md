@@ -6,9 +6,22 @@
 - **Folders and Settings pages open without PowerShell:** Super+E and the menu's folder and settings items waited for PowerShell to start, 1.4 to 1.8 seconds on a real PC. They now open directly.
 - **The dock opens Store apps directly** instead of through a second Explorer.
 - **The launcher shows its list first** and fills in the icons right after.
-- **Explorer runs at normal priority again:** it was slowed down and its memory was emptied every few minutes, which made it, and everything it started, slow to respond.
+- **Explorer runs at normal priority again:** it was slowed down and its memory was emptied again and again, which made it, and everything it started, slow to respond.
 - **What an update or setup starts for you runs at normal priority too**, instead of the low one of scheduled tasks.
 - **New test:** `scripts/test-open-speed.ps1` presses the real shortcuts on Windows, times them, and fails when a menu doesn't come at once or doesn't get the keyboard.
+
+## 2.9.23 — A Dock You Can Change, and One Shortcut for Explorer
+
+- **Dock settings (`Dock.cs`):** right-click the dock, or System menu > Style > Dock, Alt+Tab & widgets. Changes show at once, and updates keep them.
+- **Apps:** add programs, files, folders and websites, or drop them on the dock. Drag to change the order, and give each its own name and icon.
+- **Look:** icon size, spacing, corners, opacity, icons that grow under the mouse, a bar over the whole edge, border, lines, dots and names, and your own colours.
+- **Place:** any side of the screen, where on that side, how far from it, and on every screen or one.
+- **Contents and behaviour:** launcher button, open apps, only this screen's windows, clock, music controls, when it hides, how long it waits, animation and middle click.
+- **Widgets:** which ones, their corner and size, and a 12 or 24-hour clock.
+- **Super+S is the only way into File Explorer (`Dock.cs`).** A folder that another program opens in Explorer goes to the Files app instead. Change the key, or switch this off, in System menu > Style > Dock, Alt+Tab & widgets.
+- **Left alone:** open and save dialogs, Control Panel and other places Files can't show, and windows that were already open. Explorer keeps running underneath, as games expect.
+- **No lock-out:** nothing is redirected when the Files app is missing, another program holds the shortcut, the dock isn't running or a game is full screen. Ctrl+Esc still opens the Start menu.
+- **Clicking the screenshot pop-up (`Capture.cs`)** opens the Files app.
 
 ## 2.9.22 — An Install That Finishes by Itself
 

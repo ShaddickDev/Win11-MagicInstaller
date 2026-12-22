@@ -188,6 +188,7 @@ static class KeybindParser
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + N", "Notifications (Quick Settings)", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe") + "\" --tab notifications");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + A", "Quick Settings: Wi-Fi, Bluetooth, Audio, Brightness", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe") + "\"");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Ctrl + Esc", "Windows Start menu (backup)", "");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + S", "File Explorer (unless you changed its shortcut)", "");
 
         string rc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config\\whkdrc");
         if (!File.Exists(rc)) rc = @"C:\Windows\Setup\Files\whkd\whkdrc";
