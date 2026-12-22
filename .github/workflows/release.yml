@@ -167,5 +167,5 @@ jobs:
             done
             gh release upload "$TAG" release-assets/Win11-Magic-Install.run release-assets/Win11-Magic-Install.exe --clobber
           else
-            gh release create "$TAG" release-assets/Win11-Magic-Install.run release-assets/Win11-Magic-Install.exe --title "Win11 Magic Install $TAG" --notes "$NOTES"
+            gh release create "$TAG" --target "$GITHUB_SHA" release-assets/Win11-Magic-Install.run release-assets/Win11-Magic-Install.exe --title "Win11 Magic Install $TAG" --notes "$NOTES"
           fi
