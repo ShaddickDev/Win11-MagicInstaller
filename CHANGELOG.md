@@ -1,5 +1,9 @@
 # Changelog
 
+## Next — More Games Recognised
+
+- **The window manager also leaves games alone when they start through Easy Anti-Cheat's `start_protected_game.exe` or a BattlEye starter** (names that end in `_BE.exe` or contain `BattlEye`).
+
 ## 2.9.19 — OBS Opens Without an Error, and Disk Layouts Try Again
 
 - **Formatting the drive (`app/autowipe.cmd`):** when one disk layout fails and the next one starts, Windows can still be holding the drive letters. It then refused the new layout with "The specified drive letter is not free to be assigned". The letters are now freed and the same layout runs once more.
