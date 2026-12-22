@@ -261,6 +261,22 @@ try {
     [Tune.Native]::SystemParametersInfo(0x101B, 0, [IntPtr]::Zero, 3) | Out-Null        # SPI_SETCURSORSHADOW off
 } catch { }
 
+# Up to 2.9.21 setup made a restart close every app after 2 seconds, also one that was asking to save your work, and
+# stop services just as fast. Back to Windows' own behaviour, but only where the value is still the one setup wrote.
+function Restore-ShutdownDefaults([string]$desktop, [string]$control) {
+    foreach ($v in @(@('AutoEndTasks', '1'), @('WaitToKillAppTimeout', '2000'), @('HungAppTimeout', '2000'))) {
+        if ("$((Get-ItemProperty -LiteralPath $desktop -ErrorAction SilentlyContinue).($v[0]))" -eq $v[1]) {
+            Remove-ItemProperty -LiteralPath $desktop -Name $v[0] -Force      # not there at all is Windows' default
+            $done.Add("$($v[0]) back to Windows' default")
+        }
+    }
+    if ("$((Get-ItemProperty -LiteralPath $control -ErrorAction SilentlyContinue).WaitToKillServiceTimeout)" -eq '2000') {
+        Set-ItemProperty -LiteralPath $control -Name WaitToKillServiceTimeout -Value '5000'
+        $done.Add("WaitToKillServiceTimeout back to Windows' default")
+    }
+}
+Restore-ShutdownDefaults $desk 'HKLM:\SYSTEM\CurrentControlSet\Control'
+
 # ---------------------------------------------------------------------------
 # 4. Gaming
 # ---------------------------------------------------------------------------

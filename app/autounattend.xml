@@ -357,7 +357,9 @@ foreach ($d in (Get-PSDrive -PSProvider FileSystem)) {
 
 # Install staged drivers even if the USB stick was removed right after WinPE
 if (Test-Path 'C:\Windows\Setup\Drivers') {
-    pnputil.exe /add-driver 'C:\Windows\Setup\Drivers\*.inf' /subdirs /install | Out-Null
+    # At most 10 minutes: a driver that hangs must not stop Windows Setup. The first sign-in tries them again.
+    $pnp = Start-Process pnputil.exe -PassThru -WindowStyle Hidden -ArgumentList '/add-driver C:\Windows\Setup\Drivers\*.inf /subdirs /install'
+    if (-not $pnp.WaitForExit(600000)) { &amp; taskkill.exe /PID $pnp.Id /T /F | Out-Null; Write-Output 'The drivers took over 10 minutes and were stopped' }
 }
 
 # Saved Wi-Fi (copied here from the stick): known to Windows before anyone signs in
@@ -413,6 +415,11 @@ try { $haveMutex = $runMutex.WaitOne(0) } catch [System.Threading.AbandonedMutex
 if (-not $haveMutex) { Write-Host 'Setup is already running.'; Stop-Transcript | Out-Null; exit }
 # The watchdog: if anything ever hangs, it steps in so setup still reaches the end (Setup-Watchdog.ps1)
 try { Start-Process conhost.exe -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Setup-Watchdog.ps1 -SetupPid $PID" } catch { }
+# How often setup has started without reaching the end. A driver that crashes the PC, or a power cut, starts it again at
+# the next sign-in; from the third start on, the part that can crash a PC (the drivers from the stick) is left out.
+$runsFile = 'C:\Windows\Setup\Scripts\setup-runs.txt'
+$runs = 1; try { $runs = [int](Get-Content $runsFile -ErrorAction Stop | Select-Object -First 1) + 1 } catch { }
+Set-Content $runsFile $runs
 # Problems from an earlier run are listed again only if they happen again
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'SETUP-PROBLEMS.txt') -ErrorAction SilentlyContinue
 # You've said yes once (or setup is running it): every other admin prompt during setup is answered
@@ -432,7 +439,8 @@ $failed = [System.Collections.Generic.List[string]]::new()
 # Work that takes a moment or carries on unseen is a Note: it's in the log but doesn't flick past on the screen.
 $plan = [ordered]@{ ready = 5; drivers = 15; screens = 6; online = 5; clean = 3; winget = 12; apps = 80; configure = 15; own = 20
     desktop = 35; tweaks = 20; theme = 12; account = 20; finish = 10; password = 5; open = 8 }
-if (-not (Test-Path 'C:\Windows\Setup\Drivers')) { $plan.Remove('drivers') }
+$useDrivers = (Test-Path 'C:\Windows\Setup\Drivers') -and $runs -lt 3
+if (-not $useDrivers) { $plan.Remove('drivers') }
 if (-not (Test-Path 'C:\Windows\Setup\Apps')) { $plan.Remove('own') }
 $progFile = 'C:\Windows\Setup\Scripts\progress.json'
 $setupStart = Get-Date -Format s
@@ -491,7 +499,7 @@ function Save-Later([switch]$Everything) {
         $flAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Finish-Later.ps1'
         $flTrig = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
         $flPr = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
-        $flSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 4) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        $flSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 24) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName 'CustomFinishLater' -Action $flAct -Trigger $flTrig -Principal $flPr -Settings $flSet -Force | Out-Null
     } catch { $failed.Add("Background finishing after the restart: $_ (run C:\Windows\Setup\Scripts\Finish-Later.ps1 as administrator)") }
 }
@@ -568,10 +576,10 @@ try {
 
 # Drivers from the USB stick (Realtek Wi-Fi/Bluetooth etc.). Setup normally installs
 # them already; this makes sure, before we need Wi-Fi.
-if (Test-Path 'C:\Windows\Setup\Drivers') {
+if ($useDrivers) {
     Step 'Installing Wi-Fi, Bluetooth and other drivers from the USB stick' 'drivers'
-    pnputil.exe /add-driver 'C:\Windows\Setup\Drivers\*.inf' /subdirs /install | Out-Host   # waits until installed
-}
+    [void](Wait-Bounded (Start-Process pnputil.exe -PassThru -NoNewWindow -ArgumentList '/add-driver C:\Windows\Setup\Drivers\*.inf /subdirs /install') 10 'The drivers from the USB stick')
+} elseif ($runs -ge 3) { $failed.Add("The drivers from the USB stick were left out, because setup had already stopped $($runs - 1) times") }
 
 # Your region: language list, keyboard and formats for this account
 Set-WinHomeLocation -GeoId ([int](Prof 'geo' 242))
@@ -618,15 +626,25 @@ function Test-Online {
     }
     return $false
 }
+function Repair-Clock {
+    try {
+        $r = Invoke-WebRequest -Uri 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 5
+        $real = [datetime]::Parse([string]$r.Headers['Date'], [Globalization.CultureInfo]::InvariantCulture)      # as local time
+        $off = [Math]::Abs(((Get-Date) - $real).TotalHours)
+        if ($off -gt 1 -and $real.Year -ge 2026) { Set-Date $real | Out-Null; Write-Host "  The clock was $([int]$off) hours off, so it was set to $real." }
+    } catch { Write-Host "  Clock not checked: $_" }
+}
 $online = Test-Online
 if ($online) { Write-Host '  Online.' }
 else {
-    # No time limit: checks every second and carries on the instant you're connected.
-    # It only stops waiting if you stop setup yourself.
-    Write-Host '  Not online yet. Waiting for Wi-Fi or ethernet (checking every second, no time limit).' -ForegroundColor Yellow
+    # Checks every second and carries on the instant you're connected. Without a connection for 15 minutes (no driver for
+    # the Wi-Fi, nobody at the PC), or with "Set up without internet" on the setup screen, the desktop is set up anyway
+    # and Finish-Later.ps1 installs the apps as soon as there is internet.
+    $noNet = 'C:\Windows\Setup\Scripts\offline.go'; Remove-Item $noNet -Force -ErrorAction SilentlyContinue
+    Write-Host '  Not online yet. Waiting for Wi-Fi or ethernet (checking every second, for 15 minutes).' -ForegroundColor Yellow
     Notify 'Connect to the internet' 'Choose your Wi-Fi on the setup screen, or plug in ethernet. Setup carries on the moment you are online.'
     $waitStart = Get-Date; $lastNudge = Get-Date
-    while (-not $online) {
+    while (-not $online -and -not (Test-Path $noNet) -and ((Get-Date) - $waitStart).TotalMinutes -lt 15) {
         # state "offline": the setup window shows its Wi-Fi list (SetupUI.cs) until Windows says it's online
         $script:detail = "Waiting for Wi-Fi or ethernet ($([int]((Get-Date) - $waitStart).TotalSeconds) s). Join a network to carry on."; Save-Progress 'offline'
         Start-Sleep -Seconds 1
@@ -636,9 +654,17 @@ else {
             $lastNudge = Get-Date
         }
     }
-    Write-Host "  Online after $([int]((Get-Date) - $waitStart).TotalSeconds) s."
+    if ($online) { Write-Host "  Online after $([int]((Get-Date) - $waitStart).TotalSeconds) s." }
+    else {
+        Write-Host '  Setting up without internet. The apps install once there is.' -ForegroundColor Yellow
+        $failed.Add('No internet during setup: join a network and your apps install by themselves in the background')
+    }
     Detail ''; Save-Progress
 }
+
+# A PC whose clock is years off (an empty battery on the mainboard) can't make a single secure connection, so nothing
+# would download. Microsoft's connection test answers over plain http, with the time.
+if ($online) { Repair-Clock }
 
 # Windows Update starts once the apps are in (below): running both at once made app installers wait on each
 # other (only one installer can run at a time) and could swap the graphics driver mid-setup.
@@ -710,7 +736,7 @@ if (Test-Path $od) { Start-Process $od -ArgumentList '/uninstall' -WindowStyle H
 Step 'Getting the app installer ready' 'winget'
 # Fast polling (1.5s) so winget starts the moment App Installer registers.
 $winget = $null
-for ($i = 0; $i -lt 60 -and -not $winget; $i++) {
+for ($i = 0; $i -lt $(if ($online) { 60 } else { 4 }) -and -not $winget; $i++) {
     Refresh-Path
     $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
     if (-not $winget -and (Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe")) { $winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" }
@@ -728,7 +754,8 @@ for ($i = 0; $i -lt 60 -and -not $winget; $i++) {
     Write-Host '  waiting for winget...'
     Start-Sleep -Milliseconds 1500
 }
-if (-not $winget) { $failed.Add('winget never became available, so no apps were installed. Sign out and back in to retry.') }
+if (-not $online) { $userTask = $null }       # already on the list of problems; Finish-Later.ps1 does the apps
+elseif (-not $winget) { $userTask = $null; $failed.Add('The app installer (winget) was not ready during setup. Your apps install in the background instead.') }
 else {
     Write-Host "  using $winget"
     &amp; $winget source update --disable-interactivity | Out-Null
@@ -860,7 +887,8 @@ if ($Prof -and $null -ne $Prof.peripheralApps) {
     }
 }
 Save-Later -Everything
-if ($winget) {
+if (-not $online -or -not $winget) { $plan.Remove('apps') }
+else {
     # Several apps download and install at once (8 at a time). Installers that can't run side by side
     # (two MSIs at once) just fail and go back in the queue; anything still failing gets one last
     # go on its own at the end, so this is never less reliable than one-at-a-time.
@@ -1435,13 +1463,8 @@ New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -Name Acti
 # Faster restarts (Windows Update and normal)
 # ---------------------------------------------------------------------------
 Note 'Speeding up restarts'
-# Shut down faster: don't wait long for services/apps that hang, close them automatically
-Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name WaitToKillServiceTimeout -Value '2000'
+# (Windows' own waiting times for apps and services stay: shorter ones close apps that still ask to save your work)
 Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' -Name ClearPageFileAtShutdown -Value 0 -Type DWord
-$desk = 'HKCU:\Control Panel\Desktop'
-Set-ItemProperty $desk -Name AutoEndTasks -Value '1'
-Set-ItemProperty $desk -Name WaitToKillAppTimeout -Value '2000'
-Set-ItemProperty $desk -Name HungAppTimeout -Value '2000'
 # No boot menu wait, and no delay before startup apps (komorebi, YASB) launch
 &amp; bcdedit.exe /timeout 0 | Out-Null
 $ser = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize'
@@ -1685,7 +1708,7 @@ foreach ($id in $desk.Keys) {
     $have = (Get-Command $desk[$id] -ErrorAction SilentlyContinue) -or (Get-ChildItem "$env:ProgramFiles", "$env:LOCALAPPDATA\Programs", "$env:LOCALAPPDATA\FlowLauncher", "$env:LOCALAPPDATA\Microsoft\WinGet\Links" -Filter $desk[$id] -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1)
     if (-not $have) { $later.Apps[$id] = $apps[$id]; $later.Desktop = $true }
 }
-if (-not $winget) { Save-Later -Everything } else { Save-Later }
+if (-not $winget -or -not $online) { $later.User = $true; Save-Later -Everything } else { Save-Later }
 
 Step 'Opening your desktop' 'open'
 if ($failed.Count -gt 0) {
@@ -1695,6 +1718,7 @@ if ($failed.Count -gt 0) {
 } else {
     Write-Host 'Everything installed.' -ForegroundColor Green
 }
+Remove-Item $runsFile -Force -ErrorAction SilentlyContinue
 Set-Content $doneMarker (Get-Date -Format s)      # from here the watchdog leaves setup alone
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
 # Launch chosen shell mode live immediately (default: minimal Stripped Explorer — gaming/anti-cheat safe, ~20 MB stub)
@@ -4394,6 +4418,22 @@ try {
     [Tune.Native]::SystemParametersInfo(0x101B, 0, [IntPtr]::Zero, 3) | Out-Null        # SPI_SETCURSORSHADOW off
 } catch { }
 
+# Up to 2.9.21 setup made a restart close every app after 2 seconds, also one that was asking to save your work, and
+# stop services just as fast. Back to Windows' own behaviour, but only where the value is still the one setup wrote.
+function Restore-ShutdownDefaults([string]$desktop, [string]$control) {
+    foreach ($v in @(@('AutoEndTasks', '1'), @('WaitToKillAppTimeout', '2000'), @('HungAppTimeout', '2000'))) {
+        if ("$((Get-ItemProperty -LiteralPath $desktop -ErrorAction SilentlyContinue).($v[0]))" -eq $v[1]) {
+            Remove-ItemProperty -LiteralPath $desktop -Name $v[0] -Force      # not there at all is Windows' default
+            $done.Add("$($v[0]) back to Windows' default")
+        }
+    }
+    if ("$((Get-ItemProperty -LiteralPath $control -ErrorAction SilentlyContinue).WaitToKillServiceTimeout)" -eq '2000') {
+        Set-ItemProperty -LiteralPath $control -Name WaitToKillServiceTimeout -Value '5000'
+        $done.Add("WaitToKillServiceTimeout back to Windows' default")
+    }
+}
+Restore-ShutdownDefaults $desk 'HKLM:\SYSTEM\CurrentControlSet\Control'
+
 # ---------------------------------------------------------------------------
 # 4. Gaming
 # ---------------------------------------------------------------------------
@@ -4507,7 +4547,8 @@ foreach ($r in $targets) { [void](Await ($r.SetStateAsync([Windows.Devices.Radio
 # the privacy/speed settings, and restarts the desktop helpers. Apps are not reinstalled and nothing restarts
 # the PC. (For a full re-run of setup, use "Run setup again".)
 #   &lt;folder&gt; is the build's app\source folder, or the extracted win11-magic-install folder, or a win11-magic-install zip.
-# A build older than the one on this PC is refused, and nothing changes. -AllowOlder puts it on anyway.
+# A build older than the one on this PC, or with programs from another version, is refused, and nothing changes.
+# -AllowOlder puts it on anyway.
 param([Parameter(Mandatory)][string]$Source, [switch]$AllowOlder)
 $ErrorActionPreference = 'Continue'
 $S = 'C:\Windows\Setup\Scripts'; $F = 'C:\Windows\Setup\Files'
@@ -4554,6 +4595,18 @@ function Get-OlderReason($new, [string]$installedFile) {
     if (-not [version]::TryParse(([IO.File]::ReadAllText($installedFile)).Trim(), [ref]$have)) { return }
     if ($new -lt $have) { "not updated: this copy is version $new, and this PC already has the newer $have. Nothing was changed. To go back to $new on purpose, run Apply-Update.ps1 with -AllowOlder." }
 }
+# app\bin isn't in git, so a folder can still hold programs from an older build. programs.txt (written when a release is
+# made) has the version and the SHA-256 of each. Says why they can't be used, or nothing when they're right.
+function Get-ProgramsReason([string]$binDir, $version) {
+    $exe = Join-Path $binDir 'win11-magic-wm.exe'; $list = Join-Path $binDir 'programs.txt'
+    if (-not (Test-Path -LiteralPath $exe)) { return }
+    $end = 'Nothing was changed. Use the newest Win11-Magic-Install.exe from the releases page. To use this folder anyway, run Apply-Update.ps1 with -AllowOlder.'
+    if (-not (Test-Path -LiteralPath $list)) { return "not updated: nothing says which version the programs in this folder (app\bin) belong to, so they may be old. $end" }
+    $text = [IO.File]::ReadAllText($list)
+    if ($text -notmatch "(?m)^version $([regex]::Escape("$version"))\s*$") { return "not updated: the programs in this folder (app\bin) are not from version $version. $end" }
+    $want = [regex]::Match($text, '(?mi)^([0-9a-f]{64})\s+win11-magic-wm\.exe\s*$').Groups[1].Value
+    if ($want -ne (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash) { return "not updated: the window manager in this folder is not the one that belongs to version $version. $end" }
+}
 
 try {
     # ---------------------------------------------------------------- find the build
@@ -4568,7 +4621,10 @@ try {
     if (-not $src) { throw "No build found in $Source (expected app\source\firstlogon.ps1)" }
     $newVersion = Get-BuildVersion $src
     Write-Host "Updating from $src (version $newVersion)"
-    $refused = if (-not $AllowOlder) { Get-OlderReason $newVersion $versionFile }
+    $refused = if (-not $AllowOlder) {
+        $why = Get-OlderReason $newVersion $versionFile
+        if ($why) { $why } else { Get-ProgramsReason (Join-Path (Split-Path -Parent $src) 'bin') $newVersion }
+    }
     if ($refused) { throw $refused }
 
     # ---------------------------------------------------------------- scripts and stored settings
@@ -21034,7 +21090,13 @@ class SetupForm : Form
         wfGo.Click += delegate { JoinChosen(); };
         wfMsg = new Label { ForeColor = Mut, BackColor = Bg, Font = fSmall, AutoSize = false, Text = "Looking for networks\u2026" };
         wfMsg.SetBounds(0, py + (int)(36 * s), w, (int)(22 * s));
-        wf.Controls.AddRange(new Control[] { title, hint, wfList, wfPass, wfGo, wfMsg });
+        // No working Wi-Fi and no cable: the desktop is set up now, and the apps install once there is internet (firstlogon.ps1)
+        var without = new Button { Text = "Set up without internet", FlatStyle = FlatStyle.Flat, BackColor = Band, ForeColor = Fg, Font = fSmall };
+        without.FlatAppearance.BorderSize = 0;
+        without.SetBounds(w - (int)(180 * s), py + (int)(38 * s), (int)(180 * s), (int)(26 * s));
+        without.Click += delegate { try { File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file)), "offline.go"), "yes"); without.Enabled = false; } catch { } };
+        wfMsg.Width = w - (int)(190 * s);
+        wf.Controls.AddRange(new Control[] { title, hint, wfList, wfPass, wfGo, wfMsg, without });
         Controls.Add(wf);
         NetChosen();
         var t = new Thread(ScanLoop) { IsBackground = true };
@@ -24165,14 +24227,32 @@ $bloatJob = Start-Job -ScriptBlock {
 function Test-Online {
     [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' })
 }
+# Waits for the internet as long as the PC is on (up to 20 hours), so apps start installing the moment you join a network
 $online = $false
-for ($i = 0; $i -lt 120 -and -not $online; $i++) {
+for ($i = 0; $i -lt 14400 -and -not $online; $i++) {
     $online = Test-Online
     if (-not $online) { Start-Sleep -Seconds 5 }
 }
-$winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
-if (-not $winget) { $winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" }
-if (-not (Test-Path $winget)) { $winget = $null }
+# winget comes with Windows, but on a new account it can take a while to be ready, and it can be missing
+function Find-Winget {
+    $w = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+    if (-not $w) { $w = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" }
+    if (Test-Path $w) { $w }
+}
+$winget = Find-Winget
+for ($i = 0; $i -lt 3 -and $online -and -not $winget; $i++) {
+    Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 10
+    if (-not ($winget = Find-Winget)) {
+        try {
+            $bundle = Join-Path $env:TEMP 'winget.msixbundle'
+            Invoke-WebRequest -Uri 'https://aka.ms/getwinget' -OutFile $bundle -UseBasicParsing -TimeoutSec 600
+            Add-AppxPackage -Path $bundle -ErrorAction SilentlyContinue
+        } catch { Write-Host "winget download failed: $_" }
+        Start-Sleep -Seconds 10
+        $winget = Find-Winget
+    }
+}
 $intelGpu = [bool]$later.Intel
 
 # Windows updates (as SYSTEM, in the background; they install but never restart the PC)
@@ -24192,6 +24272,14 @@ if ($later.Updates -and $online) {
 # Discord (Sunbird) and Spotify + Spicetify, if they didn't finish before the restart
 $userDone = Test-Path (Join-Path $env:LOCALAPPDATA 'userphase.done')
 $userTask = Get-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
+if ($later.User -and -not $userDone -and -not $userTask -and $online -and $winget) {
+    # setup had no internet, so it never made this task
+    try {
+        $act = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File $S\userphase.ps1"
+        $pr = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+        $userTask = Register-ScheduledTask -TaskName 'CustomUserSetup' -Action $act -Principal $pr -Force
+    } catch { $failed.Add("Account apps (Discord/Spotify): $_") }
+}
 if ($later.User -and -not $userDone -and $userTask -and $userTask.State -ne 'Running') {
     Start-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
 }
@@ -24623,12 +24711,25 @@ if ($bloatJob) {
     Remove-Job $bloatJob -Force -ErrorAction SilentlyContinue
 }
 
-if ($online) {
+# Apps that still aren't in get another go at the next two sign-ins, instead of being dropped after this one
+$again = @(if (-not $winget) { $later.Apps } else { $appsLeft | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Name = $_.Name } } }) | Where-Object { $_ }
+$goes = 1 + [int]$later.Goes
+if ($online -and $again -and $goes -lt 3) {
+    if (-not $winget) { $failed.Add('The app installer (winget) is missing, so your apps are not in yet. They are tried again at the next sign-in.') }
+    $next = @{ Apps = @($again); Intel = $false; Msi = $false; User = [bool]($later.User -and -not (Test-Path (Join-Path $env:LOCALAPPDATA 'userphase.done'))); Updates = $false; Desktop = [bool]$later.Desktop; Goes = $goes }
+    [IO.File]::WriteAllText("$S\later.json", (ConvertTo-Json -InputObject $next -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "$(@($again).Count) app(s) are tried again at the next sign-in"
+} elseif ($online) {
     # Done for good: never runs again
     Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item "$S\later.json" -Force -ErrorAction SilentlyContinue
 }
 $prob = Join-Path ([Environment]::GetFolderPath('Desktop')) 'SETUP-PROBLEMS.txt'
+# What setup noted about missing internet is out of date once the apps are in
+if ($online -and $winget -and (Test-Path $prob)) {
+    $old = @(Get-Content $prob | Where-Object { $_ -notlike 'No internet during setup*' -and $_ -notlike 'The app installer (winget) was not ready*' })
+    if ($old) { Set-Content $prob $old } else { Remove-Item $prob -Force -ErrorAction SilentlyContinue }
+}
 if ($failed.Count -gt 0) { Add-Content $prob $failed; $failed | ForEach-Object { Write-Host "problem: $_" } }
 # One quiet note when it's all in
 try {
@@ -24705,6 +24806,7 @@ $state = 'running'; $msg = 'Something got stuck, so the PC restarts and setup pi
 if ($n -ge 2) {
     # Second time: finished as it stands; what's missing installs after the restart
     Set-Content $done "finished by the watchdog $(Get-Date -Format s): $reason"
+    Remove-Item "$S\setup-runs.txt" -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -ErrorAction SilentlyContinue
     $p = Join-Path ([Environment]::GetFolderPath('Desktop')) 'SETUP-PROBLEMS.txt'
     Add-Content $p "Setup got stuck twice ($reason). It was finished off and the rest installs in the background. Details: $S\firstlogon.log"
