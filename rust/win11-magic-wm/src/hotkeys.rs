@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 
 use crate::layout::Direction;
 use crate::state::WmState;
-use crate::win32::{shell_open, spawn_hidden};
+use crate::win32::{open_folder, ready_open, shell_open, spawn_hidden};
 
 // Virtual-Key codes
 const VK_BACK: u32 = 0x08;
@@ -198,10 +198,22 @@ pub fn suspend_for_shield(hwnd: HWND) {
     }
 }
 
+/// Keeps the launcher and menus loaded (Ready.cs), so they open at once. Does nothing if it already runs.
+pub fn start_ready(scripts: &str) {
+    let p = Path::new(scripts).join("Win11 Magic Install Ready.exe");
+    if p.exists() {
+        shell_open(&p.to_string_lossy(), "");
+    }
+}
+
 fn run_tool(scripts: &str, exe: &str, args: &str) {
+    if ready_open(exe, args) {
+        return;
+    }
     let p = Path::new(scripts).join(exe);
     if p.exists() {
         shell_open(&p.to_string_lossy(), args);
+        start_ready(scripts);
     }
 }
 
@@ -220,7 +232,7 @@ fn run_ps(scripts: &str, script: &str, args: &str) {
 fn capture_screen(scripts_dir: &str, mode: &str) {
     let cap = Path::new(scripts_dir).join("Win11 Magic Install Capture.exe");
     if cap.exists() {
-        shell_open(&cap.to_string_lossy(), mode);
+        run_tool(scripts_dir, "Win11 Magic Install Capture.exe", mode);
         return;
     }
     let sx_arg = match mode {
@@ -254,7 +266,7 @@ pub fn dispatch_hotkey(id: i32, st: &mut WmState) {
         8 => shell_open("wt.exe", ""),
         9 => {
             let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".to_string());
-            run_ps(&sd, "Open-Path.ps1", &format!("\"{}\"", home));
+            open_folder(&home);
         }
         10 => shell_open("https://duckduckgo.com", ""),
         11 => shell_open("taskmgr.exe", ""),

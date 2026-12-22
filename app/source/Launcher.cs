@@ -61,7 +61,7 @@ static class LauncherApp
             IntPtr prevWindow = GetForegroundWindow();
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             string dir = Path.GetDirectoryName(Application.ExecutablePath);
             using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
             {
@@ -83,6 +83,26 @@ static class LauncherApp
         keybd_event(0x56, 0, 0, UIntPtr.Zero);
         keybd_event(0x56, 0, Up, UIntPtr.Zero);
         keybd_event(0x11, 0, Up, UIntPtr.Zero);
+    }
+}
+
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero && done == (IntPtr)1;
     }
 }
 
@@ -277,17 +297,21 @@ class LauncherForm : Form
     readonly List<LaunchEntry> catalog = new List<LaunchEntry>();
     readonly List<string> clips = new List<string>();
     readonly Dictionary<string, int> mru = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<string, Bitmap> iconCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+    // Kept for the next time it opens (Ready.cs)
+    static readonly Dictionary<string, Bitmap> iconCache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+    static readonly List<string> iconQueue = new List<string>();
+    static volatile LauncherForm current;
     List<LaunchEntry> shown = new List<LaunchEntry>();
     int index, top;
     const int Rows = 8;
     readonly TextBox box = new TextBox();
-    Font fText, fSub, fIcon;
+    Font fText, fSub, fIcon, fBox;
     float s;
     System.Windows.Forms.Timer closeWatch;
 
     public LauncherForm(string dir, bool clipboardMode, IntPtr prev, EventWaitHandle closeEv)
     {
+        current = this;
         scriptsDir = dir;
         clipMode = clipboardMode;
         prevWindow = prev;
@@ -332,7 +356,8 @@ class LauncherForm : Form
         box.BorderStyle = BorderStyle.None;
         box.BackColor = bg;
         box.ForeColor = fg;
-        box.Font = new Font(fText.FontFamily, 14.5f);
+        fBox = new Font(fText.FontFamily, 14.5f);
+        box.Font = fBox;
         box.SetBounds((int)(52 * s), (int)(18 * s), w - (int)(74 * s), (int)(30 * s));
         box.TextChanged += delegate { Filter(); };
         Controls.Add(box);
@@ -370,9 +395,7 @@ class LauncherForm : Form
             if (fText != null) { fText.Dispose(); fText = null; }
             if (fSub != null) { fSub.Dispose(); fSub = null; }
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
-            if (box.Font != null) { Font bf = box.Font; box.Font = null; bf.Dispose(); }
-            foreach (Bitmap b in iconCache.Values) if (b != null) b.Dispose();
-            iconCache.Clear();
+            if (fBox != null) { fBox.Dispose(); fBox = null; }    // not box.Font: closing twice would dispose the font all windows share
         };
     }
 
@@ -653,28 +676,55 @@ class LauncherForm : Form
         catch { }
     }
 
+    // The icon, or null while a thread of its own looks it up: Windows can take long over one, and the list shouldn't wait
     Bitmap GetAppIcon(LaunchEntry e)
     {
         if (e.Kind != "app" || string.IsNullOrEmpty(e.Target)) return null;
-        Bitmap cached;
-        if (iconCache.TryGetValue(e.Target, out cached)) return cached;
-        Bitmap bmp = null;
+        lock (iconCache)
+        {
+            Bitmap cached;
+            if (iconCache.TryGetValue(e.Target, out cached)) return cached;
+            if (iconQueue.Contains(e.Target)) return null;
+            iconQueue.Add(e.Target);
+            if (iconQueue.Count > 1) return null;    // the thread is already on it
+        }
+        Thread t = new Thread(LoadIcons);
+        t.SetApartmentState(ApartmentState.STA);
+        t.IsBackground = true;
+        t.Start();
+        return null;
+    }
+
+    static void LoadIcons()
+    {
+        while (true)
+        {
+            string file;
+            lock (iconCache) { if (iconQueue.Count == 0) break; file = iconQueue[0]; }
+            Bitmap bmp = ReadIcon(file);
+            lock (iconCache) { iconCache[file] = bmp; iconQueue.RemoveAt(0); }
+            LauncherForm f = current;
+            try { f.BeginInvoke((MethodInvoker)f.Invalidate); } catch (InvalidOperationException) { }    // closed meanwhile
+        }
+    }
+
+    static Bitmap ReadIcon(string file)
+    {
         try
         {
             SHFILEINFO sfi = new SHFILEINFO();
-            IntPtr r = SHGetFileInfo(e.Target, 0, ref sfi, (uint)Marshal.SizeOf(sfi), 0x100 | 0x0);
+            IntPtr r = SHGetFileInfo(file, 0, ref sfi, (uint)Marshal.SizeOf(sfi), 0x100 | 0x0);
             if (r != IntPtr.Zero && sfi.hIcon != IntPtr.Zero)
             {
                 try
                 {
-                    using (Icon ic = Icon.FromHandle(sfi.hIcon)) bmp = ic.ToBitmap();
+                    using (Icon ic = Icon.FromHandle(sfi.hIcon)) return ic.ToBitmap();
                 }
                 finally { DestroyIcon(sfi.hIcon); }
             }
         }
         catch { }
-        iconCache[e.Target] = bmp;
-        return bmp;
+        return null;
     }
 
     static int FuzzyScore(string text, string query)
@@ -1079,7 +1129,7 @@ class LauncherForm : Form
                     ProcessStartInfo psi = new ProcessStartInfo(it.Target, it.Args);
                     psi.UseShellExecute = true;
                     if (asAdmin) psi.Verb = "runas";
-                    Process.Start(psi);
+                    if (asAdmin || !Ready.Open(it.Target, it.Args)) Process.Start(psi);
                 }
             }
         }

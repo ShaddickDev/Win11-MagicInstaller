@@ -40,7 +40,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile all 12 C# 5 desktop tools with .NET Framework 4.x csc.exe
+      - name: Compile all 13 C# 5 desktop tools with .NET Framework 4.x csc.exe
         shell: pwsh
         run: |
           $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -58,7 +58,8 @@ jobs:
             @{ Src = 'QuickSettings.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Shell.cs';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'AppStore.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
-            @{ Src = 'Capture.cs';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
+            @{ Src = 'Capture.cs';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'Ready.cs';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
           )
           foreach ($t in $targets) {
             $src = Join-Path "app\source" $t.Src
@@ -68,7 +69,7 @@ jobs:
             & $csc /nologo /codepage:65001 /target:winexe /optimize+ "/out:$exe" @refs $src
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile $($t.Src)" }
           }
-          Write-Host "All 12 C# 5 tools compiled cleanly!"
+          Write-Host "All 13 C# 5 tools compiled cleanly!"
 
   verify-windows-setup:
     runs-on: windows-latest
@@ -130,6 +131,24 @@ jobs:
           name: dock-pictures
           path: dock-pictures
           if-no-files-found: ignore
+
+  verify-windows-open-speed:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the window manager
+        shell: cmd
+        run: cargo build --release --manifest-path rust\win11-magic-wm\Cargo.toml
+      - name: Open the launcher, menus and folders with their shortcuts and time them
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-open-speed.ps1 -Wm rust\win11-magic-wm\target\release\win11-magic-wm.exe
+      - name: Temporary, the version before for comparison
+        if: always()
+        shell: cmd
+        run: |
+          git fetch --depth 1 origin main && git worktree add ..\before FETCH_HEAD
+          cargo build --release --manifest-path ..\before\rust\win11-magic-wm\Cargo.toml
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-open-speed.ps1 -Compare -Source ..\before\app\source -Wm ..\before\rust\win11-magic-wm\target\release\win11-magic-wm.exe
 
   verify-windows-rust:
     runs-on: windows-latest

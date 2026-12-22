@@ -47,12 +47,9 @@ function Trim-ExplorerStub {
     foreach ($proc in @('Widgets', 'WidgetService', 'SearchHost', 'StartMenuExperienceHost', 'CrossDeviceResume', 'PhoneExperienceHost')) {
         Get-Process -Name $proc -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
-    if (-not ('ShellTrim.Native' -as [type])) {
-        Add-Type -Namespace ShellTrim -Name Native -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr h, IntPtr min, IntPtr max);'
-    }
+    # Explorer itself stays as it is. Earlier versions emptied its memory and lowered its priority, which every program it opens takes over.
     foreach ($ex in @(Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
-        try { $ex.PriorityClass = [System.Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
-        try { [void][ShellTrim.Native]::SetProcessWorkingSetSize($ex.Handle, [IntPtr](-1), [IntPtr](-1)) } catch { }
+        try { if ($ex.PriorityClass -eq 'BelowNormal') { $ex.PriorityClass = 'Normal' } } catch { }
     }
 }
 

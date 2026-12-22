@@ -921,7 +921,7 @@ try {
     $shAct = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File C:\Windows\Setup\Scripts\Desktop-Shell.ps1'
     $shTrig = New-ScheduledTaskTrigger -AtLogOn -User $me
     $shPr = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest   # elevated, so Super also works over admin windows
-    $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+    $shSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority 4
     $shSet.RestartCount = 3; $shSet.RestartInterval = 'PT1M'
     Register-ScheduledTask -TaskName 'DesktopShell' -TaskPath '\Custom\' -Action $shAct -Trigger $shTrig -Principal $shPr -Settings $shSet -Force | Out-Null
 } catch { $failed.Add("Super key / taskbar helper: $_") }

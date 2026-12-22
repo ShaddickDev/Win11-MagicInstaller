@@ -11,6 +11,7 @@
 #   QuickSettings.cs -> Win11 Magic Install QuickSettings.exe (the integrated Wi-Fi/BT/Notifications Control Center)
 #   Shell.cs         -> Win11 Magic Install Shell.exe         (lean custom desktop shell replacing explorer.exe)
 #   AppStore.cs      -> Win11 Magic Install Apps.exe          (winstall-style bulk winget app store)
+#   Ready.cs         -> Win11 Magic Install Ready.exe         (keeps the launcher and menus loaded, so they open at once)
 #   Capture.cs       -> Win11 Magic Install Capture.exe       (0-MB-idle screenshot, annotate, pin, OCR & color picker)
 # Rebuilds only when the source is newer than the program. Safe to run any number of times.
 $ErrorActionPreference = 'Continue'
@@ -30,6 +31,7 @@ $targets = @(
     @{ Src = 'QuickSettings.cs'; Out = 'Win11 Magic Install QuickSettings.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Shell.cs';         Out = 'Win11 Magic Install Shell.exe';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'AppStore.cs';      Out = 'Win11 Magic Install Apps.exe';          Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+    @{ Src = 'Ready.cs';         Out = 'Win11 Magic Install Ready.exe';         Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Capture.cs';       Out = 'Win11 Magic Install Capture.exe';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') }
 )
 $jobs = @()

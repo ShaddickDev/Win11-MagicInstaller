@@ -117,6 +117,26 @@ sealed class ShellTheme
     }
 }
 
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero && done == (IntPtr)1;
+    }
+}
+
 sealed class ShellController : ApplicationContext
 {
     public readonly string ScriptsDir;
@@ -521,7 +541,7 @@ sealed class ShellController : ApplicationContext
     public void RunTool(string exeName, string args)
     {
         string path = Path.Combine(ScriptsDir, exeName);
-        if (File.Exists(path)) RunNormal(path, args);
+        if (File.Exists(path) && !Ready.Open(path, args)) RunNormal(path, args);
     }
 
     public void RunScript(string scriptName, string args)

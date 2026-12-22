@@ -388,12 +388,36 @@ sealed class AppRef
     {
         try
         {
+            // Store apps: ask Windows itself. Going through explorer.exe starts a second Explorer just to pass this on.
+            if (Target == "explorer.exe" && Args.StartsWith("shell:AppsFolder\\"))
+            {
+                try { StoreApps.Start(Args.Substring(17)); return; }
+                catch (Exception e) { DockApp.Log("Could not start " + Args + " directly: " + e.Message); }
+            }
             ProcessStartInfo i = new ProcessStartInfo(Target, Args);
             i.UseShellExecute = true;
             i.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             using (Process p = Process.Start(i)) { }
         }
         catch (Exception e) { DockApp.Log("Could not start " + Target + ": " + e.Message); }
+    }
+}
+
+static class StoreApps
+{
+    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IApplicationActivationManager
+    {
+        void ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id, [MarshalAs(UnmanagedType.LPWStr)] string args, uint options, out uint pid);
+    }
+    [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")] class ApplicationActivationManager { }
+
+    public static void Start(string id)
+    {
+        IApplicationActivationManager m = (IApplicationActivationManager)new ApplicationActivationManager();
+        uint pid;
+        try { m.ActivateApplication(id, null, 0, out pid); }
+        finally { Marshal.ReleaseComObject(m); }
     }
 }
 
@@ -1214,6 +1238,26 @@ sealed class HotkeyWindow : NativeWindow, IDisposable
     }
 }
 
+// Asks Ready.cs, which keeps the launcher and menus loaded, to open one of them. False: it isn't running, so start the .exe.
+static class Ready
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct COPYDATA { public IntPtr Id; public int Size; public string Text; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint ms, out IntPtr result);
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+
+    public static bool Open(string exe, string args)
+    {
+        IntPtr h = FindWindow(null, "Win11MagicReady"), done;
+        if (h == IntPtr.Zero) return false;
+        COPYDATA d = new COPYDATA();
+        d.Text = System.IO.Path.GetFileName(exe) + "\t" + args;
+        d.Size = d.Text.Length * 2;
+        AllowSetForegroundWindow(-1);
+        return SendMessageTimeout(h, 0x4A, IntPtr.Zero, ref d, 2, 1000, out done) != IntPtr.Zero && done == (IntPtr)1;
+    }
+}
+
 sealed class DockController : ApplicationContext
 {
     static readonly string[] VideoApps = { "chrome", "msedge", "firefox", "brave", "zen", "vivaldi", "opera", "vlc", "mpv", "mpc-hc64", "spotify" };
@@ -1369,6 +1413,7 @@ sealed class DockController : ApplicationContext
     public void RunTool(string name, string args)
     {
         string exe = Path.Combine(scriptsDir, "Win11 Magic Install " + name + ".exe");
+        if (Ready.Open(exe, args)) return;
         try { using (Process p = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false })) { } }
         catch (Exception e) { DockApp.Log("Could not start " + exe + ": " + e.Message); }
     }

@@ -36,7 +36,7 @@ fn main() {
         WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSW,
     };
 
-    use crate::hotkeys::{dispatch_hotkey, register_all, retry_hotkeys, suspend_for_shield, unregister_all};
+    use crate::hotkeys::{dispatch_hotkey, register_all, retry_hotkeys, start_ready, suspend_for_shield, unregister_all};
     use crate::ipc::{send_command, start_pipe_server, IpcRequest, WM_APP_IPC};
     use crate::state::WmState;
     use crate::win32::{to_wide, SafeHandle, WinId};
@@ -248,6 +248,7 @@ fn main() {
     }
 
     let ipc_rx = start_pipe_server(hwnd as WinId);
+    start_ready(&scripts_dir);
     let mut wm_state = WmState::new(scripts_dir);
     wm_state.failed_hotkeys = register_all(hwnd, false);
     wm_state.write_state_json(true);
