@@ -10,10 +10,6 @@ on:
         type: choice
         options: [apps, desktop]
         default: apps
-      internet:
-        description: 'With a network cable'
-        type: boolean
-        default: true
   pull_request:
     paths: [.github/workflows/full-install.yml, scripts/test-full-install.py]
 
@@ -28,6 +24,10 @@ jobs:
   install:
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        internet: ['yes', later]        # later: no network until setup has finished without it
     steps:
       - uses: actions/checkout@v4
       - name: Make room and get the tools
@@ -61,16 +61,23 @@ jobs:
       - name: Install Windows from it
         run: |
           sudo python3 scripts/test-full-install.py /tmp/stick.img /tmp/out --memory 8G --minutes 200 \
-            --until ${{ inputs.until || 'apps' }} ${{ inputs.internet == false && '--nic none' || '' }}
+            --until ${{ inputs.until || 'apps' }} --internet ${{ matrix.internet }}
       - name: Keep the pictures and logs
         if: always()
         run: |
           sudo rm -f /tmp/out/disk.img /tmp/out/vars.fd /tmp/out/qmp.sock
           sudo chown -R "$USER" /tmp/out 2>/dev/null || true
+      - name: Show the logs
+        if: always()
+        run: |
+          cd /tmp/out/logs || exit 0
+          for f in *autowipe.log *specialize.log *firstlogon.log *watchdog.log *finish-later.log *PROBLEMS.txt; do
+            echo "::group::$f"; (iconv -f UTF-16 -t UTF-8 "$f" 2>/dev/null || cat "$f") | tr '\r' '\n' | grep -av '^$' | tail -400; echo "::endgroup::"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: full-install
+          name: full-install-${{ matrix.internet }}
           path: /tmp/out
           retention-days: 7
           if-no-files-found: ignore
