@@ -15,6 +15,8 @@ mod hotkeys;
 #[cfg(windows)]
 mod ipc;
 #[cfg(windows)]
+mod memory;
+#[cfg(windows)]
 mod state;
 #[cfg(windows)]
 mod win32;
@@ -29,11 +31,12 @@ fn main() {
     use windows_sys::Win32::Foundation::{
         GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
     };
-    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::System::Threading::{CreateMutexW, SetProcessShutdownParameters};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
         PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, MSG, WM_CLOSE, WM_DESTROY,
         WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSW,
+        WS_EX_TOOLWINDOW,
     };
 
     use crate::hotkeys::{dispatch_hotkey, register_all, retry_hotkeys, suspend_for_shield, unregister_all};
@@ -114,7 +117,6 @@ fn main() {
     }
 
     const TIMER_ID: usize = 1;
-    const HWND_MESSAGE_VAL: HWND = (-3isize) as HWND;
 
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
@@ -185,8 +187,26 @@ fn main() {
                 });
                 0
             }
-            WM_QUERYENDSESSION => 1,
-            WM_ENDSESSION | WM_CLOSE => {
+            WM_QUERYENDSESSION => {
+                CTX.with(|cell| {
+                    if let Some(ctx) = cell.borrow_mut().as_mut() {
+                        ctx.state.begin_shutdown();
+                    }
+                });
+                1
+            }
+            WM_ENDSESSION => {
+                // 0: another program stopped the shutdown
+                if wparam == 0 {
+                    CTX.with(|cell| {
+                        if let Some(ctx) = cell.borrow_mut().as_mut() {
+                            ctx.state.cancel_shutdown();
+                        }
+                    });
+                }
+                0
+            }
+            WM_CLOSE => {
                 CTX.with(|cell| {
                     if let Some(ctx) = cell.borrow_mut().as_mut() {
                         ctx.state.restore_all_on_exit();
@@ -227,9 +247,13 @@ fn main() {
         RegisterClassW(&wc);
     }
 
+    // First in line when Windows shuts down, so the layout is saved before other programs close
+    unsafe {
+        SetProcessShutdownParameters(0x4FF, 0);
+    }
     let hwnd = unsafe {
         CreateWindowExW(
-            0,
+            WS_EX_TOOLWINDOW,
             cls_name.as_ptr(),
             cls_name.as_ptr(),
             0,
@@ -237,7 +261,7 @@ fn main() {
             0,
             0,
             0,
-            HWND_MESSAGE_VAL,
+            null_mut(), // a real (never shown) window: message-only ones aren't told about shutdowns and new screens
             null_mut(),
             null_mut(),
             null(),

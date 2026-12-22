@@ -8,6 +8,13 @@
 - **A quick update refuses an older version (`app/source/Apply-Update.ps1`):** it says which version the PC has and changes nothing. `-AllowOlder` puts the older one on anyway, and the menu asks first.
 - **Two updates can't run at once:** the second one stops and says so, instead of leaving a mix of both. An update that crashed doesn't block the next one.
 
+## 2.9.18 — Windows Stay Where You Left Them
+
+- **The window manager remembers your windows (`memory.rs`):** which screen, workspace and tile each one has, the sizes of the tiles, and which windows float. An update used to put everything on one workspace; now nothing moves.
+- **After restarting the PC**, each program goes back to its old place when it opens again within ten minutes. The layout is saved just before Windows closes everything. With several windows of one program, titles decide which is which.
+- The layout is kept on this PC only, in `%LOCALAPPDATA%\Win11MagicWM\layout.txt`.
+- **Windows no longer overlap when a program refuses to get as small as its tile:** it gets the size it needs and its neighbours take the rest. Programs that together need more than the screen still overlap.
+
 ## 2.9.17 — Tiling That Works Like Hyprland
 
 - **New windows split the tile you are in (`tree.rs`)**, along its longer side. Before, every window that opened or closed reshuffled the others. Now closing one gives its space to its neighbour, and a minimized window comes back to its place.

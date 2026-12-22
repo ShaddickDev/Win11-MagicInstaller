@@ -202,7 +202,88 @@ impl Node {
     }
 }
 
+/// Ids from here on stand for saved windows that haven't opened again yet.
+pub const PLACEHOLDER: usize = 1 << (usize::BITS - 1);
+
+impl Node {
+    fn write(&self, name: &dyn Fn(usize) -> usize, out: &mut String) {
+        match self {
+            Node::Leaf(w) => out.push_str(&format!("{} ", name(*w))),
+            Node::Split { side_by_side, ratio, a, b } => {
+                let dir = match side_by_side {
+                    None => 'a',
+                    Some(true) => 'h',
+                    Some(false) => 'v',
+                };
+                out.push_str(&format!("{dir}{ratio:.4} "));
+                a.write(name, out);
+                b.write(name, out);
+            }
+        }
+    }
+
+    fn read<'a>(words: &mut impl Iterator<Item = &'a str>, id: &dyn Fn(usize) -> usize, depth: u32) -> Option<Node> {
+        let word = words.next().filter(|_| depth < 64)?;
+        let side_by_side = match word.chars().next()? {
+            'a' => None,
+            'h' => Some(true),
+            'v' => Some(false),
+            _ => return word.parse().ok().map(|n| Node::Leaf(id(n))),
+        };
+        let ratio = word[1..].parse::<f32>().ok().filter(|r| (MIN_RATIO..=MAX_RATIO).contains(r))?;
+        let a = Box::new(Node::read(words, id, depth + 1)?);
+        let b = Box::new(Node::read(words, id, depth + 1)?);
+        Some(Node::Split { side_by_side, ratio, a, b })
+    }
+
+    fn rename(&mut self, from: usize, to: usize) {
+        match self {
+            Node::Leaf(w) if *w == from => *w = to,
+            Node::Leaf(_) => {}
+            Node::Split { a, b, .. } => {
+                a.rename(from, to);
+                b.rename(from, to);
+            }
+        }
+    }
+}
+
 impl Tree {
+    /// One line of text: each split before its two halves, windows by the number `name` gives them.
+    pub fn to_text(&self, name: &dyn Fn(usize) -> usize) -> String {
+        let mut out = String::new();
+        if let Some(r) = &self.root {
+            r.write(name, &mut out);
+        }
+        out.trim_end().to_string()
+    }
+
+    pub fn from_text(text: &str, id: &dyn Fn(usize) -> usize) -> Option<Tree> {
+        if text.trim().is_empty() {
+            return Some(Tree::default());
+        }
+        let mut words = text.split_whitespace();
+        let root = Node::read(&mut words, id, 0)?;
+        words.next().is_none().then_some(Tree { root: Some(root) })
+    }
+
+    pub fn rename(&mut self, from: usize, to: usize) {
+        if let Some(r) = &mut self.root {
+            r.rename(from, to);
+        }
+    }
+
+    /// The same tree with only the windows `keep` accepts.
+    pub fn only(&self, keep: &dyn Fn(usize) -> bool) -> Tree {
+        let mut t = self.clone();
+        for w in self.windows() {
+            if !keep(w) {
+                t.remove(w);
+            }
+        }
+        t
+    }
+
     pub fn is_empty(&self) -> bool {
         self.root.is_none()
     }
@@ -348,6 +429,31 @@ mod tests {
         let slot = t.remove(3).unwrap();
         t.remove(2);
         assert!(!t.insert_at(&slot, 3));
+    }
+
+    #[test]
+    fn a_saved_tree_reads_back_and_fills_up_in_any_order() {
+        let mut t = three();
+        t.insert(Some(1), 4, true);
+        t.move_edge(3, Direction::Up, 100, AREA, GAP);
+        let text = t.to_text(&|w| w * 10);
+        let back = Tree::from_text(&text, &|n| PLACEHOLDER | (n / 10)).unwrap();
+        assert_eq!(back.windows().len(), 4);
+        // Windows open again one by one, in another order: every step is the final layout with some missing
+        let mut memory = back;
+        for w in [3, 1, 2, 4] {
+            memory.rename(PLACEHOLDER | w, w);
+        }
+        for (w, r) in t.rects(AREA, GAP) {
+            let now = memory.rects(AREA, GAP).into_iter().find(|x| x.0 == w).unwrap().1;
+            assert!(now.near(&r, 1), "{w}: {now:?} {r:?}");
+        }
+        assert_eq!(memory.only(&|w| w == 3).windows(), vec![3]);
+        assert!(memory.only(&|_| false).is_empty());
+        for broken in ["h0.5 1", "x", "h9 1 2", "h0.5 1 2 3", "hé 1 2"] {
+            assert!(Tree::from_text(broken, &|n| n).is_none(), "{broken}");
+        }
+        assert!(Tree::from_text("", &|n| n).unwrap().is_empty());
     }
 
     #[test]
