@@ -214,19 +214,19 @@ Check (Wait-For { -not (Find-Pink) }) 'the icon goes when the program closes'
 Check ([W]::Work().T -eq $r.B) 'the bar still has its strip'
 
 # Flicker: watch both ends of the bar while everything around it changes
-Add-Type -TypeDefinition @'
-using System; using System.Collections.Generic; using System.Threading; using System.Runtime.InteropServices;
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Drawing; using System.Threading;
 public static class Eye {
-    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h); [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr d);
-    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr d, int x, int y);
     static volatile bool stop; static Thread t; public static int Looks; public static Dictionary<string, int> Odd = new Dictionary<string, int>();
-    public static void Start(int[] xs, int y, uint want) { stop = false; Looks = 0; Odd.Clear(); t = new Thread(delegate() { IntPtr d = GetDC(IntPtr.Zero);
-        while (!stop) { foreach (int x in xs) { uint c = GetPixel(d, x, y); if (c != want) { string k = x + ":" + c.ToString("x6"); int n; Odd.TryGetValue(k, out n); Odd[k] = n + 1; } } Looks++; Thread.Sleep(2); } ReleaseDC(IntPtr.Zero, d); }); t.Start(); }
+    // One copy of a whole row of pixels per look: asking for each pixel by itself waits for the screen every time
+    public static void Start(int[] xs, int y, int want) { stop = false; Looks = 0; Odd.Clear(); int left = xs[0], wide = xs[xs.Length - 1] - left + 1; t = new Thread(delegate() {
+        using (Bitmap b = new Bitmap(wide, 1)) using (Graphics g = Graphics.FromImage(b))
+            while (!stop) { g.CopyFromScreen(left, y, 0, 0, b.Size); foreach (int x in xs) { int c = b.GetPixel(x - left, 0).ToArgb() & 0xffffff; if (c != want) { string k = x + ":" + c.ToString("x6"); int n; Odd.TryGetValue(k, out n); Odd[k] = n + 1; } } Looks++; Thread.Sleep(2); } }); t.Start(); }
     public static void Stop() { stop = true; t.Join(); }
 }
 '@
 $h = [W]::Bar()
-[Eye]::Start(@(($r.L + 3), ($r.L + 700), ($r.R - 3)), ($r.T + 3), 0x40342e)
+[Eye]::Start(@(($r.L + 3), ($r.L + 700), ($r.R - 3)), ($r.T + 3), 0x2e3440)
 for ($i = 0; $i -lt 5; $i++) {
     Signal 'Win11MagicBarReload'; Set-Palette '#2e3440' '#88c0d0'; Set-Wm ($i % 4)
     $f = New-Object System.Windows.Forms.Form; $f.Text = "window $i"; $f.StartPosition = 'Manual'; $f.Bounds = New-Object System.Drawing.Rectangle 300, 300, 500, 300
