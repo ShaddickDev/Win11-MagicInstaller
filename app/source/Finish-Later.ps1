@@ -494,7 +494,20 @@ if ($appsLeft.Count) {
 }
 
 # Wallpapers for every theme, so switching themes changes the wallpaper straight away
+# Setup without internet starts a theme on a plain picture; it gets one of its own now, unless you chose something since
+function Get-PlainTheme {
+    $st = Join-Path $env:USERPROFILE '.config\desktop-theme'
+    $name = "$(Get-Content (Join-Path $st 'current-theme') -ErrorAction SilentlyContinue | Select-Object -First 1)".Trim()
+    $pic = try { [IO.Path]::GetFileName("$(([IO.File]::ReadAllText((Join-Path $st 'palette.json')) | ConvertFrom-Json).wallpaper)") } catch { '' }
+    if ($name -and $pic -eq "theme-$name.png") { $name }
+}
+$walls = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Wallpapers'
+$plain = Get-PlainTheme
+if ($plain -and (Test-Path (Join-Path $walls "$plain-*.*") -Exclude '*.part')) { $plain = $null }   # it had others, so the plain one was picked
 try { & "$S\Get-Wallpapers.ps1" -All | Out-Null } catch { }
+if ($plain -and $plain -eq (Get-PlainTheme) -and (Test-Path (Join-Path $walls "$plain-*.*") -Exclude '*.part')) {
+    try { & "$S\Set-Theme.ps1" $plain -NoSpotify | Out-Host } catch { }
+}
 
 # PSWindowsUpdate module for topgrade ("update" command), deferred from firstlogon for faster desktop arrival
 if ($online -and -not (Get-Module -ListAvailable -Name PSWindowsUpdate -ErrorAction SilentlyContinue)) {

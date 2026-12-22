@@ -516,7 +516,7 @@ class SetupForm : Form
         wfGo.SetBounds(w - (int)(130 * s), py - (int)(2 * s), (int)(130 * s), (int)(32 * s));
         wfGo.Click += delegate { JoinChosen(); };
         wfMsg = new Label { ForeColor = Mut, BackColor = Bg, Font = fSmall, AutoSize = false, Text = "Looking for networks\u2026" };
-        wfMsg.SetBounds(0, py + (int)(36 * s), w, (int)(22 * s));
+        wfMsg.SetBounds(0, py + (int)(36 * s), w, (int)(40 * s));      // two lines
         // No working Wi-Fi and no cable: the desktop is set up now, and the apps install once there is internet (firstlogon.ps1)
         var without = new Button { Text = "Set up without internet", FlatStyle = FlatStyle.Flat, BackColor = Band, ForeColor = Fg, Font = fSmall };
         without.FlatAppearance.BorderSize = 0;

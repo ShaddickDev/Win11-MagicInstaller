@@ -22786,7 +22786,7 @@ class SetupForm : Form
         wfGo.SetBounds(w - (int)(130 * s), py - (int)(2 * s), (int)(130 * s), (int)(32 * s));
         wfGo.Click += delegate { JoinChosen(); };
         wfMsg = new Label { ForeColor = Mut, BackColor = Bg, Font = fSmall, AutoSize = false, Text = "Looking for networks\u2026" };
-        wfMsg.SetBounds(0, py + (int)(36 * s), w, (int)(22 * s));
+        wfMsg.SetBounds(0, py + (int)(36 * s), w, (int)(40 * s));      // two lines
         // No working Wi-Fi and no cable: the desktop is set up now, and the apps install once there is internet (firstlogon.ps1)
         var without = new Button { Text = "Set up without internet", FlatStyle = FlatStyle.Flat, BackColor = Band, ForeColor = Fg, Font = fSmall };
         without.FlatAppearance.BorderSize = 0;
@@ -26438,7 +26438,20 @@ if ($appsLeft.Count) {
 }
 
 # Wallpapers for every theme, so switching themes changes the wallpaper straight away
+# Setup without internet starts a theme on a plain picture; it gets one of its own now, unless you chose something since
+function Get-PlainTheme {
+    $st = Join-Path $env:USERPROFILE '.config\desktop-theme'
+    $name = "$(Get-Content (Join-Path $st 'current-theme') -ErrorAction SilentlyContinue | Select-Object -First 1)".Trim()
+    $pic = try { [IO.Path]::GetFileName("$(([IO.File]::ReadAllText((Join-Path $st 'palette.json')) | ConvertFrom-Json).wallpaper)") } catch { '' }
+    if ($name -and $pic -eq "theme-$name.png") { $name }
+}
+$walls = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Wallpapers'
+$plain = Get-PlainTheme
+if ($plain -and (Test-Path (Join-Path $walls "$plain-*.*") -Exclude '*.part')) { $plain = $null }   # it had others, so the plain one was picked
 try { &amp; "$S\Get-Wallpapers.ps1" -All | Out-Null } catch { }
+if ($plain -and $plain -eq (Get-PlainTheme) -and (Test-Path (Join-Path $walls "$plain-*.*") -Exclude '*.part')) {
+    try { &amp; "$S\Set-Theme.ps1" $plain -NoSpotify | Out-Host } catch { }
+}
 
 # PSWindowsUpdate module for topgrade ("update" command), deferred from firstlogon for faster desktop arrival
 if ($online -and -not (Get-Module -ListAvailable -Name PSWindowsUpdate -ErrorAction SilentlyContinue)) {
