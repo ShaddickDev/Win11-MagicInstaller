@@ -76,7 +76,12 @@ static class DockApp
     {
         Directory.CreateDirectory(StateDir);
         File.WriteAllLines(file + ".new", lines.ToArray());
-        if (File.Exists(file)) File.Replace(file + ".new", file, null); else File.Move(file + ".new", file);
+        // Another program may have the old one open for a moment
+        for (int i = 0; !Native.MoveFileEx(file + ".new", file, 9 /* replace, write through */); i++)
+        {
+            if (i == 10) throw new IOException("Could not save " + file, new System.ComponentModel.Win32Exception());
+            Thread.Sleep(30);
+        }
     }
 
     public static void Log(object what)
@@ -154,6 +159,7 @@ static class Native
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
     public static extern void SHCreateItemFromParsingName(string path, IntPtr ctx, [In] ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory item);
     [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool MoveFileEx(string from, string to, int flags);
     [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder s, ref int n);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetApplicationUserModelId(IntPtr h, ref int n, StringBuilder s);
