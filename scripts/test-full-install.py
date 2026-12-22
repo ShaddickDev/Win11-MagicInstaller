@@ -205,6 +205,7 @@ def main():
         check("stepping in" not in text(g.read(f"{SCRIPTS}/watchdog.log")), "the watchdog never had to step in")
         for exe in ("Bar", "WM", "Launcher", "Menu", "Setup"):
             check(f"Win11 Magic Install {exe}.exe" in have, f"{exe} is there")
+        check("JetBrainsMonoNerdFont-Regular.ttf" in g.ls("Windows/Fonts"), "the desktop's icon font is there")
         prob = text(g.read("Users/Test/Desktop/SETUP-PROBLEMS.txt")).strip()
         if a.until == "apps":
             check(state == "apps", "the apps and updates finished")

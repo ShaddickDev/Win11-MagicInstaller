@@ -450,6 +450,7 @@ if (-not $intelGpu) { $apps.Remove('Intel.IntelDriverAndSupportAssistant') }   #
 # while you are already using the live tiled desktop!
 $profBarFast = ([string](Prof 'barLayout' 'native-top')).Trim().ToLowerInvariant()
 if (-not $profBarFast) { $profBarFast = 'native-top' }
+if (Test-Path 'C:\Windows\Fonts\JetBrainsMonoNerdFont-Regular.ttf') { $apps.Remove('DEVCOM.JetBrainsMonoNerdFont') }   # came with the stick
 $useRustWm = Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
 if ($useRustWm) {
     # Anti-Cheat-Safe Rust WM is already staged: skip third-party komorebi/whkd hook daemons entirely!
@@ -864,7 +865,7 @@ $themeState = Join-Path $cfg 'desktop-theme'
 New-Item -ItemType Directory -Force -Path $themeState | Out-Null
 $barLayoutFile = Join-Path $themeState 'bar-layout'
 $profBar = ([string](Prof 'barLayout' '')).Trim()
-$curBar = ([string](Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim()
+$curBar = "$(Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)".Trim()
 if ($curBar) {
     Write-Host "  Keeping the current bar layout ($curBar)"      # Run setup again: a bar you picked since the install stays
 } elseif ($profBar) {

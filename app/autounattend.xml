@@ -208,6 +208,11 @@ Set-TimeZone -Id (Prof 'tz' 'GMT Standard Time') -ErrorAction SilentlyContinue
 # Long paths (needed by komorebi and lots of game/mod tooling)
 Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled' 1
 
+# The icon font came with the stick (copied to C:\Windows\Fonts); Windows loads it at the next start
+foreach ($f in @{ n = 'JetBrainsMono NF Regular (TrueType)'; f = 'JetBrainsMonoNerdFont-Regular.ttf' }, @{ n = 'JetBrainsMono NF Bold (TrueType)'; f = 'JetBrainsMonoNerdFont-Bold.ttf' }) {
+    if (Test-Path "C:\Windows\Fonts\$($f.f)") { Set-Reg 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' $f.n $f.f 'String' }
+}
+
 # ---------------------------------------------------------------------------
 # 4. Edge: block it from ever being (re)installed, keep WebView2 updating
 #    The actual uninstall happens at first logon (RemoveEdge.ps1).
@@ -261,6 +266,7 @@ Set-Reg "$du\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement" 'S
 # Explorer / taskbar / Start
 $adv = "$du\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 Set-Reg $adv 'TaskbarAl' 0                    # left-align
+Set-Reg $adv 'StartShownOnUpgrade' 1          # or Start opens by itself at the first sign-in, over the setup window
 Set-Reg $adv 'ShowTaskViewButton' 0
 Set-Reg $adv 'TaskbarMn' 0
 Set-Reg $adv 'ShowCopilotButton' 0
@@ -823,6 +829,7 @@ if (-not $intelGpu) { $apps.Remove('Intel.IntelDriverAndSupportAssistant') }   #
 # while you are already using the live tiled desktop!
 $profBarFast = ([string](Prof 'barLayout' 'native-top')).Trim().ToLowerInvariant()
 if (-not $profBarFast) { $profBarFast = 'native-top' }
+if (Test-Path 'C:\Windows\Fonts\JetBrainsMonoNerdFont-Regular.ttf') { $apps.Remove('DEVCOM.JetBrainsMonoNerdFont') }   # came with the stick
 $useRustWm = Test-Path 'C:\Windows\Setup\Scripts\Win11 Magic Install WM.exe'
 if ($useRustWm) {
     # Anti-Cheat-Safe Rust WM is already staged: skip third-party komorebi/whkd hook daemons entirely!
@@ -1237,7 +1244,7 @@ $themeState = Join-Path $cfg 'desktop-theme'
 New-Item -ItemType Directory -Force -Path $themeState | Out-Null
 $barLayoutFile = Join-Path $themeState 'bar-layout'
 $profBar = ([string](Prof 'barLayout' '')).Trim()
-$curBar = ([string](Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim()
+$curBar = "$(Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)".Trim()
 if ($curBar) {
     Write-Host "  Keeping the current bar layout ($curBar)"      # Run setup again: a bar you picked since the install stays
 } elseif ($profBar) {
@@ -22639,6 +22646,27 @@ class SetupForm : Form
         Shown += delegate { PlacePw(); Activate(); if (p1 != null) p1.Focus(); };
     }
 
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+    // The PC doesn't sleep and the screen stays on while setup runs. Start and Search open above every window, this one
+    // too, and Windows likes to open Start by itself at the first sign-in: they are closed while this screen is up.
+    void KeepInFront()
+    {
+        if (WindowState == FormWindowState.Minimized) return;
+        SetThreadExecutionState(0x3);      // system and display, once: it has to be asked again and again
+        try
+        {
+            uint pid;
+            GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+            if (pid == 0) return;
+            using (var p = System.Diagnostics.Process.GetProcessById((int)pid))
+                if (p.ProcessName == "StartMenuExperienceHost" || p.ProcessName == "SearchHost") { p.Kill(); Activate(); }
+        }
+        catch { }
+    }
+
     void OnDisplaySettingsChanged(object sender, EventArgs e)
     {
         try
@@ -22976,7 +23004,7 @@ class SetupForm : Form
             var p = Progress.Read(file);
             if (p != null) { prog = p; }
             UpdateWifi();
-            if (prog == null || prog.State != "done") { try { HideConsoles(); } catch { } }
+            if (prog == null || prog.State != "done") { try { HideConsoles(); } catch { } KeepInFront(); }
         }
         pulse++;
         double target = Fraction();

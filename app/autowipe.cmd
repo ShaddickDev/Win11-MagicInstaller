@@ -420,6 +420,10 @@ if exist "%U%\Setup\Win11 Magic Install WM.exe" (
     mkdir %WL%:\Windows\Setup\Scripts 2>nul
     copy /y "%U%\Setup\Win11 Magic Install WM.exe" "%WL%:\Windows\Setup\Scripts\Win11 Magic Install WM.exe" >> "%LOG%" 2>&1
 )
+if exist "%U%\Setup\Fonts" (
+    echo Copying the icon font to %WL%:\Windows\Fonts >> "%LOG%"
+    copy /y "%U%\Setup\Fonts\*.ttf" "%WL%:\Windows\Fonts\" >> "%LOG%" 2>&1
+)
 rem Which version this PC has: a quick update later refuses an older one (Apply-Update.ps1)
 mkdir %WL%:\Windows\Setup\Scripts 2>nul
 (echo %AWVER%)> %WL%:\Windows\Setup\Scripts\version.txt
