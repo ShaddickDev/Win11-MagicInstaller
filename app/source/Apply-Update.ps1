@@ -3,7 +3,8 @@
 # the privacy/speed settings, and restarts the desktop helpers. Apps are not reinstalled and nothing restarts
 # the PC. (For a full re-run of setup, use "Run setup again".)
 #   <folder> is the build's app\source folder, or the extracted win11-magic-install folder, or a win11-magic-install zip.
-# A build older than the one on this PC is refused, and nothing changes. -AllowOlder puts it on anyway.
+# A build older than the one on this PC, or with programs from another version, is refused, and nothing changes.
+# -AllowOlder puts it on anyway.
 param([Parameter(Mandatory)][string]$Source, [switch]$AllowOlder)
 $ErrorActionPreference = 'Continue'
 $S = 'C:\Windows\Setup\Scripts'; $F = 'C:\Windows\Setup\Files'
@@ -50,6 +51,18 @@ function Get-OlderReason($new, [string]$installedFile) {
     if (-not [version]::TryParse(([IO.File]::ReadAllText($installedFile)).Trim(), [ref]$have)) { return }
     if ($new -lt $have) { "not updated: this copy is version $new, and this PC already has the newer $have. Nothing was changed. To go back to $new on purpose, run Apply-Update.ps1 with -AllowOlder." }
 }
+# app\bin isn't in git, so a folder can still hold programs from an older build. programs.txt (written when a release is
+# made) has the version and the SHA-256 of each. Says why they can't be used, or nothing when they're right.
+function Get-ProgramsReason([string]$binDir, $version) {
+    $exe = Join-Path $binDir 'win11-magic-wm.exe'; $list = Join-Path $binDir 'programs.txt'
+    if (-not (Test-Path -LiteralPath $exe)) { return }
+    $end = 'Nothing was changed. Use the newest Win11-Magic-Install.exe from the releases page. To use this folder anyway, run Apply-Update.ps1 with -AllowOlder.'
+    if (-not (Test-Path -LiteralPath $list)) { return "not updated: nothing says which version the programs in this folder (app\bin) belong to, so they may be old. $end" }
+    $text = [IO.File]::ReadAllText($list)
+    if ($text -notmatch "(?m)^version $([regex]::Escape("$version"))\s*$") { return "not updated: the programs in this folder (app\bin) are not from version $version. $end" }
+    $want = [regex]::Match($text, '(?mi)^([0-9a-f]{64})\s+win11-magic-wm\.exe\s*$').Groups[1].Value
+    if ($want -ne (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash) { return "not updated: the window manager in this folder is not the one that belongs to version $version. $end" }
+}
 
 try {
     # ---------------------------------------------------------------- find the build
@@ -64,7 +77,10 @@ try {
     if (-not $src) { throw "No build found in $Source (expected app\source\firstlogon.ps1)" }
     $newVersion = Get-BuildVersion $src
     Write-Host "Updating from $src (version $newVersion)"
-    $refused = if (-not $AllowOlder) { Get-OlderReason $newVersion $versionFile }
+    $refused = if (-not $AllowOlder) {
+        $why = Get-OlderReason $newVersion $versionFile
+        if ($why) { $why } else { Get-ProgramsReason (Join-Path (Split-Path -Parent $src) 'bin') $newVersion }
+    }
     if ($refused) { throw $refused }
 
     # ---------------------------------------------------------------- scripts and stored settings

@@ -496,7 +496,13 @@ class SetupForm : Form
         wfGo.Click += delegate { JoinChosen(); };
         wfMsg = new Label { ForeColor = Mut, BackColor = Bg, Font = fSmall, AutoSize = false, Text = "Looking for networks\u2026" };
         wfMsg.SetBounds(0, py + (int)(36 * s), w, (int)(22 * s));
-        wf.Controls.AddRange(new Control[] { title, hint, wfList, wfPass, wfGo, wfMsg });
+        // No working Wi-Fi and no cable: the desktop is set up now, and the apps install once there is internet (firstlogon.ps1)
+        var without = new Button { Text = "Set up without internet", FlatStyle = FlatStyle.Flat, BackColor = Band, ForeColor = Fg, Font = fSmall };
+        without.FlatAppearance.BorderSize = 0;
+        without.SetBounds(w - (int)(180 * s), py + (int)(38 * s), (int)(180 * s), (int)(26 * s));
+        without.Click += delegate { try { File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file)), "offline.go"), "yes"); without.Enabled = false; } catch { } };
+        wfMsg.Width = w - (int)(190 * s);
+        wf.Controls.AddRange(new Control[] { title, hint, wfList, wfPass, wfGo, wfMsg, without });
         Controls.Add(wf);
         NetChosen();
         var t = new Thread(ScanLoop) { IsBackground = true };

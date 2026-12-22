@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Force $bin | Out-Null
 $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo "/out:$tmp\fake.exe" "$PSScriptRoot\FakeWinPE.cs"
 if ($LASTEXITCODE) { throw 'FakeWinPE.cs did not compile' }
-$tools = 'reg', 'dism', 'diskpart', 'format', 'bcdboot', 'ping', 'fsutil', 'drvload', 'wpeutil'
+$tools = 'reg', 'dism', 'diskpart', 'format', 'bcdboot', 'ping', 'fsutil', 'drvload', 'wpeutil', 'chkdsk'
 foreach ($t in $tools) { Copy-Item "$tmp\fake.exe" "$bin\$t.exe" }
 $oldPath = $env:Path
 
@@ -28,6 +28,13 @@ function Invoke-Case([string]$Faults, [string[]]$Target, [string]$Cmd, [string]$
     if ($Faults -notmatch 'blank') { Set-Content "$root\partitioned" '' }
     Set-Content "$root\x\aw-answer.txt" 'Y' -Encoding ASCII
     subst X: "$root\x"; subst G: "$root\g"
+    if ($Faults -match 'fresh') {      # a Windows from a moment ago
+        New-Item -ItemType Directory -Force "$root\c\Windows\Setup\Scripts", "$root\c\Windows\Panther" | Out-Null
+        Set-Content "$root\c\Windows\Setup\Scripts\version.txt" '2.9.19'; Set-Content "$root\c\Windows\Panther\unattend.xml" 'x'
+        if ($Faults -match 'started') { Set-Content "$root\c\Windows\Setup\Scripts\specialize.log" 'x' }
+        if ($Faults -match 'again') { Set-Content "$root\g\autowipe.again" 'x' }
+        subst W: "$root\c"
+    }
     try {
         $env:FAKE = $Faults; $env:FAKE_ROOT = $root; $env:AW_GUI = '1'; $env:AW_CHILD = $null
         $env:Path = "$bin;$env:SystemRoot\System32"
@@ -68,7 +75,11 @@ $cases = @(
     @{ N = 'drive letter still in use'; F = 'letterbusy'; Want = 'DONE'; Log = 'the same layout runs again' }
     @{ N = 'EFI format needs NoTrim'; F = 'neednotrim'; Want = 'DONE'; Log = 'Layout 3' }
     @{ N = 'EFI format needs a full format'; F = 'needfull'; Want = 'DONE'; Log = 'Layout 3' }
-    @{ N = 'EFI format needs our own formatter'; F = 'efifail,own'; Want = 'DONE'; Log = 'our own formatter ended with code 0' }
+    @{ N = 'EFI format needs our own formatter'; F = 'efifail,own'; Want = 'DONE'; Log = 'the PC starts Windows' }
+    @{ N = 'NTFS format needs our own formatter'; F = 'ntfsfail,own'; Want = 'DONE'; Log = 'our own NTFS formatter ended with code 0' }
+    @{ N = 'both formats need our own formatter'; F = 'efifail,ntfsfail,own'; Want = 'DONE'; Log = 'our own NTFS formatter ended with code 0' }
+    @{ N = 'our own NTFS refused'; F = 'ntfsfail,own,rawntfsfail'; Want = 'W11M-E314'; Report = 'our own NTFS formatter ended with code 3' }
+    @{ N = 'our own NTFS cannot grow'; F = 'ntfsfail,own,growfail'; Want = 'W11M-E314'; Report = 'could not grow it' }
     @{ N = 'our own formatter refused too'; F = 'efifail,ntfsfail,own,rawfail'; Want = 'W11M-E316'; Report = 'our own formatter ended with code 3' }
     @{ N = 'drive picked in the app'; T = $picked; Want = 'DONE' }
     @{ N = 'crash before erasing'; C = $early; Want = 'W11M-E000'; NoErase = 1; Report = 'unexpected at this time' }
@@ -82,6 +93,10 @@ $cases = @(
     @{ N = 'two matches'; F = 'blank,two'; T = $picked; Want = 'NOTE [W11M-E204]'; NoErase = 1 }
     @{ N = 'nothing picked'; T = @('BUS=NVMe'); Want = 'NOTE [W11M-E205]'; NoErase = 1 }
     @{ N = 'stick used, then a drive chosen'; F = 'blank'; Done = 1; Pick = '0'; Want = 'NOTE [W11M-E206]'; Also = 'DONE' }
+    @{ N = 'the PC starts from the stick again'; F = 'fresh,own'; Done = 1; Want = 'DONE'; Log = 'handing over to it'; NoErase = 1 }
+    @{ N = 'handing over did not help'; F = 'fresh,own,again'; Done = 1; Want = 'NOTE [W11M-E206]'; NoErase = 1 }
+    @{ N = 'handing over is refused'; F = 'fresh,own,rawfail'; Done = 1; Want = 'NOTE [W11M-E206]'; NoErase = 1 }
+    @{ N = 'the stick in a PC that is set up'; F = 'fresh,own,started'; Done = 1; Want = 'NOTE [W11M-E206]'; NoErase = 1 }
     @{ N = 'chosen drive in the report'; F = 'partfail'; Done = 1; Pick = '0'; Want = 'W11M-E311'; Report = 'Target disk: 0 Samsung SSD 980 (500GB) NVMe 476 GB' }
     @{ N = 'clean fails'; F = 'cleanfail'; Want = 'W11M-E301'; Report = 'Last tool message: DiskPart has encountered an error: The request could not be completed.' }
     @{ N = 'write protected'; F = 'readonly'; Want = 'W11M-E302' }
@@ -94,10 +109,12 @@ $cases = @(
     @{ N = 'every format refused'; F = 'efifail,ntfsfail'; Want = 'W11M-E316'; Report = 'Last tool message: Incorrect function' }
     @{ N = 'volumes never open'; F = 'blank,notvisible'; Want = 'W11M-E315' }
     @{ N = 'DISM other'; F = 'dismother'; Want = 'W11M-E401' }
+    @{ N = 'one read error while copying'; F = 'dismonce'; Want = 'DONE'; Log = 'on try 1, copying again' }
     @{ N = 'image damaged'; F = 'dismcorrupt'; Want = 'W11M-E402'; Report = 'Last tool message: Error: 1392 The file or directory is corrupted' }
     @{ N = 'drive full'; F = 'dismfull'; Want = 'W11M-E403' }
     @{ N = 'DISM I/O'; F = 'dismio'; Want = 'W11M-E404' }
-    @{ N = 'no answer file'; F = 'noxml'; Want = 'W11M-E501' }
+    @{ N = 'no answer file'; F = 'noxml'; Want = 'W11M-E501'; NoErase = 1 }
+    @{ N = 'bcdboot fails once'; F = 'bcdonce'; Want = 'DONE'; Log = 'bcdboot failed, trying again' }
     @{ N = 'bcdboot fails'; F = 'bcdfail'; Want = 'W11M-E601' }
 )
 $failed = 0
@@ -109,7 +126,7 @@ foreach ($c in $cases) {
     if ($c.Also -and -not $r.Status.Contains($c.Also)) { $why += "no '$($c.Also)' in the status" }
     if ($c.Log -and -not $r.Log.Contains($c.Log)) { $why += "no '$($c.Log)' in the log" }
     if ($c.Report -and -not $r.Report.Contains($c.Report)) { $why += "no '$($c.Report)' in the report" }
-    if ($c.Want -eq 'DONE' -and -not $src.Contains("set `"AWVER=$($r.Version)`"")) { $why += "the new Windows says version '$($r.Version)'" }
+    if ($c.Want -eq 'DONE' -and -not $c.NoErase -and -not $src.Contains("set `"AWVER=$($r.Version)`"")) { $why += "the new Windows says version '$($r.Version)'" }
     if ($c.NoErase -and $r.Calls -match 'aw-lay') { $why += 'the drive was erased' }
     if ($c.Want -like 'W11M*') {
         if (-not $r.Report.Contains("Code: $($c.Want)")) { $why += 'the stick has no report with the code' }

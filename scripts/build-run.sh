@@ -19,6 +19,12 @@ else
     python3 app/source/build.py app/autounattend.xml >/dev/null
 fi
 
+# The built programs aren't in git, so an old one can be left in app/bin. This list says which version they belong to,
+# and Apply-Update.ps1 checks it before it changes anything.
+if compgen -G 'app/bin/*.exe' > /dev/null; then
+    { sed -n 's/^set "AWVER=\([0-9.]*\)".*/version \1/p' app/autowipe.cmd; (cd app/bin && sha256sum -- *.exe | tr -d '*'); } > app/bin/programs.txt
+fi
+
 # 2. Stage clean release payload
 STAGE="$TMP/payload"
 mkdir -p "$STAGE"

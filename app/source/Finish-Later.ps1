@@ -48,14 +48,32 @@ $bloatJob = Start-Job -ScriptBlock {
 function Test-Online {
     [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' })
 }
+# Waits for the internet as long as the PC is on (up to 20 hours), so apps start installing the moment you join a network
 $online = $false
-for ($i = 0; $i -lt 120 -and -not $online; $i++) {
+for ($i = 0; $i -lt 14400 -and -not $online; $i++) {
     $online = Test-Online
     if (-not $online) { Start-Sleep -Seconds 5 }
 }
-$winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
-if (-not $winget) { $winget = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" }
-if (-not (Test-Path $winget)) { $winget = $null }
+# winget comes with Windows, but on a new account it can take a while to be ready, and it can be missing
+function Find-Winget {
+    $w = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+    if (-not $w) { $w = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe" }
+    if (Test-Path $w) { $w }
+}
+$winget = Find-Winget
+for ($i = 0; $i -lt 3 -and $online -and -not $winget; $i++) {
+    Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 10
+    if (-not ($winget = Find-Winget)) {
+        try {
+            $bundle = Join-Path $env:TEMP 'winget.msixbundle'
+            Invoke-WebRequest -Uri 'https://aka.ms/getwinget' -OutFile $bundle -UseBasicParsing -TimeoutSec 600
+            Add-AppxPackage -Path $bundle -ErrorAction SilentlyContinue
+        } catch { Write-Host "winget download failed: $_" }
+        Start-Sleep -Seconds 10
+        $winget = Find-Winget
+    }
+}
 $intelGpu = [bool]$later.Intel
 
 # Windows updates (as SYSTEM, in the background; they install but never restart the PC)
@@ -75,6 +93,14 @@ if ($later.Updates -and $online) {
 # Discord (Sunbird) and Spotify + Spicetify, if they didn't finish before the restart
 $userDone = Test-Path (Join-Path $env:LOCALAPPDATA 'userphase.done')
 $userTask = Get-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
+if ($later.User -and -not $userDone -and -not $userTask -and $online -and $winget) {
+    # setup had no internet, so it never made this task
+    try {
+        $act = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File $S\userphase.ps1"
+        $pr = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+        $userTask = Register-ScheduledTask -TaskName 'CustomUserSetup' -Action $act -Principal $pr -Force
+    } catch { $failed.Add("Account apps (Discord/Spotify): $_") }
+}
 if ($later.User -and -not $userDone -and $userTask -and $userTask.State -ne 'Running') {
     Start-ScheduledTask -TaskName 'CustomUserSetup' -ErrorAction SilentlyContinue
 }
@@ -506,12 +532,25 @@ if ($bloatJob) {
     Remove-Job $bloatJob -Force -ErrorAction SilentlyContinue
 }
 
-if ($online) {
+# Apps that still aren't in get another go at the next two sign-ins, instead of being dropped after this one
+$again = @(if (-not $winget) { $later.Apps } else { $appsLeft | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Name = $_.Name } } }) | Where-Object { $_ }
+$goes = 1 + [int]$later.Goes
+if ($online -and $again -and $goes -lt 3) {
+    if (-not $winget) { $failed.Add('The app installer (winget) is missing, so your apps are not in yet. They are tried again at the next sign-in.') }
+    $next = @{ Apps = @($again); Intel = $false; Msi = $false; User = [bool]($later.User -and -not (Test-Path (Join-Path $env:LOCALAPPDATA 'userphase.done'))); Updates = $false; Desktop = [bool]$later.Desktop; Goes = $goes }
+    [IO.File]::WriteAllText("$S\later.json", (ConvertTo-Json -InputObject $next -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "$(@($again).Count) app(s) are tried again at the next sign-in"
+} elseif ($online) {
     # Done for good: never runs again
     Unregister-ScheduledTask -TaskName 'CustomFinishLater' -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item "$S\later.json" -Force -ErrorAction SilentlyContinue
 }
 $prob = Join-Path ([Environment]::GetFolderPath('Desktop')) 'SETUP-PROBLEMS.txt'
+# What setup noted about missing internet is out of date once the apps are in
+if ($online -and $winget -and (Test-Path $prob)) {
+    $old = @(Get-Content $prob | Where-Object { $_ -notlike 'No internet during setup*' -and $_ -notlike 'The app installer (winget) was not ready*' })
+    if ($old) { Set-Content $prob $old } else { Remove-Item $prob -Force -ErrorAction SilentlyContinue }
+}
 if ($failed.Count -gt 0) { Add-Content $prob $failed; $failed | ForEach-Object { Write-Host "problem: $_" } }
 # One quiet note when it's all in
 try {

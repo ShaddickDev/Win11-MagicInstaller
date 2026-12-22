@@ -33,10 +33,12 @@ static class FakeWinPE
                 if (all.Contains("NTFS") && Has("ntfsfail")) { Say("Incorrect function."); return 4; }
                 Say("Format complete."); return 0;
             case "w11m-fat32":
-                if (Has("rawfail")) { Say("error: write test: writing failed with 1 Incorrect function."); return 3; }
-                Say("Windows sees " + a[0] + " as FAT32"); return 0;
+                if (Has("rawfail") || (Has("rawntfsfail") && all.Contains("--ntfs"))) { Say("error: write test: writing failed with 1 Incorrect function."); return 3; }
+                if (all.Contains("--boot")) { Say("the PC starts Windows on drive 0 next (Boot0009)"); return 0; }
+                Say("Windows sees " + a[0] + (all.Contains("--ntfs") ? " as NTFS" : " as FAT32")); return 0;
+            case "chkdsk": return 0;
             case "bcdboot":
-                if (Has("bcdfail")) { Say("Failure when attempting to copy boot files."); return 1; }
+                if (Has("bcdfail") || (Has("bcdonce") && Count("bcd") == 1)) { Say("Failure when attempting to copy boot files."); return 1; }
                 return 0;
         }
         return 0;   // ping, fsutil, drvload, wpeutil
@@ -61,7 +63,7 @@ static class FakeWinPE
         {
             if (Has("dismcorrupt")) { Say("Error: 1392\r\n\r\nThe file or directory is corrupted and unreadable."); return 1392; }
             if (Has("dismfull")) { Say("Error: 112\r\n\r\nThere is not enough space on the disk."); return 112; }
-            if (Has("dismio")) { Say("Error: 0x8007045d\r\n\r\nThe request could not be performed because of an I/O device error."); return unchecked((int)0x8007045d); }
+            if (Has("dismio") || (Has("dismonce") && Count("dism") == 1)) { Say("Error: 0x8007045d\r\n\r\nThe request could not be performed because of an I/O device error."); return unchecked((int)0x8007045d); }
             if (Has("dismother")) { Say("Error: 87\r\n\r\nThe parameter is incorrect."); return 87; }
             Directory.CreateDirectory(@"W:\Windows\System32\config");
         }
@@ -115,6 +117,7 @@ static class FakeWinPE
                 if (!Has("notvisible") && !Directory.Exists(d + ":\\")) DefineDosDevice(0, d + ":", dir);
                 File.WriteAllText(Path.Combine(Root, "letter" + d), "");
             }
+            else if (l == "extend filesystem" && Has("growfail")) { Say("\r\nVirtual Disk Service error:\r\nThe volume cannot be extended."); return 1; }
             else if (l == "list volume")
             {
                 Say("  Volume ###  Ltr  Label        Fs     Type        Size     Status     Info");
