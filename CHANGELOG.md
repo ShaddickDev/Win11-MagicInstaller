@@ -1,11 +1,11 @@
 # Changelog
 
-## Next — Windows Stay Where You Left Them
+## 2.9.18 — Windows Stay Where You Left Them
 
 - **The window manager remembers your windows (`memory.rs`):** which screen, workspace and tile each one has, the sizes of the tiles, and which windows float. An update used to put everything on one workspace; now nothing moves.
 - **After restarting the PC**, each program goes back to its old place when it opens again within ten minutes. The layout is saved just before Windows closes everything. With several windows of one program, titles decide which is which.
 - The layout is kept on this PC only, in `%LOCALAPPDATA%\Win11MagicWM\layout.txt`.
-- **Windows no longer overlap when a program refuses to get as small as its tile:** it gets the size it needs and its neighbours take the rest.
+- **Windows no longer overlap when a program refuses to get as small as its tile:** it gets the size it needs and its neighbours take the rest. Programs that together need more than the screen still overlap.
 
 ## 2.9.17 — Tiling That Works Like Hyprland
 
