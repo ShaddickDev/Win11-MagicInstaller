@@ -3,7 +3,8 @@
 # configures crash-proof MKV + auto-remux to MP4, 60s Replay Buffer (512 MB cap), 48 kHz audio + RNNoise mic
 # suppression, and a clean 3-scene starter collection (Gaming / Desktop / BRB).
 # Applied once via marker so user tweaks in OBS are preserved afterwards (pass -Force to re-apply).
-# -Upgrade: only swaps CPU encoding for the graphics card's, when its driver arrived after the first run and OBS is untouched.
+# -Upgrade: for a PC that already has these settings. Repairs the start-up error of older versions, and swaps CPU encoding
+# for the graphics card's when its driver arrived after the first run. Scenes and everything you changed stay as they are.
 param([switch]$Force, [switch]$Upgrade)
 $ErrorActionPreference = 'Continue'
 
@@ -14,11 +15,55 @@ $obsExe = @(
 
 $obsDir = Join-Path $env:APPDATA 'obs-studio'
 $marker = Join-Path $obsDir '.win11magic-obs-defaults'
+$cpuStream = '{"bitrate":6000,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CBR"}'
+$cpuRec    = '{"crf":20,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CRF"}'
+
+# Up to 2.9.18 this script wrote global.ini as OBS 30's. OBS 31 and later then want to turn it into user.ini, find the
+# user.ini written here and stop with "Unable to migrate global configuration" at every start. This says that it's done.
+# Nothing else in the file changes, and a copy of it is kept. Returns $true when it changed something.
+function Repair-ObsGlobalIni([string]$dir) {
+    $g = Join-Path $dir 'global.ini'
+    if (-not (Test-Path -LiteralPath $g) -or -not (Test-Path -LiteralPath (Join-Path $dir 'user.ini'))) { return $false }
+    $bytes = [IO.File]::ReadAllBytes($g)
+    $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF     # OBS writes one
+    $text = [IO.File]::ReadAllText($g)
+    $general = [regex]::Match($text, '(?ms)^\[General\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)')
+    if (-not $general.Success) { return $false }
+    $body = $general.Groups['body']
+    $last = [regex]::Match($body.Value, '(?m)^LastVersion=(\d+)')
+    if (-not $last.Success -or [int64]$last.Groups[1].Value -ge 520093696) { return $false }      # 31.0.0
+    if ($body.Value -match '(?mi)^Pre31Migrated=(true|1)\s*$') { return $false }
+    $rest = [regex]::Replace($body.Value, '(?mi)^Pre31Migrated=.*(\r?\n|\z)', '')
+    Copy-Item -LiteralPath $g -Destination "$g.before-repair" -Force -ErrorAction Stop
+    $text = $text.Substring(0, $body.Index) + "Pre31Migrated=true`r`n" + $rest + $text.Substring($body.Index + $body.Length)
+    [IO.File]::WriteAllText($g, $text, (New-Object System.Text.UTF8Encoding($bom)))
+    $true
+}
+# Is the profile still using the CPU encoding this script chose? Settings you saved in OBS look different, and stay.
+function Test-CpuProfile([string]$dir) {
+    $ini = Join-Path $dir 'basic.ini'; $st = Join-Path $dir 'streamEncoder.json'; $re = Join-Path $dir 'recordEncoder.json'
+    foreach ($f in $ini, $st, $re) { if (-not (Test-Path -LiteralPath $f)) { return $false } }
+    $text = [IO.File]::ReadAllText($ini)
+    $text -match '(?m)^Encoder=obs_x264\s*$' -and $text -match '(?m)^RecEncoder=obs_x264\s*$' -and
+        [IO.File]::ReadAllText($st).Trim() -eq $cpuStream -and [IO.File]::ReadAllText($re).Trim() -eq $cpuRec
+}
+# The best graphics card for encoding, from the names Windows gives. A real Intel Arc card comes before the small AMD
+# graphics inside a Ryzen: OBS draws on the card the monitor is on, and the encoder has to be on the same one.
+function Get-GpuVendor([string[]]$names) {
+    $all = ($names -join ' ').ToUpperInvariant()
+    if ($all -match 'NVIDIA|GEFORCE|RTX|GTX|QUADRO') { return 'nvidia' }
+    if ($all -match '\bARC\b' -and $all -notmatch 'RADEON(\(TM\))? (RX|PRO)') { return 'intel' }
+    if ($all -match 'AMD|RADEON') { return 'amd' }
+    if ($all -match 'INTEL|\bARC\b|IRIS|UHD') { return 'intel' }
+    'cpu'
+}
+
 if ($Upgrade) {
-    $ini = Join-Path $obsDir 'basic\profiles\MagicStream\basic.ini'
-    if (-not (Test-Path $marker) -or -not (Test-Path $ini) -or (Get-Content $marker -Raw) -notmatch 'GPU=cpu') { exit 0 }
-    if ((Get-Item $ini).LastWriteTime -gt (Get-Item $marker).LastWriteTime.AddSeconds(5)) { exit 0 }     # changed since: yours now
-    if (Get-Process obs64 -ErrorAction SilentlyContinue) { exit 0 }
+    if (-not (Test-Path $marker)) { exit 0 }
+    # OBS writes its settings back when it closes, so a repair made while it's open would be lost
+    if (Get-Process obs64 -ErrorAction SilentlyContinue) { Write-Host '  OBS is open: its settings are checked at the next update'; exit 0 }
+    if (Repair-ObsGlobalIni $obsDir) { Write-Host '  OBS: repaired the "Unable to migrate global configuration" error (the old file is global.ini.before-repair)' }
+    if ((Get-Content $marker -Raw) -notmatch 'GPU=cpu' -or -not (Test-CpuProfile (Join-Path $obsDir 'basic\profiles\MagicStream'))) { exit 0 }
 }
 elseif (-not $Force -and (Test-Path $marker)) { exit 0 }
 
@@ -31,11 +76,7 @@ New-Item -ItemType Directory -Force -Path $recDir | Out-Null
 # Detect discrete / best hardware encoder GPU
 $gpuVendor = 'cpu'
 try {
-    $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.AdapterCompatibility)" })
-    $allGpu = ($gpus -join ' ').ToUpperInvariant()
-    if ($allGpu -match 'NVIDIA|GEFORCE|RTX|GTX|QUADRO') { $gpuVendor = 'nvidia' }
-    elseif ($allGpu -match 'AMD|RADEON') { $gpuVendor = 'amd' }
-    elseif ($allGpu -match 'INTEL|ARC|IRIS|UHD') { $gpuVendor = 'intel' }
+    $gpuVendor = Get-GpuVendor @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.AdapterCompatibility)" })
 } catch { }
 
 if ($Upgrade -and $gpuVendor -eq 'cpu') { exit 0 }
@@ -62,9 +103,24 @@ switch ($gpuVendor) {
     default {
         $streamEnc = 'obs_x264'
         $recEnc    = 'obs_x264'
-        $streamJson = '{"bitrate":6000,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CBR"}'
-        $recJson    = '{"crf":20,"keyint_sec":2,"preset":"veryfast","profile":"high","rate_control":"CRF"}'
+        $streamJson = $cpuStream
+        $recJson    = $cpuRec
     }
+}
+
+if ($Upgrade) {
+    # Only the encoder changes: the profile's other settings and the scenes may be yours by now
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $profDir = Join-Path $obsDir 'basic\profiles\MagicStream'; $ini = Join-Path $profDir 'basic.ini'
+    $text = [IO.File]::ReadAllText($ini)
+    $text = [regex]::Replace($text, '(?m)^Encoder=obs_x264(?=\s*$)', "Encoder=$streamEnc")
+    $text = [regex]::Replace($text, '(?m)^RecEncoder=obs_x264(?=\s*$)', "RecEncoder=$recEnc")
+    [IO.File]::WriteAllText((Join-Path $profDir 'streamEncoder.json'), $streamJson + "`r`n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $profDir 'recordEncoder.json'), $recJson + "`r`n", $utf8)
+    [IO.File]::WriteAllText($ini, $text, $utf8)
+    Set-Content $marker ((Get-Content $marker -Raw).Trim() -replace 'GPU=cpu', "GPU=$gpuVendor")
+    Write-Host "  OBS records and streams with the graphics card now ($recEnc)"
+    exit 0
 }
 
 # Detect primary monitor resolution for Base Canvas -> 1080p60 Output
@@ -97,7 +153,8 @@ $globalIni = @"
 FirstRun=true
 EnableAutoUpdates=false
 PreReleases=false
-LastVersion=503316480
+LastVersion=520093696
+Pre31Migrated=true
 ConfirmOnExit=false
 
 [BasicWindow]
