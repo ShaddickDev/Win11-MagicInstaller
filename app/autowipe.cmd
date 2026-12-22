@@ -660,7 +660,7 @@ echo Target disk: !TARGET! !DMODEL! !TSIZE!
 echo Drive before install: !DSTATE!
 echo Last tool message: !ERRDETAIL!
 echo Stick mode: MODE=!MODE! picked model=!MODEL! bus=!BUS! size=!SIZEGB! GB
-echo Context: app/autowipe.cmd runs in Windows PE. Every code is in ERROR-CODES.md in the win11-magic-install repository.
+echo Context: app/autowipe.cmd runs in Windows PE. Every code is in ERROR-CODES.md in the Win11-MagicInstaller repository.
 echo --- drives Windows Setup sees ---
 if exist X:\aw-disks.txt type X:\aw-disks.txt
 echo --- full log, newest last ---

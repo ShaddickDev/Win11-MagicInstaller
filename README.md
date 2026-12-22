@@ -6,19 +6,19 @@ Fast, hands-free Windows 11 Pro USB builder and tiling desktop setup.
 
 | OS | File | Run |
 |---|---|---|
-| **Linux** | [`Win11-Magic-Install.run`](https://github.com/ShaddickDev/win11-magic-install/releases/latest/download/Win11-Magic-Install.run) | `chmod +x Win11-Magic-Install.run && ./Win11-Magic-Install.run` |
-| **Windows** | [`Win11-Magic-Install.exe`](https://github.com/ShaddickDev/win11-magic-install/releases/latest/download/Win11-Magic-Install.exe) | Double-click `Win11-Magic-Install.exe` |
+| **Linux** | [`Win11-Magic-Install.run`](https://github.com/ShaddickDev/Win11-MagicInstaller/releases/latest/download/Win11-Magic-Install.run) | `chmod +x Win11-Magic-Install.run && ./Win11-Magic-Install.run` |
+| **Windows** | [`Win11-Magic-Install.exe`](https://github.com/ShaddickDev/Win11-MagicInstaller/releases/latest/download/Win11-Magic-Install.exe) | Double-click `Win11-Magic-Install.exe` |
 
 ### CLI Download (Private Repo)
 
 ```bash
 # Linux
-gh release download --repo ShaddickDev/win11-magic-install -p 'Win11-Magic-Install.run' && chmod +x Win11-Magic-Install.run && ./Win11-Magic-Install.run
+gh release download --repo ShaddickDev/Win11-MagicInstaller -p 'Win11-Magic-Install.run' && chmod +x Win11-Magic-Install.run && ./Win11-Magic-Install.run
 ```
 
 ```powershell
 # Windows
-gh release download --repo ShaddickDev/win11-magic-install -p 'Win11-Magic-Install.exe'
+gh release download --repo ShaddickDev/Win11-MagicInstaller -p 'Win11-Magic-Install.exe'
 .\Win11-Magic-Install.exe
 ```
 
