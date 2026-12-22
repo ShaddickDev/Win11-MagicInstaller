@@ -177,7 +177,6 @@ sealed class ReadyWindow : NativeWindow, IDisposable
                 f.DrawToBitmap(b, new Rectangle(Point.Empty, b.Size));
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (GraphicsPath p = new GraphicsPath()) { p.AddArc(0, 0, 20, 20, 0, 90); g.FillPath(Brushes.Navy, p); }
-                if (FontFamily.Families.Length == 0) return;    // the first look through the installed fonts is slow
                 g.DrawString("Aa", text, Brushes.White, 0, 0);
                 TextRenderer.DrawText(g, "Aa \U000F035C", icon, new Rectangle(0, 0, 200, 40), Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 TextRenderer.DrawText(g, "Aa", text, new Rectangle(0, 40, 200, 40), Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);

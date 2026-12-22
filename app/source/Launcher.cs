@@ -404,7 +404,9 @@ class LauncherForm : Form
 
     static string FontOr(string want, string fallback)
     {
-        foreach (FontFamily f in FontFamily.Families) if (f.Name == want) return want;
+        // Asking for the font by name is quick; going through every installed one is not. Windows gives another when it's missing.
+        try { using (Font f = new Font(want, 9f)) if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name; }
+        catch { }
         return fallback;
     }
 
