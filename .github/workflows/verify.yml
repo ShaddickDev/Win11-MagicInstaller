@@ -40,7 +40,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile all 12 C# 5 desktop tools with .NET Framework 4.x csc.exe
+      - name: Compile all 13 C# 5 desktop tools with .NET Framework 4.x csc.exe
         shell: pwsh
         run: |
           $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -50,6 +50,7 @@ jobs:
             @{ Src = 'SetupUI.cs';       Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.DirectoryServices.AccountManagement.dll') },
             @{ Src = 'Menu.cs';          Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'ThemeMenu.cs';     Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+            @{ Src = 'ThemeSwitch.cs';   Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'FullscreenKey.cs'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Launcher.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
             @{ Src = 'Keybinds.cs';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
@@ -68,7 +69,7 @@ jobs:
             & $csc /nologo /codepage:65001 /target:winexe /optimize+ "/out:$exe" @refs $src
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile $($t.Src)" }
           }
-          Write-Host "All 12 C# 5 tools compiled cleanly!"
+          Write-Host "All 13 C# 5 tools compiled cleanly!"
 
   verify-windows-setup:
     runs-on: windows-latest
@@ -130,6 +131,14 @@ jobs:
           name: dock-pictures
           path: dock-pictures
           if-no-files-found: ignore
+
+  verify-windows-theme-switch:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Change themes for real and time it
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-theme-switch.ps1
 
   verify-windows-rust:
     runs-on: windows-latest
