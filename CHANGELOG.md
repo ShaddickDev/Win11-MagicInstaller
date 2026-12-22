@@ -1,8 +1,14 @@
 # Changelog
 
-## Next — More Games Recognised
+## 2.9.20 — Themes Change in Well Under a Second
 
-- **The window manager also leaves games alone when they start through Easy Anti-Cheat's `start_protected_game.exe` or a BattlEye starter** (names that end in `_BE.exe` or contain `BattlEye`).
+- **Theme and wallpaper changes show almost at once (`ThemeSwitch.cs`):** the bar, borders, dock, wallpaper and Windows colours change first. On Windows test machines the bar took 1.7 to 5.9 seconds before and 0.1 to 0.8 now, with the same colours.
+- **Slow programs no longer hold up the rest (`Set-Theme.ps1`):** Windows Terminal, Flow Launcher, the lock screen and Spotify follow in the background. Pick another theme meanwhile and the newest one wins.
+- **Spotify keeps playing:** a theme change no longer restarts it. Its new colours show the next time you open it.
+- **Flow Launcher only restarts when its look changed.**
+- **The bar no longer misses a theme** when another program is reading its colour file at that moment.
+- **Timings** of every change are in `~\.config\desktop-theme\theme-switch.log`.
+- **New test:** `scripts/test-theme-switch.ps1` changes themes for real on Windows and fails when it gets slow.
 
 ## 2.9.19 — OBS Opens Without an Error, and Disk Layouts Try Again
 
