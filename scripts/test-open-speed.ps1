@@ -43,23 +43,36 @@ public static class O {
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int w, int h);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr to, int x, int y, int w, int h, IntPtr from, int fx, int fy, uint op);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
     public static IntPtr Last;
+    public static double Seen;    // when the window was first there, drawn or not
     public static bool Exists(string t) { return FindWindow(null, t) != IntPtr.Zero; }
     public static string Title(IntPtr h) { StringBuilder b = new StringBuilder(300); GetWindowText(h, b, 300); return b.ToString(); }
     public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
     static HashSet<IntPtr> Shown() { HashSet<IntPtr> s = new HashSet<IntPtr>(); EnumWindows(delegate(IntPtr h, IntPtr l) { RECT r; if (IsWindowVisible(h) && GetWindowRect(h, out r) && r.R - r.L > 100 && r.B - r.T > 60) s.Add(h); return true; }, IntPtr.Zero); return s; }
-    static uint[] Look(RECT r) { IntPtr dc = GetDC(IntPtr.Zero); uint[] c = new uint[4]; for (int i = 0; i < 4; i++) c[i] = GetPixel(dc, r.L + 14 + i * 9, r.B - 16 - i * 3); ReleaseDC(IntPtr.Zero, dc); return c; }
+    // Reads the screen once: every read waits for the next frame, so four of them would add up to 60 ms to the times
+    static bool Drawn(RECT r) {
+        IntPtr dc = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(dc), bmp = CreateCompatibleBitmap(dc, 28, 10), old = SelectObject(mem, bmp);
+        BitBlt(mem, 0, 0, 28, 10, dc, r.L + 14, r.B - 25, 0x40CC0020);
+        bool ok = true; for (int i = 0; i < 4; i++) if (GetPixel(mem, i * 9, 9 - i * 3) == 0xFFFFFF) ok = false;
+        SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, dc); return ok;
+    }
     static bool Down(byte v, bool up) { keybd_event(v, 0, up ? 2u : 0u, UIntPtr.Zero); return true; }
     public static void Press(byte[] keys) { foreach (byte k in keys) Down(k, false); for (int i = keys.Length - 1; i >= 0; i--) Down(keys[i], true); }
     // Milliseconds until a new window is there and has drawn itself over the white desktop; -1 if it never comes
     public static double Time(byte[] keys, int ms) {
-        HashSet<IntPtr> before = Shown(); Stopwatch w = Stopwatch.StartNew(); Press(keys); Last = IntPtr.Zero;
+        HashSet<IntPtr> before = Shown(); Stopwatch w = Stopwatch.StartNew(); Press(keys); Last = IntPtr.Zero; Seen = -1;
         while (w.ElapsedMilliseconds < ms) {
-            foreach (IntPtr h in Shown()) { RECT r; if (before.Contains(h) || !GetWindowRect(h, out r)) continue; uint[] c = Look(r); if (c[0] != 0xFFFFFF && c[1] != 0xFFFFFF && c[2] != 0xFFFFFF) { Last = h; return w.Elapsed.TotalMilliseconds; } }
+            foreach (IntPtr h in Shown()) { RECT r; if (before.Contains(h) || !GetWindowRect(h, out r)) continue; if (Seen < 0) Seen = w.Elapsed.TotalMilliseconds; if (Drawn(r)) { Last = h; return w.Elapsed.TotalMilliseconds; } }
             Thread.Sleep(1);
         }
         return -1;
@@ -70,6 +83,11 @@ public static class O {
 # A white desktop with nothing on it, so a window that has drawn itself stands out
 Add-Type -Name D -Namespace N -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(uint a, uint b, string s, uint f); [DllImport("user32.dll")] public static extern bool SetSysColors(int n, int[] e, int[] c);'
 [void][N.D]::SystemParametersInfo(20, 0, '', 3); [void][N.D]::SetSysColors(1, @(1), @(0xFFFFFF))
+# As on an installed PC: Windows' own Win+key shortcuts are off, so ours can be registered
+$policy = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+New-Item $policy -Force | Out-Null; Set-ItemProperty $policy NoWinKeys 1 -Type DWord
+Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 4
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep -Seconds 4 }
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep -Seconds 1
 
 $wmProc = Start-Process "$work\Win11 Magic Install WM.exe" -PassThru
@@ -93,10 +111,12 @@ Start-Sleep -Seconds 12
 $ready = Get-Process 'Win11 Magic Install Ready' -ErrorAction SilentlyContinue
 $slow = @()
 foreach ($way in $ways) {
-    $times = @(); $front = 0
+    $times = @(); $seen = @(); $front = 0
     for ($i = 0; $i -lt 6; $i++) {
-        $t = [O]::Time([byte[]]$way[1], 8000)
-        $times += [Math]::Round($t)
+        $cpu = if ($ready) { $ready.Refresh(); $ready.TotalProcessorTime.TotalMilliseconds }
+        $t = [O]::Time([byte[]]$way[1], 5000)
+        $times += [Math]::Round($t); $seen += [Math]::Round([O]::Seen)
+        if ($ready -and $i -eq 0) { $ready.Refresh(); Write-Host "      first open: processor $([Math]::Round($ready.TotalProcessorTime.TotalMilliseconds - $cpu)) ms, $($ready.Modules.Count) modules" }
         if ($t -lt 0) { continue }
         $h = [O]::Last
         Start-Sleep -Milliseconds 250
@@ -107,7 +127,7 @@ foreach ($way in $ways) {
         Start-Sleep -Milliseconds 700
     }
     $rest = @($times | Select-Object -Skip 1 | Sort-Object)
-    Write-Host ("TIME  {0,-34} first {1,5} ms, then {2,5} ms   [{3}]" -f $way[0], $times[0], $rest[2], ($times -join ', '))
+    Write-Host ("TIME  {0,-34} first {1,5} ms, then {2,5} ms   [{3}]   there at [{4}]" -f $way[0], $times[0], $rest[2], ($times -join ', '), ($seen -join ', '))
     if (-not $Compare) {
         Check (@($times | Where-Object { $_ -lt 0 }).Count -eq 0 -and $front -eq 6) "$($way[0]): opens and gets the keyboard every time ($front of 6)"
     }
@@ -123,7 +143,7 @@ if (-not $Compare) {
     [void][O]::Time([byte[]]@($W, [byte]0x20), 8000); $h = [O]::Last; Start-Sleep -Milliseconds 400
     [O]::Press([byte[]]@($W, [byte]0x20))
     for ($n = 0; $n -lt 60 -and [O]::IsWindow($h); $n++) { Start-Sleep -Milliseconds 50 }
-    Check (-not [O]::IsWindow($h)) 'the same shortcut closes the launcher again'
+    Check ($h -ne [IntPtr]::Zero -and -not [O]::IsWindow($h)) 'the same shortcut closes the launcher again'
     Start-Sleep -Milliseconds 500
 
     # An update can replace a menu while it is loaded, and the new one is used

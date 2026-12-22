@@ -16553,6 +16553,8 @@ sealed class ToastForm : Form
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -16687,6 +16689,50 @@ sealed class ReadyWindow : NativeWindow, IDisposable
             try { if (File.Exists(t.Path)) Compile(Load(t).Module.Assembly); }
             catch (Exception e) { Log(e); }
         }
+        Thread w = new Thread(Warm);
+        w.SetApartmentState(ApartmentState.STA);
+        w.IsBackground = true;
+        w.Priority = ThreadPriority.BelowNormal;
+        w.Start();
+    }
+
+    // The first window of a program also waits for fonts, themes and .NET's drawing code. Makes one like the menus' and
+    // draws it into a picture, without ever showing it, so the first real one doesn't wait.
+    static void Warm()
+    {
+        try
+        {
+            using (Form f = new Form())
+            using (TextBox box = new TextBox())
+            using (Font icon = new Font("JetBrainsMono Nerd Font", 14f))
+            using (Font text = new Font("Segoe UI", 11f))
+            using (Bitmap b = new Bitmap(400, 200))
+            using (Graphics g = Graphics.FromImage(b))
+            using (System.Windows.Forms.Timer t = new System.Windows.Forms.Timer())
+            {
+                f.FormBorderStyle = FormBorderStyle.None;
+                f.ShowInTaskbar = false;
+                f.Opacity = 0.98;
+                f.ClientSize = b.Size;
+                box.BorderStyle = BorderStyle.None;
+                box.Font = text;
+                f.Controls.Add(box);
+                IntPtr h = f.Handle;
+                h = box.Handle;
+                f.DrawToBitmap(b, new Rectangle(Point.Empty, b.Size));
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath p = new GraphicsPath()) { p.AddArc(0, 0, 20, 20, 0, 90); g.FillPath(Brushes.Navy, p); }
+                if (FontFamily.Families.Length == 0) return;    // the first look through the installed fonts is slow
+                g.DrawString("Aa", text, Brushes.White, 0, 0);
+                TextRenderer.DrawText(g, "Aa \U000F035C", icon, new Rectangle(0, 0, 200, 40), Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, "Aa", text, new Rectangle(0, 40, 200, 40), Color.White, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextRenderer.MeasureText("Aa", text);
+                t.Interval = 1000;
+                t.Start();
+                Application.DoEvents();
+            }
+        }
+        catch (Exception e) { Log(e); }
     }
 
     static void Compile(Assembly a)
