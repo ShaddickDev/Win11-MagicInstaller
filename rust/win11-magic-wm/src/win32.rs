@@ -267,6 +267,8 @@ fn query_exe_basename(pid: u32) -> String {
 pub struct EnumWinInfo {
     pub hwnd: WinId,
     pub exe: String,
+    pub class: String,
+    pub title: String,
     pub rect: Rect,
     pub tileable: bool,
     pub maximized: bool,
@@ -371,6 +373,8 @@ pub fn scan_visible_windows(
         out.push(EnumWinInfo {
             hwnd,
             exe,
+            class,
+            title,
             rect,
             tileable,
             maximized: is_window_maximized(hwnd),
