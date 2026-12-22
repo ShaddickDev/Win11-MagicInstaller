@@ -111,8 +111,8 @@ def main():
                           *(["-accel", "tcg,thread=multi,tb-size=1024", "-cpu", "Nehalem"] if a.tcg else ["-accel", "kvm", "-cpu", "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time"]),
                           "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
                           "-drive", f"if=pflash,format=raw,file={out}/vars.fd",
-                          "-drive", f"file={disk},if=none,id=d,format=raw,discard=unmap", "-device", "nvme,drive=d,serial=W11MTEST",
-                          "-device", "qemu-xhci", "-drive", f"file={a.stick},if=none,id=u,format=raw", "-device", "usb-storage,drive=u,removable=on",
+                          "-drive", f"file={disk},if=none,id=d,format=raw,discard=unmap,cache=unsafe", "-device", "nvme,drive=d,serial=W11MTEST",
+                          "-device", "qemu-xhci", "-drive", f"file={a.stick},if=none,id=u,format=raw,cache=unsafe", "-device", "usb-storage,drive=u,removable=on",
                           "-device", "usb-tablet", *net, "-rtc", "base=localtime", "-display", "none", "-vga", "std",
                           "-qmp", f"unix:{sock},server,nowait"], stderr=open(out / "qemu.log", "w"))
     m = Qmp(sock); g = Guest(disk)
@@ -166,6 +166,8 @@ def main():
                 break
         note(f"stopping, reached: {state}")
         if a.until != "pe":
+            m.cmd("send-key", keys=[{"type": "qcode", "data": "shift"}])        # the screen may have gone off by itself
+            time.sleep(10)
             m.cmd("screendump", filename=str(out / "screens" / "final.png"), format="png")
             m.cmd("system_powerdown")
             try:
