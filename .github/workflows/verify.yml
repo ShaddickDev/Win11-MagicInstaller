@@ -128,7 +128,9 @@ jobs:
       - name: Keep the pictures of the panel
         if: always()
         shell: pwsh
-        run: Copy-Item "$env:TEMP\w11m-panel-test\pictures" panel-pictures -Recurse -ErrorAction SilentlyContinue
+        run: |
+          Copy-Item "$env:TEMP\w11m-panel-test\pictures" panel-pictures -Recurse -ErrorAction SilentlyContinue
+          foreach ($f in Get-ChildItem panel-pictures) { $t = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName)); for ($i = 0; $i -lt $t.Length; $i += 4000) { "PIC $($f.Name) " + $t.Substring($i, [Math]::Min(4000, $t.Length - $i)) } }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
