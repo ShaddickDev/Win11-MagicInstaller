@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.9.12 — SignalRGB Loads the Updated Effect
+
+- **An update to the lighting effect reaches your lights (`Sync-SignalRGB.ps1`):** SignalRGB keeps running the copy it loaded at start-up. After an update the old animation stayed on, which could pulse several times too fast on a high refresh rate screen. SignalRGB is now restarted once when the effect's code is newer than what it has loaded.
+- **No blink from repeated syncs:** colours that are already on aren't sent again.
+
 ## 2.9.11 — Screenshots Without the Error Window
 
 - **No more "Starting a second message loop" error (`Capture.cs`):** picking a region, a colour or text took the screenshot and then stopped with a .NET error instead of showing the "copied" pop-up. Until that error was closed, new region, colour and text captures did nothing.

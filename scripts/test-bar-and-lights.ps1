@@ -107,7 +107,7 @@ class L { static void Main(string[] a) {
 & $csc /nologo /target:winexe "/out:$vortx\SignalRgbLauncher.exe" "$work\launcher.cs"
 $effect = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WhirlwindFX\Effects\Win11 Magic Theme.html'
 $flag = Join-Path $state 'signalrgb-sync'
-Remove-Item $effect, $flag, $calls -Force -ErrorAction SilentlyContinue
+Remove-Item $effect, $flag, $calls, (Join-Path $state 'signalrgb-effect') -Force -ErrorAction SilentlyContinue
 function Run-Sync([string[]]$a) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $sync @a | Out-Null }
 function Get-Calls { @(Get-Content $calls -ErrorAction SilentlyContinue) }
 function Get-Id { (Get-Process SignalRgb -ErrorAction SilentlyContinue | Select-Object -First 1).Id }
@@ -118,7 +118,7 @@ Start-Process "$vortx\SignalRgb.exe"; [void](Wait-For { Get-Id }); $old = Get-Id
 Set-Palette '#112233' '#ff8800'
 Run-Sync '-Enable'
 Check ((Test-Path $flag) -and (Test-Path $effect)) 'turning it on writes the effect'
-Check ((Get-Id) -and (Get-Id) -ne $old) 'SignalRGB is restarted once, so it finds the new effect'
+Check ((Get-Id) -and (Get-Id) -ne $old) 'SignalRGB is restarted, so it finds the new effect'
 $want = '--url=effect/apply/Win11%20Magic%20Theme?color1=112233&color2=ff8800&-silentlaunch-'
 [void](Wait-For { (Get-Calls)[-1] -eq $want })
 Check ((Get-Calls)[-1] -eq $want) "the theme's colours are sent ($((Get-Calls)[-1]))"
@@ -127,7 +127,19 @@ Set-Palette '#445566' '#00ff88'
 Run-Sync '-Sync'
 [void](Wait-For { (Get-Calls)[-1] -like '*445566*' })
 Check ((Get-Calls)[-1] -like '*color1=445566&color2=00ff88*' -and (Get-Id) -eq $old) 'a theme change sends the new colours without a restart'
+# As after an update: the new effect is already on disk, but SignalRGB has been running since before that
+$codeFile = Join-Path $state 'signalrgb-effect'
+Remove-Item $codeFile -Force
+Run-Sync '-Sync'
+$new = Get-Id
+Check ($new -and $new -ne $old) 'an updated effect restarts SignalRGB once'
+Run-Sync '-Sync'
+Check ((Get-Id) -eq $new) 'and only once'
+$selected = 'HKCU:\Software\WhirlwindFX\SignalRgb\effects\selected'
+New-Item $selected -Force | Out-Null; Set-ItemProperty $selected -Name name -Value 'Win11 Magic Theme'
 $n = @(Get-Calls).Count
+Run-Sync '-Sync'
+Check (@(Get-Calls).Count -eq $n) 'colours that are already on are not sent again'
 Run-Sync '-Disable'; Run-Sync '-Sync'
 Check (-not (Test-Path $flag) -and @(Get-Calls).Count -eq $n) 'turning it off stops it'
 Check ((Get-Content (Join-Path $state 'signalrgb-sync.log') -Raw) -match 'Sync turned off') 'what it did is in signalrgb-sync.log'

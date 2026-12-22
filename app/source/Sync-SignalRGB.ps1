@@ -152,7 +152,7 @@ $html = @"
     var canvas = document.getElementById("exCanvas");
     var ctx = canvas.getContext("2d");
     var phase = 0;
-    var last = 0;
+    var last = Date.now();
 
     function hexToRgb(hex, fallback) {
       if (typeof hex !== "string") return fallback;
@@ -175,12 +175,13 @@ $html = @"
       return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
     }
 
-    function render(now) {
+    function render() {
       var c1 = hexToRgb(typeof color1 !== "undefined" ? color1 : "$bg", [46, 52, 64]);
       var c2 = hexToRgb(typeof color2 !== "undefined" ? color2 : "$ac", [136, 192, 208]);
       var sp = (typeof speed !== "undefined" && !isNaN(Number(speed))) ? Number(speed) : 3;
       // by the clock, not per frame: the same speed on a 60 Hz and a 280 Hz screen
-      phase += 0.008 * sp * Math.min((now - last) / 16.67, 6);
+      var now = Date.now();
+      phase += 0.008 * sp * Math.max(0, Math.min((now - last) / 16.67, 6));
       last = now;
 
       var w = canvas.width;
@@ -212,7 +213,21 @@ $html = @"
 </html>
 "@
 
-$isNew = -not (Test-Path -LiteralPath $effectFile)
+# SignalRGB reads an effect's code when it starts and keeps running that copy, so it has to be restarted once when the
+# code is newer than the running SignalRGB (an update, or the first time). Colours don't count: they go by URL.
+$codeFile = Join-Path $stateDir 'signalrgb-effect'
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$code = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($html.Replace($bg, '').Replace($ac, '')))).Replace('-', '')
+$known = @(Get-Content -LiteralPath $codeFile -ErrorAction SilentlyContinue)      # code, when it was written, colours last sent
+$codeSince = [long]0
+if (-not (Test-Path -LiteralPath $effectFile) -or $known[0] -ne $code -or -not [long]::TryParse([string]$known[1], [ref]$codeSince)) {
+    $codeSince = [DateTime]::UtcNow.Ticks
+    $known = @()
+}
+function Save-Known([string]$sent) {
+    try { [IO.File]::WriteAllLines($codeFile, [string[]]@($code, [string]$codeSince, $sent)) } catch { }
+}
+Save-Known ([string]$known[2])
 try { [System.IO.File]::WriteAllText($effectFile, $html, (New-Object System.Text.UTF8Encoding($false))) }
 catch { Write-Log "Could not write ${effectFile}: $_" }
 
@@ -255,15 +270,23 @@ if (-not $launcher) {
 }
 else {
     $running = [bool](Get-SignalRgb)
-    if ($isNew -and $running) {
-        # SignalRGB only finds new effects when it starts, so the first time it has to be restarted
-        Write-Log 'New effect: restarting SignalRGB so it finds it.'
+    $restart = $false
+    if ($running) {
+        $started = (Get-SignalRgb).StartTime
+        $restart = if ($started) { $started.ToUniversalTime().Ticks -lt $codeSince } else { -not $known }
+    }
+    if ($restart) {
+        Write-Log 'The effect is new or was updated: restarting SignalRGB once so it loads it.'
         Get-Process -Name 'SignalRgb' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         for ($i = 0; $i -lt 20 -and (Get-SignalRgb); $i++) { Start-Sleep -Milliseconds 250 }
         $running = [bool](Get-SignalRgb)
-        if ($running) { Write-Log 'SignalRGB could not be closed. Restart it once yourself to see the effect.' }
+        if ($running) { Write-Log 'SignalRGB could not be closed. Restart it once yourself to load the effect.' }
     }
-    Send-Effect
+    # Sending it again starts the effect over, which shows as a blink: not when these colours are already on
+    if ($running -and -not $Enable -and $known[2] -eq "$bg $ac" -and (Get-CurrentEffect) -eq $effectName) {
+        Write-Log "$bg / $ac is already on."
+    }
+    else { Send-Effect; Save-Known "$bg $ac" }
     if (-not $running) {
         # It was starting up, and may have missed that: send it once more when it is ready
         for ($i = 0; $i -lt 60 -and -not (Get-SignalRgb); $i++) { Start-Sleep -Milliseconds 500 }

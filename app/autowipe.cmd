@@ -19,7 +19,7 @@ rem EDITING: inside a ( ) block, an unquoted ")" in an echo ends the block early
 rem scripts/test-autowipe.ps1 runs every path on real Windows with fake disk tools; it erases nothing.
 rem To skip it once: delete this file from the stick.
 setlocal EnableExtensions EnableDelayedExpansion
-set "AWVER=2.9.11"
+set "AWVER=2.9.12"
 set "U=%~d0"
 set "LOG=X:\autowipe.log"
 set "USBLOG=%U%\autowipe-last.log"
