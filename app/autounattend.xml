@@ -2436,15 +2436,19 @@ Get-ChildItem 'C:\Users\*\Desktop\Microsoft Edge.lnk', 'C:\ProgramData\Microsoft
 #   Set-Theme.ps1 tokyo-night        apply a theme (and one of its wallpapers)
 #   Set-Theme.ps1 -List              list themes
 #   Set-Theme.ps1 -KeepWallpaper     recolour everything for the wallpaper that's on screen now, without changing it
-#                                    (Desktop-Shell runs this with -Auto whenever the wallpaper changes, from the
-#                                    bar's wallpaper picker, "Next wallpaper", Windows Settings or anything else)
-# Applies the palette to: komorebi borders, the YASB bar, Flow Launcher, Windows Terminal, the wallpaper,
-# Windows light/dark mode and accent colour, and Spotify (Spicetify) when installed.
-# Palettes are the popular community colour schemes. Like pywal on Linux, the bar, borders, launcher, terminal
-# and Windows accent then take their background tint and accent colour from the wallpaper itself, so the two
-# always match (the theme still decides light or dark, the text colour and the terminal's other colours).
-# Turn that off with the theme dropdown's "Match bar to wallpaper" (or create ~\.config\desktop-theme\no-wallpaper-match).
-param([string]$Name, [switch]$List, [switch]$NoSpotify, [switch]$KeepWallpaper, [switch]$Auto)
+#                                    (-Auto: only when that wallpaper is new; the wallpaper watchers use it)
+#   Set-Theme.ps1 -Next              the theme's next wallpaper
+#   Set-Theme.ps1 nord -Rest -Id n   only the slow part of change n (ThemeSwitch.cs starts this, nobody else should)
+# A theme change has two parts:
+#   1. ThemeSwitch.cs, well under a second: the bar, borders, dock, wallpaper, Windows light/dark and accent, the lights.
+#      The menus run it as "Win11 Magic Install ThemeSwitch.exe"; this script loads the same code.
+#   2. The rest, below: komorebi, Windows Terminal, Flow Launcher, the lock screen and, last because it is by far the
+#      slowest, Spotify (Spicetify). A newer change takes over from an older one that is still busy here.
+# Palettes are the popular community colour schemes. Like pywal on Linux, the background tint and accent colour are
+# then taken from the wallpaper, so the two always match (the theme still decides light or dark, the text colour and
+# the terminal's other colours). Turn that off with the theme dropdown's "Match bar to wallpaper"
+# (or create ~\.config\desktop-theme\no-wallpaper-match).
+param([string]$Name, [switch]$List, [switch]$NoSpotify, [switch]$KeepWallpaper, [switch]$Auto, [switch]$Next, [switch]$Rest, [string]$Id, [switch]$NoLights)
 
 $ErrorActionPreference = 'Continue'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -2452,9 +2456,8 @@ $themes = Get-Content (Join-Path $here 'themes.json') -Raw | ConvertFrom-Json
 $cfg = Join-Path $env:USERPROFILE '.config'
 $state = Join-Path $cfg 'desktop-theme'
 New-Item -ItemType Directory -Force -Path $state | Out-Null
-$matchWall = -not (Test-Path (Join-Path $state 'no-wallpaper-match'))
 
-if ($KeepWallpaper -and -not $Name) {
+if (($KeepWallpaper -or $Next) -and -not $Name) {
     $Name = (Get-Content (Join-Path $state 'current-theme') -ErrorAction SilentlyContinue | Select-Object -First 1)
     if (-not $Name) { $Name = 'nord' }
 }
@@ -2471,179 +2474,53 @@ function Mix([string]$a, [string]$b, [double]$f) {
     $x = Rgb $a; $y = Rgb $b
     '#{0:x2}{1:x2}{2:x2}' -f [int]($x[0] + ($y[0] - $x[0]) * $f), [int]($x[1] + ($y[1] - $x[1]) * $f), [int]($x[2] + ($y[2] - $x[2]) * $f)
 }
-function ToHsl([double]$r, [double]$g, [double]$b) {
-    $r /= 255; $g /= 255; $b /= 255
-    $mx = [Math]::Max($r, [Math]::Max($g, $b)); $mn = [Math]::Min($r, [Math]::Min($g, $b)); $l = ($mx + $mn) / 2
-    if ($mx -eq $mn) { return @(0.0, 0.0, $l) }
-    $d = $mx - $mn
-    $s = if ($l -gt 0.5) { $d / (2 - $mx - $mn) } else { $d / ($mx + $mn) }
-    $h = if ($mx -eq $r) { ($g - $b) / $d + $(if ($g -lt $b) { 6 } else { 0 }) } elseif ($mx -eq $g) { ($b - $r) / $d + 2 } else { ($r - $g) / $d + 4 }
-    return @(($h * 60), $s, $l)
-}
-function FromHsl([double]$h, [double]$s, [double]$l) {
-    $c = (1 - [Math]::Abs(2 * $l - 1)) * $s; $hp = (($h % 360) + 360) % 360 / 60; $x = $c * (1 - [Math]::Abs($hp % 2 - 1)); $m = $l - $c / 2
-    $rgb = switch ([int][Math]::Floor($hp)) { 0 { $c, $x, 0 } 1 { $x, $c, 0 } 2 { 0, $c, $x } 3 { 0, $x, $c } 4 { $x, 0, $c } default { $c, 0, $x } }
-    '#{0:x2}{1:x2}{2:x2}' -f [int][Math]::Round(($rgb[0] + $m) * 255), [int][Math]::Round(($rgb[1] + $m) * 255), [int][Math]::Round(($rgb[2] + $m) * 255)
-}
-function Luma([string]$c) {
-    $v = Rgb $c | ForEach-Object { $x = $_ / 255; if ($x -le 0.03928) { $x / 12.92 } else { [Math]::Pow(($x + 0.055) / 1.055, 2.4) } }
-    0.2126 * $v[0] + 0.7152 * $v[1] + 0.0722 * $v[2]
-}
-function Contrast([string]$a, [string]$b) { $x = Luma $a; $y = Luma $b; ([Math]::Max($x, $y) + 0.05) / ([Math]::Min($x, $y) + 0.05) }
 
-# The wallpaper's colours, pywal-style: shrink the picture, then take
-#   tint   - the hue of its darkest third (brightest third on light themes): the bar's background
-#   accent - its most common vivid hue: borders, the bar's highlights, the launcher, the Windows accent
-# Returns $null for a picture that can't be read; accent is $null for a black-and-white one (the theme's is kept).
-function Get-WallColours([string]$path) {
-    try { $img = [System.Drawing.Image]::FromFile($path) } catch { return $null }
+# ---------------------------------------------------------------- part 1: what you see
+if (-not ('ThemeSwitch' -as [type])) {
+    # The built program when there is one (read into memory, so an update can still replace the file), or else its source
+    $swExe = Join-Path $here 'Win11 Magic Install ThemeSwitch.exe'; $swCs = Join-Path $here 'ThemeSwitch.cs'
+    $built = Get-Item -LiteralPath $swExe -ErrorAction SilentlyContinue
+    $source = Get-Item -LiteralPath $swCs -ErrorAction SilentlyContinue
     try {
-        $sw = 96; $sh = 54
-        $bmp = New-Object System.Drawing.Bitmap $sw, $sh
-        $gr = [System.Drawing.Graphics]::FromImage($bmp)
-        $gr.InterpolationMode = 'HighQualityBilinear'
-        $gr.DrawImage($img, 0, 0, $sw, $sh); $gr.Dispose()
-    } catch { return $null } finally { $img.Dispose() }
-    $px = New-Object 'System.Collections.Generic.List[double[]]'
-    $bins = @{}
-    for ($y = 0; $y -lt $sh; $y++) {
-        for ($x = 0; $x -lt $sw; $x++) {
-            $p = $bmp.GetPixel($x, $y)
-            $mx = [Math]::Max($p.R, [Math]::Max($p.G, $p.B)); $mn = [Math]::Min($p.R, [Math]::Min($p.G, $p.B))
-            $px.Add([double[]]@($p.R, $p.G, $p.B, (0.299 * $p.R + 0.587 * $p.G + 0.114 * $p.B)))
-            $sat = if ($mx -gt 0) { ($mx - $mn) / $mx } else { 0 }; $val = $mx / 255
-            if ($sat -ge 0.18 -and $val -ge 0.25) {
-                $k = [int][Math]::Floor($p.GetHue() / 20) % 18; $wgt = $sat * $val
-                if (-not $bins[$k]) { $bins[$k] = [double[]]@(0, 0, 0, 0) }
-                $bins[$k][0] += $p.R * $wgt; $bins[$k][1] += $p.G * $wgt; $bins[$k][2] += $p.B * $wgt; $bins[$k][3] += $wgt
-            }
-        }
+        if (-not $built -or ($source -and $source.LastWriteTime -gt $built.LastWriteTime)) { throw 'not built yet' }
+        [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($swExe))
+    } catch {
+        Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Core -TypeDefinition ([IO.File]::ReadAllText($swCs))
     }
-    $bmp.Dispose()
-    $sorted = @($px | Sort-Object { $_[3] })
-    $third = [int]($sorted.Count / 3)
-    $part = if ($t.light) { $sorted[($sorted.Count - $third)..($sorted.Count - 1)] } else { $sorted[0..($third - 1)] }
-    $r = ($part | ForEach-Object { $_[0] } | Measure-Object -Average).Average
-    $g = ($part | ForEach-Object { $_[1] } | Measure-Object -Average).Average
-    $b = ($part | ForEach-Object { $_[2] } | Measure-Object -Average).Average
-    $accent = $null
-    $top = $bins.GetEnumerator() | Sort-Object { $_.Value[3] } -Descending | Select-Object -First 1
-    if ($top -and $top.Value[3] -ge $px.Count * 0.004) {    # enough of the picture is coloured (not a black-and-white one)
-        $w = $top.Value[3]; $accent = ToHsl ($top.Value[0] / $w) ($top.Value[1] / $w) ($top.Value[2] / $w)
-    }
-    [pscustomobject]@{ Tint = (ToHsl $r $g $b); Accent = $accent }
+}
+if (-not $Rest) {
+    # A theme without its own wallpapers yet: fetch them first, so it starts with one of those
+    $getWalls = Join-Path $here 'Get-Wallpapers.ps1'
+    if (-not $KeepWallpaper -and -not $Next -and -not [ThemeSwitch]::HasCommunity($here, $Name) -and (Test-Path $getWalls)) { &amp; $getWalls $Name | Out-Null }
+    $ask = New-Object ThemeRequest
+    $ask.Theme = $Name; $ask.Keep = [bool]$KeepWallpaper; $ask.Auto = [bool]$Auto; $ask.Next = [bool]$Next; $ask.StartRest = $false
+    $Id = [ThemeSwitch]::Apply($here, $ask)
+    if (-not $Id) { return }      # -Auto, and these colours are already on
 }
 
-# ---------------------------------------------------------------- wallpaper
-# Picked first, so the colours below can be taken from it.
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Windows.Forms
-if (-not ('Wall.Native' -as [type])) {
-    Add-Type -Namespace Wall -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d);'
+# ---------------------------------------------------------------- part 2: the rest, one change at a time
+function Get-Palette {
+    # (being replaced at this very moment: look again)
+    for ($n = 0; $n -lt 5; $n++) {
+        try { return [IO.File]::ReadAllText((Join-Path $state 'palette.json')) | ConvertFrom-Json } catch { Start-Sleep -Milliseconds 20 }
+    }
 }
-function Set-LockScreen([string]$file) {
-    # Same picture on the lock screen and the sign-in screen (Windows' own per-user lock screen API, no admin needed)
-    if ($PSVersionTable.PSEdition -ne 'Desktop') { return }
+function Test-Newest { "$((Get-Palette).id)" -eq $Id }
+$restClock = [Diagnostics.Stopwatch]::StartNew()
+$turn = [ThemeSwitch]::Take('Win11MagicThemeRest', 60000)
+$pal = Get-Palette
+$bg = $pal.background; $fg = $pal.foreground; $ac = $pal.accent; $wall = $pal.wallpaper
+$newest = "$($pal.id)" -eq $Id
+if ($newest) {
+
+# SignalRGB: ThemeSwitch has usually sent the colours already; this covers a first run, an updated effect or SignalRGB being closed
+# (-NoLights: ThemeSwitch has started this sync itself)
+$sigSyncScript = Join-Path $here 'Sync-SignalRGB.ps1'
+if (-not $NoLights -and (Test-Path -LiteralPath (Join-Path $state 'signalrgb-sync')) -and (Test-Path -LiteralPath $sigSyncScript)) {
     try {
-        Add-Type -AssemblyName System.Runtime.WindowsRuntime
-        $asTaskOp = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
-        $asTaskAct = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
-        [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-        [void][Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
-        $fileTask = $asTaskOp.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($file)))
-        [void]$fileTask.Wait(15000)
-        $setTask = $asTaskAct.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
-        [void]$setTask.Wait(15000)
-    } catch { Write-Host "Lock screen picture skipped: $_" -ForegroundColor Yellow }
+        Start-Process -FilePath 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$sigSyncScript`" -Sync" -WindowStyle Hidden | Out-Null
+    } catch { }
 }
-$synced = Join-Path $state 'synced-wallpaper'
-if ($KeepWallpaper) {
-    # The wallpaper that's on screen now (Windows keeps a copy of it when the original isn't a plain file)
-    $wall = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallPaper -ErrorAction SilentlyContinue).WallPaper
-    if (-not $wall -or -not (Test-Path -LiteralPath $wall)) { $wall = Join-Path $env:APPDATA 'Microsoft\Windows\Themes\TranscodedWallpaper' }
-    if (-not (Test-Path -LiteralPath $wall)) { $wall = $null }
-    if ($Auto) {
-        # Desktop-Shell saw the wallpaper change: nothing to do if matching is off or these colours are already on
-        if (-not $matchWall -or -not $wall) { return }
-        $stamp = "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)"
-        if ((Get-Content $synced -ErrorAction SilentlyContinue | Select-Object -First 1) -eq $stamp) { return }
-        Set-LockScreen $wall
-    }
-} else {
-    # A wallpaper generated in the theme's colours (part of "Next wallpaper"'s rotation)
-    $screens = [System.Windows.Forms.Screen]::AllScreens
-    # [int]: Measure-Object returns doubles, and New-Object then picks Bitmap(string, bool) ("Parameter is not valid")
-    [int]$w = ($screens | ForEach-Object { $_.Bounds.Width } | Measure-Object -Maximum).Maximum
-    [int]$h = ($screens | ForEach-Object { $_.Bounds.Height } | Measure-Object -Maximum).Maximum
-    if ($w -lt 640 -or $h -lt 480) { $w = 2560; $h = 1440 }
-    $bmp = New-Object System.Drawing.Bitmap -ArgumentList ([int]$w), ([int]$h)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.SmoothingMode = 'AntiAlias'
-    $c = { param($hex) $v = Rgb $hex; [System.Drawing.Color]::FromArgb($v[0], $v[1], $v[2]) }
-    $rect = New-Object System.Drawing.Rectangle 0, 0, $w, $h
-    $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, (&amp; $c $t.background), (&amp; $c (Mix $t.background $t.accent 0.18)), 60
-    $g.FillRectangle($grad, $rect)
-    # soft accent glow, bottom right
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $path.AddEllipse([int]($w * 0.45), [int]($h * 0.35), [int]($w * 0.9), [int]($h * 1.1))
-    $glow = New-Object System.Drawing.Drawing2D.PathGradientBrush $path
-    $glow.CenterColor = [System.Drawing.Color]::FromArgb(70, (&amp; $c $t.accent))
-    $glow.SurroundColors = @([System.Drawing.Color]::FromArgb(0, (&amp; $c $t.accent)))
-    $g.FillPath($glow, $path)
-    $glow.Dispose(); $path.Dispose(); $grad.Dispose()
-    $wall = Join-Path $state "wallpaper-$Name.png"
-    $bmp.Save($wall, [System.Drawing.Imaging.ImageFormat]::Png)
-    $pics = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Wallpapers'
-    New-Item -ItemType Directory -Force -Path $pics | Out-Null
-    Copy-Item $wall (Join-Path $pics "theme-$Name.png") -Force
-    $g.Dispose(); $bmp.Dispose()
-    Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
-    Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
-    # Community wallpapers for this theme (e.g. nord-*.png from linuxdotexe/nordic-wallpapers) win over the generated one
-    # (fetched for this theme first if there are none yet; "catppuccin-*" doesn't count "catppuccin-latte-*")
-    $longer = @($themes.PSObject.Properties.Name | Where-Object { $_ -like "$Name-*" })
-    $isMine = { param($f) $f.Name -like "$Name-*" -and $f.Extension -match '^\.(png|jpe?g)$' -and -not ($longer | Where-Object { $f.Name -like "$_-*" }) }
-    $community = @(Get-ChildItem $pics -File -ErrorAction SilentlyContinue | Where-Object { &amp; $isMine $_ })
-    if (-not $community -and (Test-Path (Join-Path $PSScriptRoot 'Get-Wallpapers.ps1'))) {
-        &amp; (Join-Path $PSScriptRoot 'Get-Wallpapers.ps1') $Name | Out-Null
-        $community = @(Get-ChildItem $pics -File -ErrorAction SilentlyContinue | Where-Object { &amp; $isMine $_ })
-    }
-    if ($community) { $wall = ($community | Get-Random).FullName }
-    # Marked as synced + current-theme written BEFORE changing wallpaper so Desktop-Shell's watcher matches the new theme
-    Set-Content (Join-Path $state 'current-theme') $Name
-    Set-Content $synced "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)"
-    [Wall.Native]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
-    Set-LockScreen $wall
-}
-
-# ---------------------------------------------------------------- colours (the theme's, tinted by the wallpaper)
-$bg = $t.background; $fg = $t.foreground; $ac = $t.accent
-if ($matchWall -and $wall) {
-    $wc = Get-WallColours $wall
-    if ($wc) {
-        $tb = Rgb $t.background; $base = ToHsl $tb[0] $tb[1] $tb[2]
-        # Background: the theme's own lightness, in the wallpaper's hue (kept gentle, so text stays easy to read)
-        $tintS = [Math]::Min($wc.Tint[1] * 1.4, 0.38)
-        if ($tintS -lt 0.04) { $tintS = 0 }
-        $bg = FromHsl $wc.Tint[0] $tintS $base[2]
-        if ($wc.Accent) {
-            $aS = [Math]::Min([Math]::Max($wc.Accent[1], 0.45), 0.85)
-            $aL = if ($t.light) { [Math]::Min([Math]::Max($wc.Accent[2], 0.32), 0.48) } else { [Math]::Min([Math]::Max($wc.Accent[2], 0.6), 0.78) }
-            $cand = FromHsl $wc.Accent[0] $aS $aL
-            # Readable on the bar: push it lighter (darker on light themes) until it stands out from the background
-            for ($i = 0; $i -lt 10 -and (Contrast $cand $bg) -lt 3.0; $i++) {
-                $aL = if ($t.light) { $aL - 0.04 } else { $aL + 0.03 }
-                $cand = FromHsl $wc.Accent[0] $aS ([Math]::Min([Math]::Max($aL, 0.05), 0.95))
-            }
-            $ac = $cand
-        }
-        if ((Contrast $fg $bg) -lt 4.5) { $bg = $t.background }   # never at the cost of readable text
-    }
-}
-$surface = Mix $bg $fg 0.08
-$muted = Mix $bg $fg 0.45
 
 # ---------------------------------------------------------------- komorebi borders
 $komo = Join-Path $cfg 'komorebi\komorebi.json'
@@ -2665,40 +2542,6 @@ if (Test-Path $komo) {
     $komorebic = (Get-Command komorebic.exe -ErrorAction SilentlyContinue).Source
     if (-not $komorebic -and (Test-Path "$env:ProgramFiles\komorebi\bin\komorebic.exe")) { $komorebic = "$env:ProgramFiles\komorebi\bin\komorebic.exe" }
     if ($komorebic -and (Get-Process komorebi -ErrorAction SilentlyContinue)) { &amp; $komorebic reload-configuration | Out-Null }
-}
-
-# ---------------------------------------------------------------- YASB bar (Shibumi layout, recoloured)
-$yasbDir = Join-Path $cfg 'yasb'
-New-Item -ItemType Directory -Force -Path $yasbDir | Out-Null
-$yasbCss = Join-Path $yasbDir 'styles.css'
-$shipped = 'C:\Windows\Setup\Files\yasb\styles.css'
-$barLayout = (Get-Content (Join-Path $state 'bar-layout') -ErrorAction SilentlyContinue | Select-Object -First 1)
-if ($barLayout) { $barLayout = $barLayout.Trim() }
-try {
-    $cssText = if (Test-Path $yasbCss) { [IO.File]::ReadAllText($yasbCss) } else { '' }
-    if ($cssText -notmatch 'theme-colors-start' -and (Test-Path $shipped)) { $cssText = [IO.File]::ReadAllText($shipped) }
-    if ($cssText -match 'theme-colors-start') {
-        $vars = @"
-    /* theme-colors-start (Set-Theme.ps1 rewrites this block; now: $Name) */
-    --background: $bg;
-    --background2: $(Mix $bg $fg 0.15);
-    --accent: $ac;
-    --text: $fg;
-    --accentText: $bg;
-    --hover: $(Mix $bg $fg 0.25);
-    --mutedBG: $surface;
-    --border: $(Mix $bg $fg 0.15);
-    --redFlash: $($t.color1);
-    --subtext: $(Mix $bg $fg 0.7);
-    /* theme-colors-end */
-"@
-        $cssText = [regex]::Replace($cssText, '(?s)[ \t]*/\* theme-colors-start.*?theme-colors-end \*/\r?\n', ($vars -replace '\$', '$$$$') + "`n")
-        [IO.File]::WriteAllText($yasbCss, $cssText, (New-Object System.Text.UTF8Encoding($false)))
-    } elseif ($barLayout -notlike 'native-*') {
-        Write-Host 'YASB styles.css has no colour block; bar left as it is.'
-    }
-} catch {
-    if ($barLayout -notlike 'native-*') { Write-Host "YASB styles.css update skipped: $_" -ForegroundColor Yellow }
 }
 
 # ---------------------------------------------------------------- Windows Terminal
@@ -2821,7 +2664,9 @@ $xaml = @"
     &lt;Style x:Key="PreviewGlyph" BasedOn="{StaticResource BasePreviewGlyph}" TargetType="{x:Type TextBlock}"&gt;&lt;Setter Property="Foreground" Value="$fg" /&gt;&lt;/Style&gt;
 &lt;/ResourceDictionary&gt;
 "@
-[IO.File]::WriteAllText((Join-Path $flowThemes 'Minimal.xaml'), $xaml, (New-Object System.Text.UTF8Encoding($false)))
+$flowXaml = Join-Path $flowThemes 'Minimal.xaml'
+$flowSame = (Test-Path $flowXaml) -and [IO.File]::ReadAllText($flowXaml) -eq $xaml
+if (-not $flowSame) { [IO.File]::WriteAllText($flowXaml, $xaml, (New-Object System.Text.UTF8Encoding($false))) }
 # Flow loads its theme when it starts: restart it if it's running (through its own shortcut, so never elevated)
 $flowSettings = Join-Path $env:APPDATA 'FlowLauncher\Settings\Settings.json'
 if (Test-Path $flowSettings) {
@@ -2830,11 +2675,13 @@ if (Test-Path $flowSettings) {
         $look = [ordered]@{ Theme = 'Minimal'; UseDropShadowEffect = $false; UseClock = $false; UseDate = $false; WindowSize = 644; MaxResultsToShow = 6
             QueryBoxFont = 'JetBrainsMono Nerd Font'; ResultFont = 'JetBrainsMono Nerd Font'; ResultSubFont = 'JetBrainsMono Nerd Font'
             QueryBoxFontSize = 20; ResultItemFontSize = 17; ResultSubItemFontSize = 12 }
+        foreach ($k in $look.Keys) { if ("$($fsj.$k)" -ne "$($look[$k])") { $flowSame = $false } }
         foreach ($k in $look.Keys) { $fsj | Add-Member -NotePropertyName $k -NotePropertyValue $look[$k] -Force }
     } catch { $fsj = $null }
 }
 $flowProc = Get-Process Flow.Launcher -ErrorAction SilentlyContinue
-if ($flowProc) {
+if ($flowSame) { }      # already looks like this
+elseif ($flowProc) {
     $flowProc | Stop-Process -Force; Start-Sleep -Milliseconds 400
     if ($fsj) { [IO.File]::WriteAllText($flowSettings, ($fsj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false))) }
     $fl = Join-Path $env:LOCALAPPDATA 'CustomDesktop\Autostart\flow.lnk'
@@ -2842,20 +2689,57 @@ if ($flowProc) {
     if (Test-Path $fl) { &amp; "$here\Launch-AsUser.ps1" -Target $fl }
 } elseif ($fsj) { [IO.File]::WriteAllText($flowSettings, ($fsj | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false))) }
 
-# ---------------------------------------------------------------- Windows light/dark + accent
-$pers = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
-Set-ItemProperty $pers -Name AppsUseLightTheme -Value ([int]$t.light) -Type DWord
-Set-ItemProperty $pers -Name SystemUsesLightTheme -Value ([int]$t.light) -Type DWord
-$a = Rgb $ac
-$abgr = [BitConverter]::ToInt32([byte[]]@($a[0], $a[1], $a[2], 0xff), 0)
-Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\DWM' -Name AccentColor -Value $abgr -Type DWord -ErrorAction SilentlyContinue
+}
+[ThemeSwitch]::Release($turn)
+
+# ---------------------------------------------------------------- lock screen
+function Set-LockScreen([string]$file) {
+    # Same picture on the lock screen and the sign-in screen (Windows' own per-user lock screen API, no admin needed)
+    if ($PSVersionTable.PSEdition -ne 'Desktop') { return }
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        $asTaskOp = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+        $asTaskAct = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
+        [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+        [void][Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
+        $fileTask = $asTaskOp.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($file)))
+        [void]$fileTask.Wait(15000)
+        $setTask = $asTaskAct.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
+        [void]$setTask.Wait(15000)
+    } catch { Write-Host "Lock screen picture skipped: $_" -ForegroundColor Yellow }
+}
+# (the wallpaper you picked, or a new one the watcher saw; skipped when yet another one is on screen by now)
+if ((-not $KeepWallpaper -or $Auto) -and $wall -and $newest -and "$((Get-Palette).wallpaper)" -eq $wall) { Set-LockScreen $wall }
+
+# The next switch shouldn't have to read a big picture: get the colours of all wallpapers ready, in the background
+$swExe = Join-Path $here 'Win11 Magic Install ThemeSwitch.exe'
+if (Test-Path -LiteralPath $swExe) { try { Start-Process -FilePath $swExe -ArgumentList '-Prewarm' | Out-Null } catch { } }
+[ThemeSwitch]::Log("$Name ${Id}: terminal, launcher and lock screen $(if ($newest) { "done after another $($restClock.ElapsedMilliseconds) ms" } else { 'left to a newer change' })")
+
+# A theme without its own wallpapers yet started with a plain one: fetch them now and switch to one of them
+if ($Rest -and -not $KeepWallpaper -and $newest -and -not [ThemeSwitch]::HasCommunity($here, $Name) -and (Test-Path (Join-Path $here 'Get-Wallpapers.ps1'))) {
+    &amp; (Join-Path $here 'Get-Wallpapers.ps1') $Name | Out-Null
+    if ([ThemeSwitch]::HasCommunity($here, $Name) -and (Test-Newest)) {
+        $ask = New-Object ThemeRequest
+        $ask.Theme = $Name; $ask.NoSpotify = [bool]$NoSpotify
+        [void][ThemeSwitch]::Apply($here, $ask)      # starts its own slow part, Spotify included
+        return
+    }
+}
 
 # ---------------------------------------------------------------- Spotify (Spicetify)
 $spicetify = Get-Command spicetify.exe -ErrorAction SilentlyContinue
 if (-not $spicetify -and (Test-Path "$env:LOCALAPPDATA\spicetify\spicetify.exe")) { $spicetify = Get-Item "$env:LOCALAPPDATA\spicetify\spicetify.exe" }
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-# (Spotify keeps the theme's own palette: re-applying it restarts Spotify, so a wallpaper change leaves it alone)
-if ($spicetify -and -not $NoSpotify -and -not $KeepWallpaper) {
+# (Spotify keeps the theme's own palette, so a wallpaper change leaves it alone)
+# -n: Spotify is not restarted, so music never stops. It has the new colours the next time it is opened.
+# Last, and on its own turn: it takes 10 seconds or more, and nothing else waits for it.
+if ($spicetify -and -not $NoSpotify -and -not $KeepWallpaper -and -not $Next) {
+    $spotTurn = [ThemeSwitch]::Take('Win11MagicThemeSpotify', 120000)
+    if ("$((Get-Palette).theme)" -ne $Name) { [ThemeSwitch]::Release($spotTurn); return }      # another theme was picked meanwhile
+    $restClock.Restart()
     $exe = if ($spicetify.Source) { $spicetify.Source } else { $spicetify.FullName }
     $themeDir = Join-Path $env:APPDATA 'spicetify\Themes\Desktop'
     New-Item -ItemType Directory -Force -Path $themeDir | Out-Null
@@ -2889,40 +2773,11 @@ misc               = $(Hex (Mix $x.background $x.foreground 0.35))
     if (-not (Test-Path (Join-Path $themeDir 'user.css'))) { Set-Content (Join-Path $themeDir 'user.css') '/* theme colours only */' -Encoding ASCII }
     $bypass = @(); if ($isAdmin) { $bypass = @('--bypass-admin') }
     &amp; $exe config current_theme Desktop color_scheme $Name @bypass | Out-Null
-    &amp; $exe apply @bypass 2&gt;&amp;1 | Out-Null
+    &amp; $exe apply -n @bypass 2&gt;&amp;1 | Out-Null
+    [ThemeSwitch]::Log("$Name ${Id}: Spotify done after another $($restClock.ElapsedMilliseconds) ms")
+    [ThemeSwitch]::Release($spotTurn)
 }
-
-Set-Content (Join-Path $state 'current-theme') $Name
-# What the bar has now, for the theme dropdown; and which wallpaper these colours were made from
-$palette = [ordered]@{ theme = $Name; background = $bg; foreground = $fg; accent = $ac; wallpaper = "$wall"; fromWallpaper = [bool]($matchWall -and $wall) }
-[IO.File]::WriteAllText((Join-Path $state 'palette.json'), ($palette | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-# Signal the native multi-edge bar (Bar.cs), custom shell canvas (Shell.cs), and Rust Safe WM to recolour immediately
-foreach ($evName in @('Local\Win11MagicBarReload', 'Local\Win11MagicShellReload')) {
-    try {
-        $ev = [System.Threading.EventWaitHandle]::OpenExisting($evName)
-        [void]$ev.Set()
-        $ev.Dispose()
-    } catch { }
-}
-if ((Get-Process -Name 'Win11 Magic Install WM' -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $here 'Set-WM.ps1'))) {
-    try { &amp; (Join-Path $here 'Set-WM.ps1') -Cmd 'reload-theme' | Out-Null } catch { }
-}
-# Sync SignalRGB asynchronously when enabled so theme switching stays instant
-$sigSyncFlag = Join-Path $state 'signalrgb-sync'
-$sigSyncScript = Join-Path $here 'Sync-SignalRGB.ps1'
-if ((Test-Path -LiteralPath $sigSyncFlag) -and (Test-Path -LiteralPath $sigSyncScript)) {
-    try {
-        Start-Process -FilePath 'conhost.exe' -ArgumentList "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$sigSyncScript`" -Sync" -WindowStyle Hidden | Out-Null
-    } catch { }
-}
-if ($KeepWallpaper -and $wall) { Set-Content $synced "$Name|$wall|$((Get-Item -LiteralPath $wall).LastWriteTimeUtc.Ticks)" }
-# Refresh Explorer colours without signing out
-if (-not ('Wall.Bcast' -as [type])) {
-    Add-Type -Namespace Wall -Name Bcast -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern System.IntPtr SendMessageTimeout(System.IntPtr h, uint m, System.UIntPtr w, string l, uint f, uint t, out System.UIntPtr r);'
-}
-$r = [UIntPtr]::Zero
-[Wall.Bcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'ImmersiveColorSet', 2, 2000, [ref]$r) | Out-Null
-Write-Host "Theme: $($t.name)$(if ($matchWall -and $wall) { ' (colours from the wallpaper)' })"
+Write-Host "Theme: $($t.name)$(if ($pal.fromWallpaper) { ' (colours from the wallpaper)' })"
 </File>
     <File path="C:\Windows\Setup\Scripts\Theme-Menu.ps1"># Theme-Menu.ps1 - Super+Ctrl+Shift+Space: the theme dropdown, in the middle of the screen
 # (every theme with its colours; Enter applies it). Falls back to the Win11 Magic Install app's theme page.
@@ -3657,7 +3512,9 @@ public static class DesktopShell {
         if (now != wallPending) { wallPending = now; return; }           // changed: wait one more tick
         wallSeen = now; wallPending = null;
         try {
-            Process.Start(new ProcessStartInfo("conhost.exe", "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Setup\\Scripts\\Set-Theme.ps1 -KeepWallpaper -Auto -NoSpotify")
+            const string fast = @"C:\Windows\Setup\Scripts\Win11 Magic Install ThemeSwitch.exe";
+            bool direct = System.IO.File.Exists(fast);
+            Process.Start(new ProcessStartInfo(direct ? fast : "conhost.exe", (direct ? "" : "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\Windows\\Setup\\Scripts\\Set-Theme.ps1 ") + "-KeepWallpaper -Auto -NoSpotify")
                 { UseShellExecute = false, CreateNoWindow = true });
         } catch { }
     }
@@ -8272,6 +8129,8 @@ sealed class BarController : ApplicationContext
 
     public void RunScript(string scriptName, string args)
     {
+        string fast = Path.Combine(ScriptsDir, "Win11 Magic Install ThemeSwitch.exe");
+        if (scriptName == "Next-Wallpaper.ps1" &amp;&amp; File.Exists(fast)) { RunExe(fast, "-Next", true); return; }
         string path = Path.Combine(ScriptsDir, scriptName);
         if (!File.Exists(path)) path = Path.Combine(@"C:\Windows\Setup\Scripts", scriptName);
         if (!File.Exists(path)) return;
@@ -13924,7 +13783,7 @@ sealed class ShellController : ApplicationContext
             if (launchEv.WaitOne(0)) { DrainLaunchQueue(); }
             if (reloadEv.WaitOne(0))
             {
-                LoadThemeAndWallpaper(true);
+                LoadThemeAndWallpaper(false);    // reads the picture again only when it is another one
                 RedrawCanvases();
                 return;
             }
@@ -21801,6 +21660,7 @@ if ($haveKey) { 'Weather is on.' } else { 'No weather key yet, so the weather is
 #   SetupUI.cs       -&gt; Win11 Magic Install Setup.exe    (the setup progress window)
 #   Menu.cs          -&gt; Win11 Magic Install Menu.exe     (the Omarchy system menu on Super+Alt+Space)
 #   ThemeMenu.cs     -&gt; Win11 Magic Install Themes.exe   (the theme dropdown under the bar's palette icon)
+#   ThemeSwitch.cs   -&gt; Win11 Magic Install ThemeSwitch.exe (changes the theme on everything you can see)
 #   FullscreenKey.cs -&gt; Win11 Magic Install F11.exe      (the fullscreen hotkey helper)
 #   Launcher.cs      -&gt; Win11 Magic Install Launcher.exe (the native app launcher on Super+Space / Super tap)
 #   Keybinds.cs      -&gt; Win11 Magic Install Keybinds.exe (the searchable keybindings menu on Super+K)
@@ -21820,6 +21680,7 @@ $targets = @(
     @{ Src = 'SetupUI.cs';       Out = 'Win11 Magic Install Setup.exe';    Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll', 'System.DirectoryServices.AccountManagement.dll') },
     @{ Src = 'Menu.cs';          Out = 'Win11 Magic Install Menu.exe';     Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'ThemeMenu.cs';     Out = 'Win11 Magic Install Themes.exe';   Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
+    @{ Src = 'ThemeSwitch.cs';   Out = 'Win11 Magic Install ThemeSwitch.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'FullscreenKey.cs'; Out = 'Win11 Magic Install F11.exe';      Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Launcher.cs';      Out = 'Win11 Magic Install Launcher.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
     @{ Src = 'Keybinds.cs';      Out = 'Win11 Magic Install Keybinds.exe'; Refs = @('System.Windows.Forms.dll', 'System.Drawing.dll') },
@@ -22436,6 +22297,14 @@ class MenuForm : Form
 
     void RunHeadlessPs(string script, string args)
     {
+        // Theme and wallpaper changes have their own program, which doesn't have to start PowerShell first
+        string fast = Path.Combine(scriptsDir, "Win11 Magic Install ThemeSwitch.exe");
+        bool next = script == "Next-Wallpaper.ps1";
+        if ((next || script == "Set-Theme.ps1") &amp;&amp; File.Exists(fast))
+        {
+            Process.Start(new ProcessStartInfo(fast, next ? "-Next" : args) { UseShellExecute = false, CreateNoWindow = true });
+            return;
+        }
         string path = Path.IsPathRooted(script) ? script : Path.Combine(scriptsDir, script);
         string ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + path + "\""
             + (string.IsNullOrEmpty(args) ? "" : (" " + args));
@@ -23405,7 +23274,7 @@ class ThemeForm : Form
             CloseMenu();
             return;
         }
-        string ps;
+        string ps, fast = null;       // fast: the same thing for ThemeSwitch.exe, which doesn't have to start PowerShell first
         if (r.Key == "#match")
         {
             // Switch it over and recolour straight away, keeping the wallpaper that's on screen
@@ -23417,17 +23286,24 @@ class ThemeForm : Form
             }
             catch { }
             ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Set-Theme.ps1") + "\" -KeepWallpaper -NoSpotify";
+            fast = "-KeepWallpaper -NoSpotify";
         }
         else if (r.Key == "#signalrgb")
         {
             ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Sync-SignalRGB.ps1") + (signalRgbSync ? "\" -Disable" : "\" -Enable");
         }
-        else ps = r.Action
+        else
+        {
+            fast = r.Action ? "-Next" : r.Key;
+            ps = r.Action
             ? "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Next-Wallpaper.ps1") + "\""
             : "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Set-Theme.ps1") + "\" " + r.Key;
+        }
+        string exe = Path.Combine(scripts, "Win11 Magic Install ThemeSwitch.exe");
+        bool direct = fast != null &amp;&amp; File.Exists(exe);
         try
         {
-            var psi = new ProcessStartInfo("conhost.exe", ps) { UseShellExecute = false, CreateNoWindow = true };
+            var psi = new ProcessStartInfo(direct ? exe : "conhost.exe", direct ? fast : ps) { UseShellExecute = false, CreateNoWindow = true };
             Process.Start(psi);
         }
         catch (Exception ex) { MessageBox.Show(r.Name + ": " + ex.Message, "Themes"); }
@@ -23495,6 +23371,659 @@ class ThemeForm : Form
     protected override CreateParams CreateParams
     {
         get { var cp = base.CreateParams; cp.ExStyle |= 0x80; return cp; }   // tool window: not in Alt+Tab, no shadow
+    }
+}
+</File>
+    <File path="C:\Windows\Setup\Scripts\ThemeSwitch.cs">// ThemeSwitch.cs - changes the theme on everything you can see, right away.
+// Built on the PC by Build-Tools.ps1 with Windows' own C# compiler into "Win11 Magic Install ThemeSwitch.exe".
+//   ThemeSwitch nord                    a theme, with one of its wallpapers
+//   ThemeSwitch -KeepWallpaper [-Auto]  recolour for the wallpaper that is on screen now (-Auto: only when it is a new one)
+//   ThemeSwitch -Next                   the current theme's next wallpaper
+//   ThemeSwitch -Prewarm                read the colours of all wallpapers now, so that switching never waits for a big picture
+// It does the bar, borders, dock, wallpaper, Windows colours and lights itself. Then it starts Set-Theme.ps1 -Rest in the
+// background for what is slow or out of sight: Windows Terminal, Flow Launcher, komorebi, the lock screen and Spotify.
+// Set-Theme.ps1 and Next-Wallpaper.ps1 load this same code, so there is one version of it.
+// What it did and how long each part took: ~\.config\desktop-theme\theme-switch.log
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+public sealed class ThemeRequest
+{
+    public string Theme = "";
+    public bool Keep, Auto, Next, NoSpotify;
+    public bool StartRest = true;     // false when Set-Theme.ps1 goes on with the slow part itself
+}
+
+public static class ThemeSwitch
+{
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int SystemParametersInfo(int a, int b, string c, int d);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, UIntPtr w, string l, uint f, uint t, out UIntPtr r);
+
+    public static readonly string StateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".config\desktop-theme");
+    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+    const string EffectName = "Win11 Magic Theme";
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        try { SetProcessDPIAware(); } catch { }
+        string dir = Path.GetDirectoryName(Application.ExecutablePath);
+        ThemeRequest q = new ThemeRequest();
+        foreach (string a in args)
+        {
+            switch (a.TrimStart('-', '/').ToLowerInvariant())
+            {
+                case "keepwallpaper": q.Keep = true; break;
+                case "auto": q.Auto = true; break;
+                case "next": q.Next = true; break;
+                case "nospotify": q.NoSpotify = true; break;
+                case "prewarm": Prewarm(dir); return 0;
+                default: if (!a.StartsWith("-")) q.Theme = a; break;
+            }
+        }
+        try { return Apply(dir, q) == null ? 1 : 0; }
+        catch (Exception ex) { Log("Failed: " + ex.Message); return 1; }
+    }
+
+    // ---------------------------------------------------------------- files
+    static string FilePath(string name) { return Path.Combine(StateDir, name); }
+    // Other programs read and write these files at the same moments: wait for them instead of failing
+    static T Patiently&lt;T&gt;(Func&lt;T&gt; what)
+    {
+        for (int i = 0; ; i++)
+        {
+            try { return what(); }
+            catch (FileNotFoundException) { throw; }
+            catch (DirectoryNotFoundException) { throw; }
+            catch (IOException) { if (i &gt;= 50) throw; }
+            catch (UnauthorizedAccessException) { if (i &gt;= 50) throw; }
+            Thread.Sleep(20);
+        }
+    }
+    // "" only when there is no such file. One that stays unreadable is an error: it must not pass for an empty one.
+    static string ReadAll(string path)
+    {
+        try
+        {
+            return Patiently(delegate()
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader r = new StreamReader(fs)) return r.ReadToEnd();
+            });
+        }
+        catch (FileNotFoundException) { return ""; }
+        catch (DirectoryNotFoundException) { return ""; }
+    }
+    static string ReadLine1(string path) { return ReadAll(path).Split('\n')[0].Trim(); }
+    static void Write(string path, string text) { Patiently(delegate() { File.WriteAllText(path, text, Utf8); return 0; }); }
+
+    // The bar and the others may be reading the file at this moment: swap it in whole, and try again if it is held open
+    static void WriteWhole(string path, string text)
+    {
+        string tmp = path + "." + Process.GetCurrentProcess().Id + ".tmp";
+        File.WriteAllText(tmp, text, Utf8);
+        for (int i = 0; i &lt; 20; i++)
+        {
+            try
+            {
+                if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                return;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            Thread.Sleep(10);
+        }
+        try { Write(path, text); } finally { try { File.Delete(tmp); } catch { } }
+    }
+
+    public static void Log(string text)
+    {
+        try
+        {
+            string f = FilePath("theme-switch.log");
+            FileInfo i = new FileInfo(f);
+            if (i.Exists &amp;&amp; i.Length &gt; 100 * 1024)
+            {
+                string[] all = File.ReadAllLines(f);
+                string[] last = new string[Math.Min(200, all.Length)];
+                Array.Copy(all, all.Length - last.Length, last, 0, last.Length);
+                File.WriteAllLines(f, last);
+            }
+            File.AppendAllText(f, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + text + "\r\n");
+        }
+        catch { }
+    }
+
+    // A lock that also works between a normal and an administrator process. Null when it can't be had in time.
+    public static Mutex Take(string name, int ms)
+    {
+        Mutex m = null;
+        try
+        {
+            MutexSecurity sec = new MutexSecurity();
+            sec.AddAccessRule(new MutexAccessRule(WindowsIdentity.GetCurrent().User, MutexRights.FullControl, AccessControlType.Allow));
+            bool made;
+            m = new Mutex(false, "Local\\" + name, out made, sec);
+            try { if (m.WaitOne(ms)) return m; } catch (AbandonedMutexException) { return m; }
+        }
+        catch { }
+        if (m != null) m.Dispose();
+        return null;
+    }
+    public static void Release(Mutex m) { if (m != null) { try { m.ReleaseMutex(); } catch { } m.Dispose(); } }
+
+    static bool Running(string name)
+    {
+        Process[] ps = Process.GetProcessesByName(name);
+        foreach (Process p in ps) p.Dispose();
+        return ps.Length &gt; 0;
+    }
+
+    // ---------------------------------------------------------------- colours
+    static double[] Rgb(string hex)
+    {
+        int n = Convert.ToInt32(hex.TrimStart('#'), 16);
+        return new double[] { (n &gt;&gt; 16) &amp; 255, (n &gt;&gt; 8) &amp; 255, n &amp; 255 };
+    }
+    static string ToHex(double r, double g, double b) { return "#" + ((int)Math.Round(r)).ToString("x2") + ((int)Math.Round(g)).ToString("x2") + ((int)Math.Round(b)).ToString("x2"); }
+    static string Mix(string a, string b, double f)
+    {
+        double[] x = Rgb(a), y = Rgb(b);
+        return ToHex(x[0] + (y[0] - x[0]) * f, x[1] + (y[1] - x[1]) * f, x[2] + (y[2] - x[2]) * f);
+    }
+    static double[] ToHsl(double r, double g, double b)
+    {
+        r /= 255; g /= 255; b /= 255;
+        double mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b)), l = (mx + mn) / 2;
+        if (mx == mn) return new double[] { 0, 0, l };
+        double d = mx - mn, s = l &gt; 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+        double h = mx == r ? (g - b) / d + (g &lt; b ? 6 : 0) : mx == g ? (b - r) / d + 2 : (r - g) / d + 4;
+        return new double[] { h * 60, s, l };
+    }
+    static string FromHsl(double h, double s, double l)
+    {
+        double c = (1 - Math.Abs(2 * l - 1)) * s, hp = ((h % 360) + 360) % 360 / 60, x = c * (1 - Math.Abs(hp % 2 - 1)), m = l - c / 2;
+        double r, g, b;
+        switch ((int)Math.Floor(hp))
+        {
+            case 0: r = c; g = x; b = 0; break;
+            case 1: r = x; g = c; b = 0; break;
+            case 2: r = 0; g = c; b = x; break;
+            case 3: r = 0; g = x; b = c; break;
+            case 4: r = x; g = 0; b = c; break;
+            default: r = c; g = 0; b = x; break;
+        }
+        return ToHex((r + m) * 255, (g + m) * 255, (b + m) * 255);
+    }
+    static double Luma(string c)
+    {
+        double[] v = Rgb(c);
+        for (int i = 0; i &lt; 3; i++) { double x = v[i] / 255; v[i] = x &lt;= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); }
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+    }
+    static double Contrast(string a, string b) { double x = Luma(a), y = Luma(b); return (Math.Max(x, y) + 0.05) / (Math.Min(x, y) + 0.05); }
+
+    sealed class Theme
+    {
+        public string Key, Bg, Fg, Accent, Red;
+        public bool Light;
+    }
+
+    static Theme FindTheme(string scripts, string key, List&lt;string&gt; names)
+    {
+        string f = Path.Combine(scripts, "themes.json");
+        if (!File.Exists(f)) f = @"C:\Windows\Setup\Scripts\themes.json";
+        Theme found = null;
+        foreach (Match m in Regex.Matches(File.ReadAllText(f), "\"([a-z0-9-]+)\"\\s*:\\s*\\{([^}]*)\\}"))
+        {
+            names.Add(m.Groups[1].Value);
+            if (!string.Equals(m.Groups[1].Value, key, StringComparison.OrdinalIgnoreCase)) continue;
+            string body = m.Groups[2].Value;
+            found = new Theme();
+            found.Key = m.Groups[1].Value;
+            found.Bg = Pick(body, "background"); found.Fg = Pick(body, "foreground");
+            found.Accent = Pick(body, "accent"); found.Red = Pick(body, "color1");
+            found.Light = Regex.IsMatch(body, "\"light\"\\s*:\\s*true");
+        }
+        return found;
+    }
+    static string Pick(string json, string key)
+    {
+        Match m = Regex.Match(json, "\"" + key + "\"\\s*:\\s*\"(#[0-9a-fA-F]{6})\"");
+        return m.Success ? m.Groups[1].Value : "#808080";
+    }
+
+    // A wallpaper's colours, pywal-style:
+    //   Dark / Light - the hue of its darkest / brightest third: the bar's background on dark / light themes
+    //   Accent       - its most common vivid hue; null for a black-and-white picture
+    sealed class WallColours { public double[] Dark, Light, Accent; }
+
+    static WallColours ReadColours(string path)
+    {
+        const int W = 96, H = 54;
+        byte[] px = new byte[W * H * 4];
+        using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (Image img = Image.FromStream(fs, false, false))
+        using (Bitmap bmp = new Bitmap(W, H, PixelFormat.Format32bppArgb))
+        {
+            using (Graphics g = Graphics.FromImage(bmp)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(img, 0, 0, W, H); }
+            BitmapData d = bmp.LockBits(new Rectangle(0, 0, W, H), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try { Marshal.Copy(d.Scan0, px, 0, px.Length); } finally { bmp.UnlockBits(d); }
+        }
+        int n = W * H;
+        double[] luma = new double[n];
+        int[] order = new int[n];
+        double[,] bins = new double[18, 4];
+        for (int i = 0; i &lt; n; i++)
+        {
+            int b = px[i * 4], g = px[i * 4 + 1], r = px[i * 4 + 2];
+            luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+            order[i] = i;
+            double mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b));
+            double sat = mx &gt; 0 ? (mx - mn) / mx : 0, val = mx / 255;
+            if (sat &lt; 0.18 || val &lt; 0.25) continue;
+            int k = (int)Math.Floor(Color.FromArgb(r, g, b).GetHue() / 20) % 18;
+            double w = sat * val;
+            bins[k, 0] += r * w; bins[k, 1] += g * w; bins[k, 2] += b * w; bins[k, 3] += w;
+        }
+        Array.Sort(luma, order);
+        int third = (int)Math.Round(n / 3.0), top = 0;
+        WallColours c = new WallColours();
+        c.Dark = Average(px, order, 0, third);
+        c.Light = Average(px, order, n - third, third);
+        for (int k = 1; k &lt; 18; k++) if (bins[k, 3] &gt; bins[top, 3]) top = k;
+        double t = bins[top, 3];
+        if (t &gt;= n * 0.004) c.Accent = ToHsl(bins[top, 0] / t, bins[top, 1] / t, bins[top, 2] / t);    // enough of it is coloured
+        return c;
+    }
+    static double[] Average(byte[] px, int[] order, int from, int count)
+    {
+        double r = 0, g = 0, b = 0;
+        for (int i = from; i &lt; from + count; i++) { int p = order[i] * 4; b += px[p]; g += px[p + 1]; r += px[p + 2]; }
+        return ToHsl(r / count, g / count, b / count);
+    }
+
+    // Reading a 15 MB picture takes longer than everything else together, so the answer is kept per file
+    static string CacheFile { get { return FilePath("wallpaper-colours.tsv"); } }
+    static string CacheKey(string path)
+    {
+        FileInfo i = new FileInfo(path);
+        return i.FullName + "\t" + i.LastWriteTimeUtc.Ticks + "\t" + i.Length + "\t";
+    }
+    static string Nums(double[] v)
+    {
+        if (v == null) return "-";
+        return string.Join(" ", Array.ConvertAll(v, delegate(double x) { return x.ToString("R", CultureInfo.InvariantCulture); }));
+    }
+    static double[] Nums(string s)
+    {
+        if (s == "-") return null;
+        return Array.ConvertAll(s.Split(' '), delegate(string x) { return double.Parse(x, CultureInfo.InvariantCulture); });
+    }
+    static WallColours GetColours(string path, out bool cached)
+    {
+        cached = false;
+        try
+        {
+            string key = CacheKey(path);
+            foreach (string line in ReadAll(CacheFile).Split('\n'))
+            {
+                if (!line.StartsWith(key, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    string[] v = line.Substring(key.Length).Trim().Split('\t');
+                    WallColours c = new WallColours();
+                    c.Dark = Nums(v[0]); c.Light = Nums(v[1]); c.Accent = Nums(v[2]);
+                    if (c.Dark.Length == 3 &amp;&amp; c.Light.Length == 3) { cached = true; return c; }
+                }
+                catch { }
+            }
+            WallColours fresh = ReadColours(path);
+            Remember(key, fresh);
+            return fresh;
+        }
+        catch { return null; }
+    }
+    static void Remember(string key, WallColours c)
+    {
+        Mutex m = Take("Win11MagicWallColours", 1000);
+        try
+        {
+            string own = key.Substring(0, key.IndexOf('\t') + 1);
+            StringBuilder sb = new StringBuilder();
+            foreach (string line in ReadAll(CacheFile).Split('\n'))
+            {
+                string l = line.TrimEnd('\r');
+                int t = l.IndexOf('\t');
+                if (t &lt;= 0 || l.StartsWith(own, StringComparison.OrdinalIgnoreCase) || !File.Exists(l.Substring(0, t))) continue;    // replaced or gone
+                sb.Append(l).Append("\r\n");
+            }
+            sb.Append(key).Append(Nums(c.Dark)).Append('\t').Append(Nums(c.Light)).Append('\t').Append(Nums(c.Accent)).Append("\r\n");
+            WriteWhole(CacheFile, sb.ToString());
+        }
+        catch { }
+        finally { Release(m); }
+    }
+
+    // ---------------------------------------------------------------- wallpapers
+    static string PicturesDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Wallpapers"); } }
+
+    // Community wallpapers of one theme, by name ("catppuccin-*" doesn't count "catppuccin-latte-*")
+    static List&lt;string&gt; Community(string theme, List&lt;string&gt; names)
+    {
+        List&lt;string&gt; list = new List&lt;string&gt;();
+        if (!Directory.Exists(PicturesDir)) return list;
+        foreach (string f in Directory.GetFiles(PicturesDir, theme + "-*"))
+        {
+            string n = Path.GetFileName(f), ext = Path.GetExtension(f).ToLowerInvariant();
+            if (ext != ".png" &amp;&amp; ext != ".jpg" &amp;&amp; ext != ".jpeg") continue;
+            bool other = false;
+            foreach (string k in names)
+                if (k.StartsWith(theme + "-", StringComparison.OrdinalIgnoreCase) &amp;&amp; n.StartsWith(k + "-", StringComparison.OrdinalIgnoreCase)) other = true;
+            if (!other) list.Add(f);
+        }
+        list.Sort(StringComparer.CurrentCultureIgnoreCase);
+        return list;
+    }
+    public static bool HasCommunity(string scripts, string theme)
+    {
+        List&lt;string&gt; names = new List&lt;string&gt;();
+        FindTheme(scripts, theme, names);
+        return Community(theme, names).Count &gt; 0;
+    }
+
+    static string MadePath(string theme) { return Path.Combine(PicturesDir, "theme-" + theme + ".png"); }
+
+    // A plain wallpaper in the theme's own colours, for themes that have no others (and part of the rotation)
+    static string MakeWallpaper(Theme t)
+    {
+        int w = 0, h = 0;
+        foreach (Screen s in Screen.AllScreens) { w = Math.Max(w, s.Bounds.Width); h = Math.Max(h, s.Bounds.Height); }
+        if (w &lt; 640 || h &lt; 480) { w = 2560; h = 1440; }
+        string file = MadePath(t.Key);
+        try
+        {
+            if (File.Exists(file))
+                using (FileStream fs = File.OpenRead(file)) using (Image old = Image.FromStream(fs, false, false)) if (old.Width == w &amp;&amp; old.Height == h) return file;
+        }
+        catch { }
+        Directory.CreateDirectory(PicturesDir);
+        Color bg = ColorTranslator.FromHtml(t.Bg), ac = ColorTranslator.FromHtml(t.Accent);
+        Rectangle all = new Rectangle(0, 0, w, h);
+        string tmp = file + "." + Process.GetCurrentProcess().Id + ".tmp";
+        using (Bitmap bmp = new Bitmap(w, h))
+        {
+            using (Graphics g = Graphics.FromImage(bmp))
+            using (LinearGradientBrush grad = new LinearGradientBrush(all, bg, ColorTranslator.FromHtml(Mix(t.Bg, t.Accent, 0.18)), 60f))
+            using (GraphicsPath path = new GraphicsPath())
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.FillRectangle(grad, all);
+                path.AddEllipse((int)(w * 0.45), (int)(h * 0.35), (int)(w * 0.9), (int)(h * 1.1));    // soft accent glow, bottom right
+                using (PathGradientBrush glow = new PathGradientBrush(path))
+                {
+                    glow.CenterColor = Color.FromArgb(70, ac);
+                    glow.SurroundColors = new Color[] { Color.FromArgb(0, ac) };
+                    g.FillPath(glow, path);
+                }
+            }
+            bmp.Save(tmp, ImageFormat.Png);
+        }
+        try { File.Delete(file); File.Move(tmp, file); return file; }
+        catch (IOException) { return tmp; }
+    }
+
+    static string CurrentWallpaper()
+    {
+        string v = null;
+        using (RegistryKey k = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop")) if (k != null) v = k.GetValue("WallPaper") as string;
+        if (!string.IsNullOrEmpty(v) &amp;&amp; File.Exists(v)) return v;
+        v = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper");    // the original isn't a plain file
+        return File.Exists(v) ? v : null;
+    }
+
+    // Everything the next switches need, worked out ahead of them at low priority
+    public static void Prewarm(string scripts)
+    {
+        Mutex only = Take("Win11MagicThemePrewarm", 0);
+        if (only == null) return;
+        try
+        {
+            try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+            List&lt;string&gt; names = new List&lt;string&gt;();
+            Theme t = FindTheme(scripts, ReadLine1(FilePath("current-theme")), names);
+            if (t != null) MakeWallpaper(t);
+            if (!Directory.Exists(PicturesDir)) return;
+            foreach (string f in Directory.GetFiles(PicturesDir))
+            {
+                string ext = Path.GetExtension(f).ToLowerInvariant();
+                bool cached;
+                if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") GetColours(f, out cached);
+            }
+        }
+        catch (Exception ex) { Log("Prewarm: " + ex.Message); }
+        finally { Release(only); }
+    }
+
+    // ---------------------------------------------------------------- the switch
+    // Returns the id of this change (also in palette.json, so the slow part can tell when a newer one has taken over),
+    // "" when there was nothing to do, null when there is no such theme.
+    public static string Apply(string scripts, ThemeRequest q)
+    {
+        Stopwatch clock = Stopwatch.StartNew();
+        Directory.CreateDirectory(StateDir);
+        string id, wall, notes;
+        Theme t;
+        Thread later = null, lights;
+        long lit = -1;
+        Mutex turn = Take("Win11MagicThemeSwitch", 15000);     // two quick picks: one after the other, the last one stays
+        try
+        {
+            List&lt;string&gt; names = new List&lt;string&gt;();
+            string now = ReadLine1(FilePath("current-theme"));
+            string key = string.IsNullOrEmpty(q.Theme) || q.Next ? (now.Length &gt; 0 ? now : "nord") : q.Theme;
+            t = FindTheme(scripts, key, names);
+            if (t == null) return null;
+            bool match = !File.Exists(FilePath("no-wallpaper-match"));
+
+            bool change = !q.Keep;
+            if (q.Keep) wall = CurrentWallpaper();
+            else
+            {
+                List&lt;string&gt; walls = Community(t.Key, names);
+                if (q.Next)
+                {
+                    if (File.Exists(MadePath(t.Key))) walls.Add(MadePath(t.Key));
+                    string shown = CurrentWallpaper() ?? "";
+                    int at = walls.FindIndex(delegate(string p) { return string.Equals(p, shown, StringComparison.OrdinalIgnoreCase); });
+                    wall = walls.Count &gt; 0 ? walls[(at + 1) % walls.Count] : MakeWallpaper(t);
+                }
+                else wall = walls.Count &gt; 0 ? walls[new Random().Next(walls.Count)] : MakeWallpaper(t);
+            }
+            if (q.Auto &amp;&amp; (!match || wall == null)) return "";
+            string stamp = wall == null ? "" : t.Key + "|" + wall + "|" + File.GetLastWriteTimeUtc(wall).Ticks;
+            if (q.Auto &amp;&amp; ReadLine1(FilePath("synced-wallpaper")) == stamp) return "";
+
+            // the theme's colours, tinted by the wallpaper
+            string bg = t.Bg, fg = t.Fg, ac = t.Accent;
+            bool cached = false;
+            WallColours wc = match &amp;&amp; wall != null ? GetColours(wall, out cached) : null;
+            if (wc != null)
+            {
+                double[] own = Rgb(t.Bg), tint = t.Light ? wc.Light : wc.Dark;
+                // Background: the theme's own lightness, in the wallpaper's hue (kept gentle, so text stays easy to read)
+                double tintS = Math.Min(tint[1] * 1.4, 0.38);
+                bg = FromHsl(tint[0], tintS &lt; 0.04 ? 0 : tintS, ToHsl(own[0], own[1], own[2])[2]);
+                if (wc.Accent != null)
+                {
+                    double aS = Math.Min(Math.Max(wc.Accent[1], 0.45), 0.85);
+                    double aL = t.Light ? Math.Min(Math.Max(wc.Accent[2], 0.32), 0.48) : Math.Min(Math.Max(wc.Accent[2], 0.6), 0.78);
+                    ac = FromHsl(wc.Accent[0], aS, aL);
+                    // Readable on the bar: push it lighter (darker on light themes) until it stands out from the background
+                    for (int i = 0; i &lt; 10 &amp;&amp; Contrast(ac, bg) &lt; 3.0; i++)
+                    {
+                        aL = t.Light ? aL - 0.04 : aL + 0.03;
+                        ac = FromHsl(wc.Accent[0], aS, Math.Min(Math.Max(aL, 0.05), 0.95));
+                    }
+                }
+                if (Contrast(fg, bg) &lt; 4.5) bg = t.Bg;    // never at the cost of readable text
+            }
+            long tColours = clock.ElapsedMilliseconds;
+
+            // Marked as synced before the wallpaper changes, so the wallpaper watcher knows this one is done
+            if (wall != null) Write(FilePath("synced-wallpaper"), stamp + "\r\n");
+            id = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+            string palette = "{\r\n    \"theme\":  \"" + t.Key + "\",\r\n    \"background\":  \"" + bg + "\",\r\n    \"foreground\":  \"" + fg
+                + "\",\r\n    \"accent\":  \"" + ac + "\",\r\n    \"wallpaper\":  \"" + (wall ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"")
+                + "\",\r\n    \"fromWallpaper\":  " + (match &amp;&amp; wall != null ? "true" : "false") + ",\r\n    \"id\":  \"" + id + "\"\r\n}\r\n";
+            WriteWhole(FilePath("palette.json"), palette);
+            if (now != t.Key) WriteWhole(FilePath("current-theme"), t.Key + "\r\n");
+            Signal("Win11MagicBarReload"); Signal("Win11MagicShellReload"); Signal("Win11MagicDockReload");
+            try { WriteYasb(t, bg, fg, ac); } catch (Exception ex) { Log("YASB: " + ex.Message); }
+            long tSignal = clock.ElapsedMilliseconds;
+
+            lights = new Thread(delegate() { try { if (SendLights(bg, ac)) lit = clock.ElapsedMilliseconds; } catch (Exception ex) { Log("Lights: " + ex.Message); } });
+            lights.IsBackground = true; lights.Start();
+            Thread wm = new Thread(TellWindowManager);
+            wm.IsBackground = true; wm.Start();
+
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+            {
+                k.SetValue("AppsUseLightTheme", t.Light ? 1 : 0, RegistryValueKind.DWord);
+                k.SetValue("SystemUsesLightTheme", t.Light ? 1 : 0, RegistryValueKind.DWord);
+            }
+            double[] a = Rgb(ac);
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\DWM"))
+                k.SetValue("AccentColor", unchecked((int)(0xff000000u | (uint)a[2] &lt;&lt; 16 | (uint)a[1] &lt;&lt; 8 | (uint)a[0])), RegistryValueKind.DWord);
+
+            if (change)
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Control Panel\Desktop"))
+                {
+                    k.SetValue("WallpaperStyle", "10"); k.SetValue("TileWallpaper", "0");
+                }
+                SystemParametersInfo(20, 0, wall, 3);
+                Signal("Win11MagicShellReload");      // our own desktop reads the picture's path from the registry
+            }
+            notes = "colours " + tColours + " ms" + (cached || wc == null ? "" : " (picture read)") + ", bar told " + tSignal + " ms, wallpaper " + (change ? clock.ElapsedMilliseconds + " ms" : "kept");
+            // Every open window hears about the new colours; one that is stuck must not hold up the rest
+            later = new Thread(delegate()
+            {
+                UIntPtr r;
+                SendMessageTimeout((IntPtr)0xffff, 0x1A, UIntPtr.Zero, "ImmersiveColorSet", 2, 300, out r);
+            });
+            later.IsBackground = true; later.Start();
+        }
+        finally { Release(turn); }
+
+        lights.Join(2000);
+        if (q.StartRest)
+        {
+            // Not told directly: start the sync now, beside the slow part instead of after it has started
+            string sync = Path.Combine(scripts, "Sync-SignalRGB.ps1");
+            bool syncNow = lit &lt; 0 &amp;&amp; File.Exists(FilePath("signalrgb-sync")) &amp;&amp; File.Exists(sync);
+            if (syncNow)
+            {
+                try { using (Process.Start(new ProcessStartInfo("conhost.exe", "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + sync + "\" -Sync") { UseShellExecute = false, CreateNoWindow = true })) { } }
+                catch (Exception ex) { syncNow = false; Log("Sync-SignalRGB.ps1 did not start: " + ex.Message); }
+            }
+            string args = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + Path.Combine(scripts, "Set-Theme.ps1") + "\" " + t.Key + " -Rest -Id " + id
+                + (q.Keep ? " -KeepWallpaper" : "") + (q.Auto ? " -Auto" : "") + (q.NoSpotify || q.Next ? " -NoSpotify" : "") + (syncNow ? " -NoLights" : "");
+            try { using (Process.Start(new ProcessStartInfo("conhost.exe", args) { UseShellExecute = false, CreateNoWindow = true })) { } }
+            catch (Exception ex) { Log("Set-Theme.ps1 did not start: " + ex.Message); }
+        }
+        later.Join(5000);
+        Log(t.Key + " " + id + ": " + notes + ", lights " + (lit &lt; 0 ? "left to the sync" : lit + " ms") + ", all windows " + clock.ElapsedMilliseconds + " ms");
+        return id;
+    }
+
+    static void Signal(string name)
+    {
+        try { using (EventWaitHandle ev = EventWaitHandle.OpenExisting("Local\\" + name)) ev.Set(); } catch { }
+    }
+
+    static void TellWindowManager()
+    {
+        try
+        {
+            if (!Running("Win11 Magic Install WM")) return;
+            using (NamedPipeClientStream p = new NamedPipeClientStream(".", "Win11MagicWM", PipeDirection.InOut))
+            {
+                p.Connect(500);
+                byte[] b = Encoding.UTF8.GetBytes("reload-theme");
+                p.Write(b, 0, b.Length); p.Flush();
+                p.Read(new byte[1024], 0, 1024);
+            }
+        }
+        catch { }
+    }
+
+    // The YASB bar reads its colours from a marked block in styles.css, and reloads that file by itself
+    static void WriteYasb(Theme t, string bg, string fg, string ac)
+    {
+        string css = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".config\yasb\styles.css");
+        const string shipped = @"C:\Windows\Setup\Files\yasb\styles.css", mark = "theme-colors-start";
+        string old = ReadAll(css), text = old;
+        if (!text.Contains(mark)) text = ReadAll(shipped);
+        if (!text.Contains(mark)) return;
+        string line15 = Mix(bg, fg, 0.15);
+        string nl = text.Contains("\r\n") ? "\r\n" : "\n";
+        string block = string.Join(nl, new string[] {
+            "    /* theme-colors-start (Set-Theme.ps1 rewrites this block; now: " + t.Key + ") */",
+            "    --background: " + bg + ";", "    --background2: " + line15 + ";", "    --accent: " + ac + ";", "    --text: " + fg + ";",
+            "    --accentText: " + bg + ";", "    --hover: " + Mix(bg, fg, 0.25) + ";", "    --mutedBG: " + Mix(bg, fg, 0.08) + ";",
+            "    --border: " + line15 + ";", "    --redFlash: " + t.Red + ";", "    --subtext: " + Mix(bg, fg, 0.7) + ";", "    /* theme-colors-end */", "" });
+        text = Regex.Replace(text, @"(?s)[ \t]*/\* theme-colors-start.*?theme-colors-end \*/\r?\n", block.Replace("$", "$$"));
+        if (text == old) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(css));
+        Write(css, text);     // in place: YASB watches this very file
+    }
+
+    // The usual case only: SignalRGB is running with our effect loaded, so it just needs the new colours. Anything else
+    // (first time, an updated effect, SignalRGB closed) is left to Sync-SignalRGB.ps1, which runs after this every time.
+    static bool SendLights(string bg, string ac)
+    {
+        if (!File.Exists(FilePath("signalrgb-sync"))) return false;
+        string launcher = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"VortxEngine\SignalRgbLauncher.exe");
+        string known = FilePath("signalrgb-effect");
+        if (!File.Exists(launcher) || !File.Exists(known)) return false;
+        if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) return false;    // it would inherit that
+        Mutex turn = Take("Win11MagicSignalRgbSync", 0);
+        if (turn == null) return false;       // a sync is busy; the one after this takes the newest colours
+        try
+        {
+            string[] k = ReadAll(known).Replace("\r", "").Split('\n');       // code, when it was written, colours last sent
+            long since;
+            if (k.Length &lt; 2 || !long.TryParse(k[1], out since)) return false;
+            Process[] ps = Process.GetProcessesByName("SignalRgb");
+            if (ps.Length == 0 || ps[0].StartTime.ToUniversalTime().Ticks &lt; since) return false;
+            string shown = null;
+            using (RegistryKey r = Registry.CurrentUser.OpenSubKey(@"Software\WhirlwindFX\SignalRgb\effects\selected")) if (r != null) shown = r.GetValue("name") as string;
+            string both = bg + " " + ac;
+            if (k.Length &gt; 2 &amp;&amp; k[2] == both &amp;&amp; shown == EffectName) return false;       // already on: sending it again blinks
+            string url = "--url=\"effect/apply/" + Uri.EscapeDataString(EffectName) + "?color1=" + bg.TrimStart('#') + "&amp;color2=" + ac.TrimStart('#') + "&amp;-silentlaunch-\"";
+            using (Process.Start(new ProcessStartInfo(launcher, url) { UseShellExecute = false, CreateNoWindow = true })) { }
+            File.WriteAllLines(known, new string[] { k[0], k[1], both });
+            File.AppendAllText(FilePath("signalrgb-sync.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  Sent " + bg + " / " + ac + " to SignalRGB.\r\n");
+            return true;
+        }
+        finally { Release(turn); }
     }
 }
 </File>
@@ -23580,46 +24109,11 @@ foreach ($j in @($jobs)) {
 $got
 </File>
     <File path="C:\Windows\Setup\Scripts\Next-Wallpaper.ps1"># Next-Wallpaper.ps1 - the theme dropdown's "Next wallpaper": shows the next of the current theme's
-# wallpapers (Pictures\Wallpapers\&lt;theme&gt;-*) on the desktop, the lock screen and the sign-in screen.
-$ErrorActionPreference = 'Continue'
-$state = Join-Path $env:USERPROFILE '.config\desktop-theme'
-$theme = (Get-Content (Join-Path $state 'current-theme') -ErrorAction SilentlyContinue | Select-Object -First 1)
-if (-not $theme) { $theme = 'nord' }
-$dir = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Wallpapers'
-# "catppuccin-*" must not pick up "catppuccin-latte-*": skip files of themes whose name starts with this one's
-$longer = @((Get-Content (Join-Path $PSScriptRoot 'themes.json') -Raw | ConvertFrom-Json).PSObject.Properties.Name | Where-Object { $_ -like "$theme-*" })
-function Mine($f) { $f.Name -like "$theme-*" -and $f.Extension -match '^\.(png|jpe?g)$' -and -not ($longer | Where-Object { $f.Name -like "$_-*" }) }
-$walls = @(Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object { Mine $_ } | Sort-Object Name)
-if ($walls.Count -eq 0) {
-    &amp; (Join-Path $PSScriptRoot 'Get-Wallpapers.ps1') $theme | Out-Null
-    $walls = @(Get-ChildItem $dir -File -ErrorAction SilentlyContinue | Where-Object { Mine $_ } | Sort-Object Name)
-}
-$gen = Join-Path $dir "theme-$theme.png"
-if (Test-Path $gen) { $walls += Get-Item $gen }      # the one made in the theme's colours is in the rotation too
-if ($walls.Count -eq 0) { return }
-$now = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallPaper -ErrorAction SilentlyContinue).WallPaper
-$i = [Array]::FindIndex([string[]]@($walls.FullName), [Predicate[string]] { param($p) $p -eq $now })
-$wall = $walls[($i + 1) % $walls.Count].FullName
-Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
-Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
-if (-not ('Wall.Native' -as [type])) {
-    Add-Type -Namespace Wall -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d);'
-}
-[Wall.Native]::SystemParametersInfo(20, 0, $wall, 3) | Out-Null
-try { $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\Win11MagicShellReload'); [void]$ev.Set(); $ev.Dispose() } catch { }
-try {
-    Add-Type -AssemblyName System.Runtime.WindowsRuntime
-    $asTaskOp = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
-    $asTaskAct = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' } | Select-Object -First 1
-    [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-    [void][Windows.System.UserProfile.LockScreen, Windows.System.UserProfile, ContentType = WindowsRuntime]
-    $fileTask = $asTaskOp.MakeGenericMethod([Windows.Storage.StorageFile]).Invoke($null, @([Windows.Storage.StorageFile]::GetFileFromPathAsync($wall)))
-    [void]$fileTask.Wait(15000)
-    $setTask = $asTaskAct.Invoke($null, @([Windows.System.UserProfile.LockScreen]::SetImageFileAsync($fileTask.Result)))
-    [void]$setTask.Wait(15000)
-} catch { }
+# wallpapers (Pictures\Wallpapers\&lt;theme&gt;-*) on the desktop, the lock screen and the sign-in screen, and recolours to match.
+# The work is in ThemeSwitch.cs; programs that can should run "Win11 Magic Install ThemeSwitch.exe" -Next directly.
+$exe = Join-Path $PSScriptRoot 'Win11 Magic Install ThemeSwitch.exe'
+if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '-Next' -Wait }
+else { &amp; (Join-Path $PSScriptRoot 'Set-Theme.ps1') -Next -NoSpotify }
 </File>
     <File path="C:\Windows\Setup\Scripts\Finish-Later.ps1"># Finish-Later.ps1 - the rest of setup, after the restart, hidden, while you use the PC.
 # firstlogon.ps1 only waits for what the desktop needs, so the first restart comes after a few minutes.

@@ -70,6 +70,7 @@ const STATIC_EMBEDS: &[(&str, &str)] = &[
     (r"C:\Windows\Setup\Scripts\Setup-Extras.ps1", "Setup-Extras.ps1"),
     (r"C:\Windows\Setup\Scripts\Setup-OBS.ps1", "Setup-OBS.ps1"),
     (r"C:\Windows\Setup\Scripts\ThemeMenu.cs", "ThemeMenu.cs"),
+    (r"C:\Windows\Setup\Scripts\ThemeSwitch.cs", "ThemeSwitch.cs"),
     (r"C:\Windows\Setup\Scripts\wallpapers.json", "wallpapers.json"),
     (r"C:\Windows\Setup\Scripts\Get-Wallpapers.ps1", "Get-Wallpapers.ps1"),
     (r"C:\Windows\Setup\Scripts\Next-Wallpaper.ps1", "Next-Wallpaper.ps1"),

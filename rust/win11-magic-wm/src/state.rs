@@ -1589,10 +1589,17 @@ impl WmState {
                 }
                 self.wall_seen = Some(now);
                 self.wall_pending = None;
-                let cmd = format!(
-                    "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\\Set-Theme.ps1\" -KeepWallpaper -Auto -NoSpotify",
-                    self.scripts_dir
-                );
+                // ThemeSwitch.exe does this without starting PowerShell first
+                let fast = Path::new(&self.scripts_dir).join("Win11 Magic Install ThemeSwitch.exe");
+                let run = if fast.exists() {
+                    format!("\"{}\"", fast.to_string_lossy())
+                } else {
+                    format!(
+                        "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\\Set-Theme.ps1\"",
+                        self.scripts_dir
+                    )
+                };
+                let cmd = format!("{run} -KeepWallpaper -Auto -NoSpotify");
                 spawn_hidden(&cmd);
             }
         }
