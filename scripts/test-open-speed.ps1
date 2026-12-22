@@ -68,9 +68,11 @@ public static class O {
     }
     static bool Down(byte v, bool up) { keybd_event(v, 0, up ? 2u : 0u, UIntPtr.Zero); return true; }
     public static void Press(byte[] keys) { foreach (byte k in keys) Down(k, false); for (int i = keys.Length - 1; i >= 0; i--) Down(keys[i], true); }
+    // The shortcut, or for keys that Windows Server keeps for itself (held): what Windows sends the window manager for them
+    public static void Send(byte[] keys, int held) { if (held == 0) Press(keys); else PostMessage(FindWindow("Win11MagicWmHost", null), 0x312, (IntPtr)held, IntPtr.Zero); }
     // Milliseconds until a new window is there and has drawn itself over the white desktop; -1 if it never comes
-    public static double Time(byte[] keys, int ms) {
-        HashSet<IntPtr> before = Shown(); Stopwatch w = Stopwatch.StartNew(); Press(keys); Last = IntPtr.Zero; Seen = -1;
+    public static double Time(byte[] keys, int held, int ms) {
+        HashSet<IntPtr> before = Shown(); Stopwatch w = Stopwatch.StartNew(); Send(keys, held); Last = IntPtr.Zero; Seen = -1;
         while (w.ElapsedMilliseconds < ms) {
             foreach (IntPtr h in Shown()) { RECT r; if (before.Contains(h) || !GetWindowRect(h, out r)) continue; if (Seen < 0) Seen = w.Elapsed.TotalMilliseconds; if (Drawn(r)) { Last = h; return w.Elapsed.TotalMilliseconds; } }
             Thread.Sleep(1);
@@ -94,14 +96,14 @@ $wmProc = Start-Process "$work\Win11 Magic Install WM.exe" -PassThru
 Start-Sleep -Seconds 2
 $W = [byte]0x5B; $ctrl = [byte]0x11; $shift = [byte]0x10; $alt = [byte]0x12
 $ways = @(
-    @('Super+Space (launcher)', @($W, [byte]0x20)),
-    @('Super+Alt+Space (menu)', @($W, $alt, [byte]0x20)),
-    @('Super+Esc (power menu)', @($W, [byte]0x1B)),
-    @('Super+A (quick settings)', @($W, [byte]0x41)),
-    @('Super+K (shortcuts)', @($W, [byte]0x4B)),
-    @('Super+Ctrl+Shift+Space (themes)', @($W, $ctrl, $shift, [byte]0x20)),
-    @('Super+Ctrl+V (clipboard)', @($W, $ctrl, [byte]0x56)),
-    @('Super+E (folder, stand-in app)', @($W, [byte]0x45))
+    @('Super+Space (launcher)', @($W, [byte]0x20), 1),
+    @('Super+Alt+Space (menu)', @($W, $alt, [byte]0x20), 2),
+    @('Super+Esc (power menu)', @($W, [byte]0x1B), 3),
+    @('Super+A (quick settings)', @($W, [byte]0x41), 4),
+    @('Super+K (shortcuts)', @($W, [byte]0x4B), 6),
+    @('Super+Ctrl+Shift+Space (themes)', @($W, $ctrl, $shift, [byte]0x20), 16),
+    @('Super+Ctrl+V (clipboard)', @($W, $ctrl, [byte]0x56), 7),
+    @('Super+E (folder, stand-in app)', @($W, [byte]0x45), 9)
 )
 if (-not $Compare) {
     for ($i = 0; $i -lt 100 -and -not [O]::Exists('Win11MagicReady'); $i++) { Start-Sleep -Milliseconds 100 }
@@ -109,14 +111,19 @@ if (-not $Compare) {
 }
 Start-Sleep -Seconds 12
 $ready = Get-Process 'Win11 Magic Install Ready' -ErrorAction SilentlyContinue
+# Windows Server keeps some Win+key combinations for itself, whatever the policy says
+$held = @((Get-Content (Join-Path $env:LOCALAPPDATA 'Win11MagicWM\state.json') -Raw | ConvertFrom-Json).failed_hotkeys)
+Write-Host "      shortcuts held by Windows here: $held"
+function Held([int]$id) { if ($held -contains $id) { $id } else { 0 } }
+$launcher = $ways[0]; $power = $ways[2]
 $slow = @()
 foreach ($way in $ways) {
     $times = @(); $seen = @(); $front = 0
     for ($i = 0; $i -lt 6; $i++) {
         $cpu = if ($ready) { $ready.Refresh(); $ready.TotalProcessorTime.TotalMilliseconds }
-        $t = [O]::Time([byte[]]$way[1], 5000)
+        $t = [O]::Time([byte[]]$way[1], (Held $way[2]), 5000)
         $times += [Math]::Round($t); $seen += [Math]::Round([O]::Seen)
-        if ($ready -and $i -eq 0) { $ready.Refresh(); Write-Host "      first open: processor $([Math]::Round($ready.TotalProcessorTime.TotalMilliseconds - $cpu)) ms, $($ready.Modules.Count) modules" }
+        if ($ready -and $i -eq 0) { $ready.Refresh(); $work1 = [Math]::Round($ready.TotalProcessorTime.TotalMilliseconds - $cpu) }
         if ($t -lt 0) { continue }
         $h = [O]::Last
         Start-Sleep -Milliseconds 250
@@ -127,7 +134,7 @@ foreach ($way in $ways) {
         Start-Sleep -Milliseconds 700
     }
     $rest = @($times | Select-Object -Skip 1 | Sort-Object)
-    Write-Host ("TIME  {0,-34} first {1,5} ms, then {2,5} ms   [{3}]   there at [{4}]" -f $way[0], $times[0], $rest[2], ($times -join ', '), ($seen -join ', '))
+    Write-Host ("TIME  {0,-34} first {1,5} ms, then {2,5} ms   [{3}]   there at [{4}]   processor, first: {5}" -f $way[0], $times[0], $rest[2], ($times -join ', '), ($seen -join ', '), $work1)
     if (-not $Compare) {
         Check (@($times | Where-Object { $_ -lt 0 }).Count -eq 0 -and $front -eq 6) "$($way[0]): opens and gets the keyboard every time ($front of 6)"
     }
@@ -140,8 +147,8 @@ if (-not $Compare) {
     Check (($ready.TotalProcessorTime.TotalMilliseconds - $cpu) -lt 20) 'it does nothing while no menu is open'
 
     # The same shortcut again closes it
-    [void][O]::Time([byte[]]@($W, [byte]0x20), 8000); $h = [O]::Last; Start-Sleep -Milliseconds 400
-    [O]::Press([byte[]]@($W, [byte]0x20))
+    [void][O]::Time([byte[]]$launcher[1], (Held 1), 8000); $h = [O]::Last; Start-Sleep -Milliseconds 400
+    [O]::Send([byte[]]$launcher[1], (Held 1))
     for ($n = 0; $n -lt 60 -and [O]::IsWindow($h); $n++) { Start-Sleep -Milliseconds 50 }
     Check ($h -ne [IntPtr]::Zero -and -not [O]::IsWindow($h)) 'the same shortcut closes the launcher again'
     Start-Sleep -Milliseconds 500
@@ -151,13 +158,13 @@ if (-not $Compare) {
     [IO.File]::WriteAllText("$work\new.cs", 'using System.Windows.Forms; class F { [System.STAThread] static void Main(string[] a) { Form f = new Form(); f.Text = "New menu " + string.Join(",", a); f.BackColor = System.Drawing.Color.Navy; Application.Run(f); } }')
     & $csc /nologo /target:winexe "/out:$menu" @refs "$work\new.cs"
     Check ($LASTEXITCODE -eq 0) 'a loaded menu can be replaced'
-    [void][O]::Time([byte[]]@($W, [byte]0x1B), 8000)
+    [void][O]::Time([byte[]]$power[1], (Held 3), 8000)
     Check ([O]::Title([O]::Last) -eq 'New menu system') "and the new one opens ($([O]::Title([O]::Last)))"
     [void][O]::PostMessage([O]::Last, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -Milliseconds 500
 
     # Without it, everything still opens, and it comes back
     Stop-Process -Id $ready.Id -Force; Start-Sleep -Milliseconds 500
-    $t = [O]::Time([byte[]]@($W, [byte]0x20), 8000)
+    $t = [O]::Time([byte[]]$launcher[1], (Held 1), 8000)
     Check ($t -gt 0) "the launcher opens without it too ($([Math]::Round($t)) ms)"
     for ($i = 0; $i -lt 60 -and -not [O]::Exists('Win11MagicReady'); $i++) { Start-Sleep -Milliseconds 100 }
     Check ([O]::Exists('Win11MagicReady')) 'and it is started again'
