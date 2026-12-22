@@ -45,9 +45,12 @@ $bloatJob = Start-Job -ScriptBlock {
     }
     Disable-WindowsOptionalFeature -Online -FeatureName 'Recall' -NoRestart -ErrorAction SilentlyContinue | Out-Null
 }
+function Test-Online {
+    [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' })
+}
 $online = $false
 for ($i = 0; $i -lt 120 -and -not $online; $i++) {
-    $online = [bool](Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' })
+    $online = Test-Online
     if (-not $online) { Start-Sleep -Seconds 5 }
 }
 $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
@@ -165,39 +168,55 @@ if ($later.Msi -and $online -and $board -and $board.Manufacturer -match 'Micro-S
 
 # The remaining apps, 10 at a time (a few slow installers never hold up the rest)
 $okCodes = @(0, -1978335189, -1978335135, -1978335215, 3010, 1641)
-if ($winget -and $online -and $later.Apps) {
+function Start-Winget([string]$id) {
+    $src = if ($id -match '^[0-9A-Z]{12}$') { 'msstore' } else { 'winget' }
+    Start-Process $winget -PassThru -WindowStyle Hidden -ArgumentList "install --id $id --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+}
+# winget's exit code when the internet went away: 0x80072Exx / 0x80072Fxx (no DNS, no connection, timeout) or 0x8A150008 (download failed)
+function Test-NetworkCode([int]$code) { ('{0:X8}' -f $code) -match '^(80072[EF]..|8A150008)$' }
+# Installs a list of apps and returns the ones that failed, each with a Why. A dropped connection (Windows Update
+# swapping the Wi-Fi driver takes it down for a minute or so) isn't the app's fault: those wait, then go again.
+function Install-Apps($list) {
     $queue = [System.Collections.Generic.Queue[object]]::new()
     $busyRetry = [System.Collections.Generic.List[object]]::new()
-    foreach ($a in @($later.Apps)) { $queue.Enqueue([pscustomobject]@{ Id = $a.Id; Name = $a.Name; Try = 1 }) }
+    $bad = [System.Collections.Generic.List[object]]::new()
+    foreach ($a in @($list)) { $queue.Enqueue([pscustomobject]@{ Id = $a.Id; Name = $a.Name; Try = 1; NetTry = 0; NotBefore = [datetime]::MinValue; Started = $null; Why = '' }) }
     $running = @{}
     while ($queue.Count -gt 0 -or $running.Count -gt 0) {
-        while ($queue.Count -gt 0 -and $running.Count -lt 10) {
+        for ($n = $queue.Count; $n -gt 0 -and $running.Count -lt 10; $n--) {
             $job = $queue.Dequeue()
-            $src = if ($job.Id -match '^[0-9A-Z]{12}$') { 'msstore' } else { 'winget' }
-            $p = Start-Process $winget -PassThru -WindowStyle Hidden -ArgumentList "install --id $($job.Id) --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
-            [void]$p.Handle; $job | Add-Member -NotePropertyName Started -NotePropertyValue (Get-Date) -Force; $running[$p] = $job
+            if ((Get-Date) -lt $job.NotBefore) { $queue.Enqueue($job); continue }
+            $p = Start-Winget $job.Id
+            [void]$p.Handle; $job.Started = Get-Date; $running[$p] = $job
         }
         Start-Sleep -Milliseconds 500
         foreach ($p in @($running.Keys)) {
+            $job = $running[$p]
             if (-not $p.HasExited) {
-                if (((Get-Date) - $running[$p].Started).TotalMinutes -lt 15) { continue }
+                if (((Get-Date) - $job.Started).TotalMinutes -lt 15) { continue }
                 try { & taskkill.exe /PID $p.Id /T /F | Out-Null } catch { }
-                $job = $running[$p]; $running.Remove($p); $failed.Add("$($job.Name) [winget id $($job.Id)]: its installer got stuck, so it was stopped"); continue
+                $running.Remove($p); $job.Why = 'its installer got stuck, so it was stopped'; $bad.Add($job); continue
             }
-            $job = $running[$p]; $running.Remove($p)
-            if ($okCodes -contains $p.ExitCode) { Write-Host "done   $($job.Name)" }
-            elseif ($p.ExitCode -in 1618, -1978334974) { $busyRetry.Add($job) }
+            $running.Remove($p); $code = $p.ExitCode
+            if ($okCodes -contains $code) { Write-Host "done   $($job.Name)" }
+            elseif ($code -in 1618, -1978334974) { $busyRetry.Add($job) }
+            elseif ((Test-NetworkCode $code) -and $job.NetTry -lt 6) {
+                # 15 s, 30 s, 1, 2, 4 and 4 minutes: about 12 minutes in all
+                $wait = [Math]::Min(240, 15 * [Math]::Pow(2, $job.NetTry))
+                $job.NetTry++; $job.NotBefore = (Get-Date).AddSeconds($wait); $queue.Enqueue($job)
+                Write-Host "wait   $($job.Name): no connection (code $code), again in $wait s"
+            }
             elseif ($job.Try -lt 3) { $job.Try++; $queue.Enqueue($job) }
-            else { $failed.Add("$($job.Name) [winget id $($job.Id), code $($p.ExitCode)]") }
+            else { $job.Why = "code $code"; $bad.Add($job) }
         }
     }
     # Sequential fallback for MSI-busy (1618 / -1978334974) packages so Windows Installer mutex never collides
     foreach ($job in $busyRetry) {
-        $src = if ($job.Id -match '^[0-9A-Z]{12}$') { 'msstore' } else { 'winget' }
         $doneOk = $false; $lastCode = 1618
         for ($t = 1; $t -le 5; $t++) {
             Start-Sleep -Seconds 3
-            $p = Start-Process $winget -PassThru -WindowStyle Hidden -ArgumentList "install --id $($job.Id) --exact --source $src --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+            $p = Start-Winget $job.Id
+            [void]$p.Handle
             if (-not $p.WaitForExit(900000)) {
                 try { & taskkill.exe /PID $p.Id /T /F | Out-Null } catch { }
                 $lastCode = -1; break
@@ -206,11 +225,16 @@ if ($winget -and $online -and $later.Apps) {
             if ($okCodes -contains $lastCode) { Write-Host "done   $($job.Name) (sequential retry $t)"; $doneOk = $true; break }
             if ($lastCode -notin 1618, -1978334974 -and $t -ge 2) { break }
         }
-        if (-not $doneOk) { $failed.Add("$($job.Name) [winget id $($job.Id), code $lastCode]") }
+        if (-not $doneOk) { $job.Why = "code $lastCode"; $bad.Add($job) }
     }
+    $bad
 }
+$appsLeft = @()      # tried once more further down, after Windows Update has finished
+if ($winget -and $online -and $later.Apps) { $appsLeft = @(Install-Apps $later.Apps) }
 
-# Configure deferred desktop apps (Files default, Twinkle Tray brightness, ShareX/Everything, pwsh Terminal, Git, Yazi)
+# Configure deferred desktop apps (Files default, Twinkle Tray brightness, ShareX/Everything, pwsh Terminal, Git, Yazi).
+# A block, because it runs again if the last retry below brings in more apps.
+$configureApps = {
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
 $wshPost = $null
 try { $wshPost = New-Object -ComObject WScript.Shell } catch { }
@@ -293,6 +317,8 @@ try {
 } catch { }
 try { if (Test-Path "$S\Setup-Extras.ps1") { & "$S\Setup-Extras.ps1" | Out-Null } } catch { }
 try { if (Test-Path "$S\Set-Autostart.ps1") { & "$S\Set-Autostart.ps1" | Out-Null } } catch { }
+}
+. $configureApps
 
 # SignalRGB theme sync: if enabled, push the active theme palette once SignalRGB is installed
 $srgbMarker = Join-Path $env:USERPROFILE '.config\desktop-theme\signalrgb-sync'
@@ -323,6 +349,9 @@ if ($later.Desktop) {
         whkd     = @((Find-Exe 'whkd.exe' @("$env:ProgramFiles\whkd\bin\whkd.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\whkd.exe")), 'conhost.exe', '--headless "{0}"')
         flow     = @((Find-Exe 'Flow.Launcher.exe' @("$env:LOCALAPPDATA\FlowLauncher\Flow.Launcher.exe", "$env:ProgramFiles\FlowLauncher\Flow.Launcher.exe")), '{0}', '')
     }
+    # The built-in window manager replaces komorebi and whkd (same choice as Set-Autostart.ps1)
+    $engine = ([string](Get-Content (Join-Path $cfg 'desktop-theme\wm-engine') -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim()
+    if ((Test-Path "$S\Win11 Magic Install WM.exe") -and $engine -ne 'komorebi') { $want.Remove('komorebi'); $want.Remove('whkd') }
     if (-not $nativeBar) {
         $want['yasb'] = @((Find-Exe 'yasb.exe' @("$env:ProgramFiles\YASB\yasb.exe", "${env:ProgramFiles(x86)}\YASB\yasb.exe", "$env:LOCALAPPDATA\Programs\YASB\yasb.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\yasb.exe")), '{0}', '')
     }
@@ -415,6 +444,19 @@ $until = (Get-Date).AddMinutes(45)
 while ($wu -and $wu.State -eq 'Running' -and (Get-Date) -lt $until) { Start-Sleep -Seconds 15; $wu = Get-ScheduledTask -TaskName 'CustomWindowsUpdate' -ErrorAction SilentlyContinue }
 try { & "$S\Set-Displays.ps1" -AtLogon | Out-Null } catch { }
 
+# OBS was set up before the graphics driver was in, so it may be on CPU encoding: move it to the graphics card
+try { if (Test-Path "$S\Setup-OBS.ps1") { & "$S\Setup-OBS.ps1" -Upgrade | Out-Host } } catch { }
+
+# Windows Update can't take the network down any more: whatever didn't install gets one last go
+if ($appsLeft.Count) {
+    for ($i = 0; $i -lt 60 -and -not (Test-Online); $i++) { Start-Sleep -Seconds 5 }
+    Write-Host "Trying $($appsLeft.Count) app(s) once more: $(($appsLeft | ForEach-Object Name) -join ', ')"
+    $before = $appsLeft.Count
+    $appsLeft = @(Install-Apps $appsLeft)
+    foreach ($a in $appsLeft) { $failed.Add("$($a.Name) [winget id $($a.Id)]: $($a.Why)") }
+    if ($appsLeft.Count -lt $before) { . $configureApps }
+}
+
 # Wallpapers for every theme, so switching themes changes the wallpaper straight away
 try { & "$S\Get-Wallpapers.ps1" -All | Out-Null } catch { }
 
@@ -460,7 +502,7 @@ if ($online) {
     Remove-Item "$S\later.json" -Force -ErrorAction SilentlyContinue
 }
 $prob = Join-Path ([Environment]::GetFolderPath('Desktop')) 'SETUP-PROBLEMS.txt'
-if ($failed.Count -gt 0) { Add-Content $prob $failed }
+if ($failed.Count -gt 0) { Add-Content $prob $failed; $failed | ForEach-Object { Write-Host "problem: $_" } }
 # One quiet note when it's all in
 try {
     $msg = if ($failed.Count) { "Everything else is installed. $($failed.Count) thing(s) need a look: SETUP-PROBLEMS.txt on the desktop." } else { 'All your apps are installed.' }

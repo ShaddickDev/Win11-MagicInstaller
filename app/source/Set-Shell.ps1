@@ -108,9 +108,11 @@ if ($Mode -eq 'toggle') {
 }
 
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-New-Item -Path $hkcuWinlogon -Force | Out-Null
+# Only when missing: New-Item -Force on a key that exists deletes everything in it first
+function Confirm-Key([string]$path) { if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null } }
+Confirm-Key $hkcuWinlogon
 $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
-New-Item -Path $adv -Force | Out-Null
+Confirm-Key $adv
 
 if ($Mode -eq 'minimal') {
     # Keep bare explorer.exe ONLY as a ~20 MB invisible compatibility stub (100% anti-cheat / Game Bar / emoji / tray safe)
@@ -122,14 +124,14 @@ if ($Mode -eq 'minimal') {
     New-ItemProperty -Path $adv -Name 'HideIcons' -Value 1 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $adv -Name 'TaskbarAnimations' -Value 0 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $adv -Name 'ExtendedUIHoverTime' -Value 100000 -PropertyType DWord -Force | Out-Null
-    New-ItemProperty -Path $adv -Name 'TaskbarDa' -Value 0 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path $adv -Name 'TaskbarDa' -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null   # Windows may protect this one; the Widgets policy covers it
     New-ItemProperty -Path $adv -Name 'TaskbarMn' -Value 0 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $adv -Name 'ShowTaskViewButton' -Value 0 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $adv -Name 'ShowCopilotButton' -Value 0 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $adv -Name 'Start_TrackDocs' -Value 0 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path $adv -Name 'Start_TrackProgs' -Value 0 -PropertyType DWord -Force | Out-Null
     $expPol = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
-    New-Item -Path $expPol -Force | Out-Null
+    Confirm-Key $expPol
     New-ItemProperty -Path $expPol -Name 'NoRecentDocsHistory' -Value 1 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' -Name 'ShowFrequent' -Value 0 -PropertyType DWord -Force | Out-Null
     New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer' -Name 'ShowRecent' -Value 0 -PropertyType DWord -Force | Out-Null

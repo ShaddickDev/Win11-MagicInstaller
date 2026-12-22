@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.9.8 — Setup Finishes the Job
+
+- **Apps no longer fail when Wi-Fi drops (`Finish-Later.ps1`):** Windows Update can swap the Wi-Fi driver while apps install. Apps that lose the connection now wait and try again for up to about 12 minutes, and anything still missing gets one more go after Windows Update has finished.
+- **The terminal is set up again:** a harmless PowerShell warning ended that step early, so the Starship prompt, `z` jumps and the `update` command were never added.
+- **YASB bar buttons work:** the logo, notifications, Wi-Fi, Bluetooth and theme buttons showed `Windows cannot find 'C:\Windows\Setup\Scripts\Win11'`.
+- **No false komorebi and whkd warnings** when the built-in window manager is used.
+- **Run setup again keeps the bar layout you picked** instead of going back to the one chosen on the stick.
+- **OBS moves to the graphics card's encoder** once the graphics driver is in, unless OBS has been opened or changed.
+- **Setup resumes after an early restart on a new account:** the registry key it relies on didn't exist yet.
+- **`Set-Shell.ps1` no longer clears other settings** stored in the registry keys it writes to.
+- **New tests:** `scripts/test-setup-steps.ps1` and `scripts/test-bar-commands.py`.
+
 ## 2.9.7 — Our Own EFI Formatter, and No More Old Files on the Stick
 
 - **New `w11m-fat32.exe` (`app/source/Format-EFI.c`):** some NVMe drives (seen: DIGIERA CNV300512) answer `Incorrect function.` to Windows' own formatters. When those fail, this tests the drive with real writes and then writes the boot partition's FAT32 itself.

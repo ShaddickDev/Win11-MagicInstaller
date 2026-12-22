@@ -51,7 +51,9 @@ Set-ItemProperty $sys -Name ConsentPromptBehaviorAdmin -Value 0 -Type DWord
 Set-ItemProperty $sys -Name PromptOnSecureDesktop -Value 0 -Type DWord
 # Self-healing: if this window is closed, crashes, or the PC restarts before the end,
 # the whole setup runs again at the next sign-in (everything in it is safe to repeat).
-New-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name 'CustomSetup' -Force `
+$runOnce = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+if (-not (Test-Path $runOnce)) { New-Item $runOnce -Force | Out-Null }     # a brand new account doesn't have it yet
+New-ItemProperty -Path $runOnce -Name 'CustomSetup' -Force `
     -Value "conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" | Out-Null
 $failed = [System.Collections.Generic.List[string]]::new()
 # Progress screen: every Step is written to progress.json, which the Win11 Magic Install app (Win11Custom.ps1 -Setup) draws
@@ -590,7 +592,9 @@ try {
 
 # Terminal: PowerShell 7 by default, the Starship prompt, zoxide ("z folder" jumps), history suggestions
 try {
-    Set-ExecutionPolicy RemoteSigned -Scope LocalMachine -Force -ErrorAction SilentlyContinue   # lets your profile load
+    # Lets your profile load. Setup itself runs with -ExecutionPolicy Bypass, so this saves the setting and then throws
+    # "overridden by a policy defined at a more specific scope" (even with SilentlyContinue): that is expected here.
+    try { Set-ExecutionPolicy RemoteSigned -Scope LocalMachine -Force -ErrorAction Stop } catch { Write-Host "  Execution policy: $($_.Exception.Message)" }
     $profileText = @'
 # Custom shell (set up by the custom install)
 if (Get-Command starship -ErrorAction SilentlyContinue) { Invoke-Expression (& starship init powershell --print-full-init | Out-String) }
@@ -817,9 +821,12 @@ $themeState = Join-Path $cfg 'desktop-theme'
 New-Item -ItemType Directory -Force -Path $themeState | Out-Null
 $barLayoutFile = Join-Path $themeState 'bar-layout'
 $profBar = ([string](Prof 'barLayout' '')).Trim()
-if ($profBar) {
+$curBar = ([string](Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim()
+if ($curBar) {
+    Write-Host "  Keeping the current bar layout ($curBar)"      # Run setup again: a bar you picked since the install stays
+} elseif ($profBar) {
     [IO.File]::WriteAllText($barLayoutFile, $profBar, (New-Object System.Text.UTF8Encoding($false)))
-} elseif (-not (Test-Path $barLayoutFile)) {
+} else {
     [IO.File]::WriteAllText($barLayoutFile, 'native-top', (New-Object System.Text.UTF8Encoding($false)))
 }
 $activeBar = (Get-Content $barLayoutFile -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -850,13 +857,15 @@ if (-not $komorebic) {
     $komorebic = @("$env:ProgramFiles\komorebi\bin\komorebic.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\komorebic.exe") |
         Where-Object { Test-Path $_ } | Select-Object -First 1
 }
-if ($komorebic) {
+if ($useRustWm) {
+    Write-Host '  Using the built-in window manager, so komorebi and whkd are not needed.'
+} elseif ($komorebic) {
     New-StartupLink 'komorebi' 'conhost.exe' "--headless `"$komorebic`" start"   # no console box
 } else { $failed.Add('komorebi autostart (komorebic not found)') }
 # whkd starts on its own, so the keys (apps, screenshots...) still work even if komorebi can't start
 $whkdExe = (Get-Command whkd.exe -ErrorAction SilentlyContinue).Source
 if (-not $whkdExe) { $whkdExe = @("$env:ProgramFiles\whkd\bin\whkd.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\whkd.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1 }
-if ($whkdExe) { New-StartupLink 'whkd' 'conhost.exe' "--headless `"$whkdExe`"" } else { $failed.Add('whkd (hotkeys) not found: Super shortcuts will not work') }
+if ($useRustWm) { } elseif ($whkdExe) { New-StartupLink 'whkd' 'conhost.exe' "--headless `"$whkdExe`"" } else { $failed.Add('whkd (hotkeys) not found: Super shortcuts will not work') }
 $yasbExe = @("$env:ProgramFiles\YASB\yasb.exe", "${env:ProgramFiles(x86)}\YASB\yasb.exe", "$env:LOCALAPPDATA\Programs\YASB\yasb.exe", "$env:LOCALAPPDATA\Microsoft\WinGet\Links\yasb.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $yasbExe) { $yasbExe = (Get-Command yasb.exe -ErrorAction SilentlyContinue).Source }
 if ($activeBar -like 'native-*') {
@@ -887,7 +896,7 @@ $v = (Get-ItemProperty -Path $sr -ErrorAction SilentlyContinue).Settings
 # since the August 2026 update), so a minimised window flies up into the bar. Same for the other monitors.
 if ($v) { $v[8] = 3; $v[12] = 1; Set-ItemProperty -Path $sr -Name Settings -Value $v }
 $mm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\MMStuckRects3'
-foreach ($n in @((Get-Item $mm -ErrorAction SilentlyContinue).Property)) {
+foreach ($n in @((Get-Item $mm -ErrorAction SilentlyContinue).Property | Where-Object { $_ })) {
     try { $b = (Get-ItemProperty $mm -Name $n).$n; if ($b -is [byte[]] -and $b.Length -gt 12) { $b[12] = 1; Set-ItemProperty $mm -Name $n -Value $b } } catch { }
 }
 try {
@@ -1071,7 +1080,7 @@ if ($wallJob) {
     Step 'Saving the Nord wallpapers'
     $got = 0
     try {
-        if (Wait-Job $wallJob -Timeout 3) { $got = [int](Receive-Job $wallJob -AutoRemoveJob | Select-Object -Last 1) }
+        if (Wait-Job $wallJob -Timeout 3) { $got = [int](Receive-Job $wallJob -Wait -AutoRemoveJob | Select-Object -Last 1) }
         else { Stop-Job $wallJob -ErrorAction SilentlyContinue; Remove-Job $wallJob -Force -ErrorAction SilentlyContinue; Get-ChildItem $wallDir -Filter 'nord-*.part' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
     } catch { }
     if ($got -eq 0) { Write-Host '  Wallpapers will finish downloading in the background after restart.' }

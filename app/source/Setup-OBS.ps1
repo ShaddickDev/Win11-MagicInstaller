@@ -3,7 +3,8 @@
 # configures crash-proof MKV + auto-remux to MP4, 60s Replay Buffer (512 MB cap), 48 kHz audio + RNNoise mic
 # suppression, and a clean 3-scene starter collection (Gaming / Desktop / BRB).
 # Applied once via marker so user tweaks in OBS are preserved afterwards (pass -Force to re-apply).
-param([switch]$Force)
+# -Upgrade: only swaps CPU encoding for the graphics card's, when its driver arrived after the first run and OBS is untouched.
+param([switch]$Force, [switch]$Upgrade)
 $ErrorActionPreference = 'Continue'
 
 $obsExe = @(
@@ -13,7 +14,13 @@ $obsExe = @(
 
 $obsDir = Join-Path $env:APPDATA 'obs-studio'
 $marker = Join-Path $obsDir '.win11magic-obs-defaults'
-if (-not $Force -and (Test-Path $marker)) { exit 0 }
+if ($Upgrade) {
+    $ini = Join-Path $obsDir 'basic\profiles\MagicStream\basic.ini'
+    if (-not (Test-Path $marker) -or -not (Test-Path $ini) -or (Get-Content $marker -Raw) -notmatch 'GPU=cpu') { exit 0 }
+    if ((Get-Item $ini).LastWriteTime -gt (Get-Item $marker).LastWriteTime.AddSeconds(5)) { exit 0 }     # changed since: yours now
+    if (Get-Process obs64 -ErrorAction SilentlyContinue) { exit 0 }
+}
+elseif (-not $Force -and (Test-Path $marker)) { exit 0 }
 
 # Ensure recording folder exists
 $videosDir = [Environment]::GetFolderPath('MyVideos')
@@ -30,6 +37,8 @@ try {
     elseif ($allGpu -match 'AMD|RADEON') { $gpuVendor = 'amd' }
     elseif ($allGpu -match 'INTEL|ARC|IRIS|UHD') { $gpuVendor = 'intel' }
 } catch { }
+
+if ($Upgrade -and $gpuVendor -eq 'cpu') { exit 0 }
 
 switch ($gpuVendor) {
     'nvidia' {

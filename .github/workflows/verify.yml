@@ -29,6 +29,8 @@ jobs:
           grep -q 'MODE=AUTO_NVME' /tmp/test-stick/target.txt
           python3 -c 'import xml.etree.ElementTree as ET; ET.parse("/tmp/test-out.xml")'
           rm -rf /tmp/rust-autounattend.xml /tmp/test-profile.json /tmp/test-out.xml /tmp/test-stick
+      - name: Bar buttons survive YASB's command splitting
+        run: python3 scripts/test-bar-commands.py
       - name: Syntax-check Python and Bash scripts
         run: |
           python3 -m py_compile app/source/build.py app/linux/w11c.py app/linux/gui.py app/linux/fetch-drivers.py
@@ -66,6 +68,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile $($t.Src)" }
           }
           Write-Host "All 11 C# 5 tools compiled cleanly!"
+
+  verify-windows-setup:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: App retries, terminal step and script syntax on Windows PowerShell 5.1
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-setup-steps.ps1
 
   verify-windows-rust:
     runs-on: windows-latest
