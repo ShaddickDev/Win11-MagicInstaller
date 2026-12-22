@@ -24,6 +24,7 @@ static class P { [System.Runtime.InteropServices.DllImport("user32.dll")] static
     [STAThread] static void Main(string[] a) { SetProcessDPIAware();
         Form f = new Form(); f.Text = a[0]; f.StartPosition = FormStartPosition.Manual; f.Bounds = new Rectangle(150, 120, 420, 300);
         if (a.Length > 1 && a[1] == "full") { f.FormBorderStyle = FormBorderStyle.None; f.Bounds = Screen.PrimaryScreen.Bounds; }
+        if (a.Length > 1 && a[1] == "wide") f.MinimumSize = new Size(Screen.PrimaryScreen.Bounds.Width * 65 / 100, 200);
         // Like many real programs: puts its window back where it was last time just after opening
         if (a.Length > 1 && a[1] == "late") { Timer t = new Timer(); t.Interval = 700; t.Tick += delegate { t.Stop(); f.Bounds = new Rectangle(90, 60, 500, 350); }; t.Start(); }
         Application.Run(f); } }
@@ -52,6 +53,8 @@ public static class T {
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
     [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
     public static void Allow() { AllowSetForegroundWindow(-1); }
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    public static IntPtr Host() { return FindWindow("Win11MagicWmHost", null); }
     public static IntPtr Find(string t) { return FindWindow(null, t); } // PowerShell turns $null into an empty string
     public static RECT Rect(IntPtr h) { RECT r; DwmGetWindowAttribute(h, 9, out r, 16); return r; }
     public static RECT Work() { RECT r = new RECT(); SystemParametersInfo(0x30, 0, ref r, 0); return r; }
@@ -67,7 +70,7 @@ public static class T {
 function Win([string]$t) { [T]::Find($t) }
 function Open([string]$t, [string]$kind = '', [string]$exe = $app) {
     $p = Start-Process $exe -ArgumentList "$t $kind" -PassThru
-    if (-not (Wait-For { (Win $t) -ne [IntPtr]::Zero -and [T]::IsWindowVisible((Win $t)) })) { throw "window $t did not open" }
+    if (-not (Wait-For { (Win $t) -ne [IntPtr]::Zero })) { throw "window $t did not open" }
     $p
 }
 function Close-Win([string]$t) { [void][T]::PostMessage((Win $t), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
@@ -95,7 +98,7 @@ if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process e
 
 # Nothing else on the desktop to tile
 Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID -and $_.ProcessName -notin 'explorer', 'powershell', 'cmd', 'conhost' } | ForEach-Object { Write-Host "open: $($_.ProcessName) '$($_.MainWindowTitle)'" }
-Remove-Item $stateFile -Force -ErrorAction SilentlyContinue
+Remove-Item $stateFile, (Join-Path (Split-Path $stateFile) 'layout.txt') -Force -ErrorAction SilentlyContinue
 $wmProc = Start-Process $wmExe -PassThru
 Check (Wait-For { (State).online }) 'the window manager starts'
 Wm-Cmd 'focus-workspace 4' # away from anything that was already open
@@ -140,6 +143,10 @@ try {
     Check (Wait-For { (At 'A' @(0, 0, 1, .5)) -and (At 'B' @(0, .5, 1, 1)) }) 'the split can be flipped'
     Wm-Cmd 'toggle-split'
 
+    Close-Win 'B'; [void](Wait-For { At 'A' $full }); Click-Win 'A'; $procs += Open 'C' 'wide'
+    Check (Wait-For { $a = [T]::Rect((Win 'A')); $c = [T]::Rect((Win 'C')); $w = [T]::Work(); $a.R -lt $c.L -and $c.R -le $w.R -and ($c.R - $c.L) -gt 0.6 * ($w.R - $w.L) }) 'a program with a large minimum size gets that room instead of covering its neighbour'
+    Close-Win 'C'; [void](Wait-For { At 'A' $full }); Click-Win 'A'; $procs += Open 'B'; [void](Wait-For { At 'B' $right }); Click-Win 'B'
+
     # ---- workspaces
     # Windows Server keeps some Win+key combinations for itself, whatever the policy says
     Write-Host "      hotkeys held by Windows here: $((State).failed_hotkeys)"
@@ -167,7 +174,28 @@ try {
     Wm-Cmd 'focus-workspace 5'; [void](Wait-For { -not [T]::IsWindowVisible((Win 'A')) })
     Stop-Process -Id $wmProc.Id -Force; $wmProc.WaitForExit()
     $wmProc = Start-Process $wmExe -PassThru
-    Check (Wait-For { [T]::IsWindowVisible((Win 'A')) -and [T]::IsWindowVisible((Win 'B')) }) 'windows come back after the window manager was killed'
+    Start-Sleep -Milliseconds 800
+    Check ((State).active_workspace -eq 5 -and -not [T]::IsWindowVisible((Win 'A'))) 'a killed window manager comes back on the same workspace'
+    Wm-Cmd 'focus-workspace 4'
+    Check (Wait-For { (At 'A' $left) -and (At 'B' $right) }) 'with every window in its place'
+
+    # ---- an update, and a restart of the PC: the programs open again, in another order and somewhere else
+    Wm-Cmd 'resize-axis horizontal increase'; Click-Win 'B'; Wm-Cmd 'send-to-workspace 6'
+    $procs += Open 'C'; [void](Wait-For { At 'C' $right }); Start-Sleep -Milliseconds 2500
+    & $wmExe quit; [void]$wmProc.WaitForExit(4000)
+    $wmProc = Start-Process $wmExe -PassThru; Start-Sleep -Seconds 1
+    Check (Wait-For { -not [T]::IsWindowVisible((Win 'B')) -and [T]::IsWindowVisible((Win 'A')) -and [T]::IsWindowVisible((Win 'C')) }) 'an update keeps windows on their workspaces'
+    $wasA = [T]::Rect((Win 'A')); $wasC = [T]::Rect((Win 'C'))
+    [void][T]::SendMessage([T]::Host(), 0x11, [IntPtr]::Zero, [IntPtr]::Zero) # Windows announces a shutdown
+    foreach ($t in 'A', 'B', 'C') { Close-Win $t }
+    [void](Wait-For { (Win 'A') -eq [IntPtr]::Zero -and (Win 'B') -eq [IntPtr]::Zero -and (Win 'C') -eq [IntPtr]::Zero }); Start-Sleep -Seconds 2
+    Stop-Process -Id $wmProc.Id -Force; $wmProc.WaitForExit()
+    $wmProc = Start-Process $wmExe -PassThru; Start-Sleep -Seconds 1
+    foreach ($t in 'C', 'B', 'A') { $procs += Open $t; Start-Sleep -Milliseconds 400 }
+    Check (Wait-For { $a = [T]::Rect((Win 'A')); $c = [T]::Rect((Win 'C')); [math]::Abs($a.R - $wasA.R) -le 4 -and [math]::Abs($c.L - $wasC.L) -le 4 -and -not [T]::IsWindowVisible((Win 'B')) }) 'programs that open again after a restart go back to their tile and workspace'
+    Close-Win 'C'; [void](Wait-For { At 'A' $full }); Wm-Cmd 'focus-workspace 6'
+    Check (Wait-For { At 'B' $full }) 'also on a workspace you were not on'
+    Wm-Cmd 'focus-workspace 4'
 
     # ---- full-screen video is not a game, a game is
     $v = Open 'video' 'full' (Join-Path $work 'chrome.exe'); $procs += $v
