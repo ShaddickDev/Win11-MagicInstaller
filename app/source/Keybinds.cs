@@ -50,7 +50,7 @@ static class KeybindsApp
             }
             try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
             using (EventWaitHandle closeEv = new EventWaitHandle(false, EventResetMode.AutoReset, closeName))
             {
                 Application.Run(new KeybindsForm(dir, closeEv));
@@ -188,6 +188,7 @@ static class KeybindParser
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + N", "Notifications (Quick Settings)", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe") + "\" --tab notifications");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + A", "Quick Settings: Wi-Fi, Bluetooth, Audio, Brightness", "\"" + Path.Combine(scriptsDir, "Win11 Magic Install QuickSettings.exe") + "\"");
         AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Ctrl + Esc", "Windows Start menu (backup)", "");
+        AddBuiltIn(all, seenDesc, seenKeys, "Menus", "Super + S", "File Explorer (unless you changed its shortcut)", "");
 
         string rc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config\\whkdrc");
         if (!File.Exists(rc)) rc = @"C:\Windows\Setup\Files\whkd\whkdrc";
@@ -292,7 +293,7 @@ class KeybindsForm : Form
     int index, top;
     const int Rows = 12;
     readonly TextBox box = new TextBox();
-    Font fKey, fDesc, fSec, fIcon;
+    Font fKey, fDesc, fSec, fIcon, fBox;
     float s;
     System.Windows.Forms.Timer closeWatch;
 
@@ -331,7 +332,8 @@ class KeybindsForm : Form
         box.BorderStyle = BorderStyle.None;
         box.BackColor = bg;
         box.ForeColor = fg;
-        box.Font = new Font(mono, 13.5f);
+        fBox = new Font(mono, 13.5f);
+        box.Font = fBox;
         box.SetBounds((int)(50 * s), (int)(18 * s), w - (int)(72 * s), (int)(28 * s));
         box.TextChanged += delegate { Filter(); };
         Controls.Add(box);
@@ -372,7 +374,7 @@ class KeybindsForm : Form
             if (fDesc != null) { fDesc.Dispose(); fDesc = null; }
             if (fSec != null) { fSec.Dispose(); fSec = null; }
             if (fIcon != null) { fIcon.Dispose(); fIcon = null; }
-            if (box.Font != null) { Font bf = box.Font; box.Font = null; bf.Dispose(); }
+            if (fBox != null) { fBox.Dispose(); fBox = null; }    // not box.Font: closing twice would dispose the font all windows share
         };
     }
 
@@ -381,7 +383,9 @@ class KeybindsForm : Form
 
     static string FontOr(string want, string fallback)
     {
-        foreach (FontFamily f in FontFamily.Families) if (f.Name == want) return want;
+        // Asking for the font by name is quick; going through every installed one is not. Windows gives another when it's missing.
+        try { using (Font f = new Font(want, 9f)) if (string.Equals(f.Name, want, StringComparison.OrdinalIgnoreCase)) return f.Name; }
+        catch { }
         return fallback;
     }
 

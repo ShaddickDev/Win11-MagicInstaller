@@ -30,6 +30,7 @@ pub const ANTICHEAT_PROTECTED_EXES: &[&str] = &[
     "faceitclient.exe",
     "faceit.exe",
     // Easy Anti-Cheat / BattlEye / Javelin / mhyprot / nProtect
+    "start_protected_game.exe",
     "fortniteclient-win64-shipping.exe",
     "r5apex.exe",
     "r5apex_dx12.exe",
@@ -203,7 +204,9 @@ pub fn is_shield_trigger_exe(exe_name: &str) -> bool {
         || lower.contains("vanguard")
         || lower.contains("-win64-shipping.exe")
         || lower.contains("-win64-test.exe")
-        || lower.starts_with("battleye")
+        || lower.contains("battleye")
+        // BattlEye starters, such as DayZ_BE.exe
+        || lower.ends_with("_be.exe")
 }
 
 pub fn is_video_app(exe_name: &str) -> bool {
@@ -267,6 +270,11 @@ mod tests {
         assert!(is_shield_trigger_exe("cod.exe"));
         assert!(is_shield_trigger_exe("SomeNewGame-Win64-Shipping.exe"));
         assert!(is_shield_trigger_exe("EasyAntiCheat_EOS.exe"));
+        assert!(is_shield_trigger_exe("start_protected_game.exe"));
+        assert!(is_shield_trigger_exe("DayZ_BE.exe"));
+        assert!(is_shield_trigger_exe("Arma3BattlEye.exe"));
+        assert!(is_shield_trigger_exe("BattlEyeLauncher.exe"));
+        assert!(!is_shield_trigger_exe("adobe.exe"));
         assert!(!is_shield_trigger_exe("WindowsTerminal.exe"));
         assert!(!is_shield_trigger_exe("chrome.exe"));
     }

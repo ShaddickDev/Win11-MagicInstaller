@@ -147,7 +147,7 @@ static class CaptureProgram
     {
         try { SetProcessDPIAware(); } catch { }
         Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
+        try { Application.SetCompatibleTextRenderingDefault(false); } catch (InvalidOperationException) { }    // already set: running inside Ready.cs
 
         string mode = "region";
         string pinFile = null;
@@ -246,7 +246,8 @@ static class CaptureProgram
         {
             bmp.Save(tmp, ImageFormat.Png);
             ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = Application.ExecutablePath;
+            psi.FileName = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "Win11 Magic Install Capture.exe");
+            if (!File.Exists(psi.FileName)) psi.FileName = Application.ExecutablePath;
             psi.Arguments = "--pin \"" + tmp + "\"";
             psi.UseShellExecute = false;
             Process.Start(psi);
@@ -1374,7 +1375,14 @@ sealed class ToastForm : Form
         base.OnMouseClick(e);
         if (e.Button == MouseButtons.Left && !string.IsNullOrEmpty(_filePath) && File.Exists(_filePath))
         {
-            try { Process.Start("explorer.exe", "/select,\"" + _filePath + "\""); } catch { }
+            // The Files app if it is there, otherwise Explorer
+            string files = Environment.ExpandEnvironmentVariables(@"%LOCALAPPDATA%\Files\Files.App.Launcher.exe");
+            try
+            {
+                if (File.Exists(files)) Process.Start(files, "\"" + Path.GetDirectoryName(_filePath) + "\"");
+                else Process.Start("explorer.exe", "/select,\"" + _filePath + "\"");
+            }
+            catch { }
         }
         Close();
     }
