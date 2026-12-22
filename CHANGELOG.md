@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.9.26 — A Whole Install, Tested
+
+- **Whole installs in a virtual machine (`full-install.yml`):** makes a real stick, installs Windows from it with nobody touching it, and checks the desktop and the apps. Once with internet, and once with the cable plugged in after setup.
+- **Icons without internet:** the font with the bar's and dock's icons (JetBrainsMono Nerd Font, SIL Open Font License) now comes with the stick. Before, there were empty boxes until it was downloaded.
+- **Start no longer opens over the setup window**, where it covered the Wi-Fi list (`specialize.ps1`, `SetupUI.cs`).
+- **The screen stays on and the PC stays awake** while the setup window is up.
+- **After an install without internet**, the theme gets one of its own wallpapers as soon as they are downloaded, unless you chose something else first (`Finish-Later.ps1`).
+
 ## 2.9.25 — Better Screenshots
 
 - **Screenshot tool (`Capture.cs`):** drag a selection to move it, or its edges to resize it. Double-click inside it to copy. Text is typed right on the picture, and there is a Save button beside Copy.
