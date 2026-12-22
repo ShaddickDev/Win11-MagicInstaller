@@ -206,6 +206,12 @@ fn run_tool(scripts: &str, exe: &str, args: &str) {
 }
 
 fn run_ps(scripts: &str, script: &str, args: &str) {
+    // "Next wallpaper" has its own program, which doesn't have to start PowerShell first
+    let fast = Path::new(scripts).join("Win11 Magic Install ThemeSwitch.exe");
+    if script == "Next-Wallpaper.ps1" && fast.exists() {
+        spawn_hidden(&format!("\"{}\" -Next", fast.to_string_lossy()));
+        return;
+    }
     let p = Path::new(scripts).join(script);
     if p.exists() {
         let cmd = format!(

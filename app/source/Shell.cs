@@ -189,7 +189,7 @@ sealed class ShellController : ApplicationContext
             if (launchEv.WaitOne(0)) { DrainLaunchQueue(); }
             if (reloadEv.WaitOne(0))
             {
-                LoadThemeAndWallpaper(true);
+                LoadThemeAndWallpaper(false);    // reads the picture again only when it is another one
                 RedrawCanvases();
                 return;
             }

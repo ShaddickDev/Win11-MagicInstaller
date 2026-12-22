@@ -542,6 +542,14 @@ class MenuForm : Form
 
     void RunHeadlessPs(string script, string args)
     {
+        // Theme and wallpaper changes have their own program, which doesn't have to start PowerShell first
+        string fast = Path.Combine(scriptsDir, "Win11 Magic Install ThemeSwitch.exe");
+        bool next = script == "Next-Wallpaper.ps1";
+        if ((next || script == "Set-Theme.ps1") && File.Exists(fast))
+        {
+            Process.Start(new ProcessStartInfo(fast, next ? "-Next" : args) { UseShellExecute = false, CreateNoWindow = true });
+            return;
+        }
         string path = Path.IsPathRooted(script) ? script : Path.Combine(scriptsDir, script);
         string ps = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + path + "\""
             + (string.IsNullOrEmpty(args) ? "" : (" " + args));
