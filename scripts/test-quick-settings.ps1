@@ -24,6 +24,7 @@ public static class P {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
     public static IntPtr Find(string title) { return FindWindow(null, title); }     // PowerShell would pass "" for null
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     public static RECT Rect(IntPtr h) { RECT r; GetWindowRect(h, out r); return r; }
 }
@@ -37,7 +38,8 @@ function Save-Shot([string]$name) {
     $b.Save("$pics\panel-$name.png"); $b.Dispose()
 }
 $p = Start-Process $exe -ArgumentList '--tab sound' -PassThru
-Check (Wait-For { (Get-Panel) -ne [IntPtr]::Zero }) 'the panel opens'
+# Visible, not just there: while it starts, Windows Forms makes the window twice, and the first handle is soon gone
+Check (Wait-For { [P]::IsWindowVisible((Get-Panel)) }) 'the panel opens'
 $h = Get-Panel
 foreach ($tab in 'wifi', 'bluetooth', 'sound', 'notifications') {
     Start-Process $exe -ArgumentList "--tab $tab" -Wait
