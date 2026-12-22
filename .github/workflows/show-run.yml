@@ -10,23 +10,10 @@ jobs:
   show:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir o && gh run download 51014111891 -R "$GITHUB_REPOSITORY" -n full-install -D o; cd o
-          ls -la logs; ls screens | tr '\n' ' '
-          for f in logs/*autowipe.log logs/*specialize.log logs/*firstlogon.log logs/*watchdog.log logs/*finish-later.log logs/*PROBLEMS.txt logs/*bar.log logs/*userphase.log logs/*setuperr.log; do
-            echo "=== $f"; (iconv -f UTF-16 -t UTF-8 "$f" 2>/dev/null || cat "$f") | tr '\r' '\n' | grep -av '^$' | tail -300 | cut -c1-300
-          done
           sudo apt-get install -y -qq imagemagick >/dev/null
-          python3 - <<'P'
-          import os,subprocess,base64
-          s=sorted(os.listdir('screens')); f=[x for x in s if x!='final.png']
-          pick=f[::max(1,len(f)//24)][:24]+f[-3:]+['final.png']
-          subprocess.run(['montage']+['screens/'+x for x in pick]+['-label','%f','-tile','4x','-geometry','640x360+4+4','-quality','60','/tmp/m.jpg'])
-          subprocess.run(['convert','screens/final.png','-quality','75','/tmp/f.jpg'])
-          for n in ('m','f'):
-              if os.path.exists(f'/tmp/{n}.jpg'):
-                  b=base64.b64encode(open(f'/tmp/{n}.jpg','rb').read()).decode()
-                  for i in range(0,len(b),4000): print(f'IMG_{n} '+b[i:i+4000])
-          P
+          mkdir /tmp/o && gh run download 51014111891 -n full-install -D /tmp/o
+          python3 -I scripts/show-full-install.py /tmp/o
