@@ -19,7 +19,7 @@ rem EDITING: inside a ( ) block, an unquoted ")" in an echo ends the block early
 rem scripts/test-autowipe.ps1 runs every path on real Windows with fake disk tools; it erases nothing.
 rem To skip it once: delete this file from the stick.
 setlocal EnableExtensions EnableDelayedExpansion
-set "AWVER=2.9.17"
+set "AWVER=2.9.19"
 set "U=%~d0"
 set "LOG=X:\autowipe.log"
 set "USBLOG=%U%\autowipe-last.log"
@@ -393,6 +393,9 @@ if exist "%U%\Setup\Win11 Magic Install WM.exe" (
     mkdir %WL%:\Windows\Setup\Scripts 2>nul
     copy /y "%U%\Setup\Win11 Magic Install WM.exe" "%WL%:\Windows\Setup\Scripts\Win11 Magic Install WM.exe" >> "%LOG%" 2>&1
 )
+rem Which version this PC has: a quick update later refuses an older one (Apply-Update.ps1)
+mkdir %WL%:\Windows\Setup\Scripts 2>nul
+(echo %AWVER%)> %WL%:\Windows\Setup\Scripts\version.txt
 call :step "STEP 3 - copying autounattend.xml"
 set "EC=W11M-E501"
 mkdir %WL%:\Windows\Panther 2>nul
@@ -551,12 +554,30 @@ rem ---- run one layout script (%1), described by %2. LY is set when every line 
 if defined TRIED ( echo   waiting 15 seconds before the next diskpart script >> "%LOG%" & ping -n 16 127.0.0.1 >nul )
 set "TRIED=1" & set "LY=" & set "EFI_OK=" & set "WIN_OK="
 echo --- %~2 --- >> "%LOG%"
-diskpart /s %1 > X:\aw-dp.txt 2>&1 && set "LY=1"
-type X:\aw-dp.txt >> "%LOG%"
+call :layout_run %1
+rem Windows can still be holding the letters from the layout before, and then refuses to give them out again
+rem (code -2147211940, "drive letter is not free"). That says nothing about the drive: free them and run it once more.
+if "!LE!"=="-2147211940" (
+    echo   a drive letter was still in use, so the letters are freed and the same layout runs again >> "%LOG%"
+    ping -n 16 127.0.0.1 >nul
+    for %%L in (%SL% %WL%) do (
+        (echo select volume %%L& echo remove letter=%%L noerr)> X:\aw-free.txt
+        diskpart /s X:\aw-free.txt >> "%LOG%" 2>&1
+    )
+    ping -n 16 127.0.0.1 >nul
+    call :layout_run %1
+)
 if not defined LY echo   this layout failed >> "%LOG%"
 type X:\aw-dp.txt | find /i "succeeded in cleaning" >nul && set "CLEANED=1"
 type X:\aw-dp.txt | find /i "succeeded in creating" >nul && ( set "PARTED=1" & set "CLEAN=clean" )
 type X:\aw-dp.txt | find /i "successfully formatted" >nul && set "EFI_EVER=1"
+exit /b 0
+
+:layout_run
+diskpart /s %1 > X:\aw-dp.txt 2>&1
+set "LE=!errorlevel!"
+if "!LE!"=="0" set "LY=1"
+type X:\aw-dp.txt >> "%LOG%"
 exit /b 0
 
 rem ---- format both partitions with format.com, trying Windows even if the boot partition fails: whether the drive

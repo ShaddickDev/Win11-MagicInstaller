@@ -64,6 +64,7 @@ $cases = @(
     @{ N = 'blank drive'; F = 'blank'; Want = 'DONE'; Log = 'blank - no partitions' }
     @{ N = 'blank drive, clean refused'; F = 'blank,cleanfail'; Want = 'DONE'; Log = 'Layout 1' }
     @{ N = 'EFI format needs layout 2'; F = 'blank,efifail1'; Want = 'DONE'; Log = 'Layout 2' }
+    @{ N = 'drive letter still in use'; F = 'letterbusy'; Want = 'DONE'; Log = 'the same layout runs again' }
     @{ N = 'EFI format needs NoTrim'; F = 'neednotrim'; Want = 'DONE'; Log = 'Layout 3' }
     @{ N = 'EFI format needs a full format'; F = 'needfull'; Want = 'DONE'; Log = 'Layout 3' }
     @{ N = 'EFI format needs our own formatter'; F = 'efifail,own'; Want = 'DONE'; Log = 'our own formatter ended with code 0' }

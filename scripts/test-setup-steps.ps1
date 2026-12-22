@@ -112,6 +112,49 @@ Check ((Get-PasswordSecondsLeft (Get-Date).AddSeconds(-30)) -in 19, 20) 'typing 
 Check ((Get-PasswordSecondsLeft (Get-Date).AddMinutes(-4)) -eq 0) 'three minutes is the limit'
 Remove-Item $pwTyping -ErrorAction SilentlyContinue
 
+# ---- a quick update never puts an older version on by accident
+$ua = $asts['Apply-Update.ps1']; $tmp = Join-Path ([IO.Path]::GetTempPath()) "w11m-up-$PID"
+foreach ($n in 'Get-BuildVersion', 'Get-OlderReason') { . ([scriptblock]::Create((Get-Function $ua $n))) }
+New-Item -ItemType Directory -Force (Join-Path $tmp 'app/source') | Out-Null; $verFile = Join-Path $tmp 'version.txt'
+$real = Get-BuildVersion $src
+Check ($real -is [version] -and $real -ge [version]'2.9.19') "the version of this build is read ($real)"
+Check ($null -eq (Get-BuildVersion (Join-Path $tmp 'app/source'))) 'a build without a version has none'
+Check (-not (Get-OlderReason ([version]'2.9.1') $verFile)) 'a PC with no known version is updated'
+Set-Content $verFile '2.9.15'       # as autowipe.cmd writes it
+Check ((Get-OlderReason ([version]'2.9.9') $verFile) -like 'not updated:*2.9.9*2.9.15*AllowOlder*') '2.9.9 over 2.9.15 is refused, with the reason and the switch'
+Check (-not (Get-OlderReason ([version]'2.9.15') $verFile) -and -not (Get-OlderReason ([version]'2.10.0') $verFile)) 'the same or a newer version goes on'
+$refuse = $ua.Extent.Text.IndexOf('throw $refused')
+Check ($refuse -gt 0 -and $refuse -lt $ua.Extent.Text.IndexOf('Copy-Item') -and $ua.Extent.Text -match 'if \(-not \$AllowOlder\) \{ Get-OlderReason') 'it is refused before anything is copied, unless you say so'
+
+# ---- OBS: the start-up error of older versions is repaired without touching anything else
+$oa = $asts['Setup-OBS.ps1']; $obs = Join-Path $tmp 'obs'; New-Item -ItemType Directory -Force $obs | Out-Null
+foreach ($n in 'Repair-ObsGlobalIni', 'Test-CpuProfile', 'Get-GpuVendor') { . ([scriptblock]::Create((Get-Function $oa $n))) }
+foreach ($v in 'cpuStream', 'cpuRec') {
+    $a = $oa.Find({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and $x.Left.Extent.Text -eq "`$$v" }.GetNewClosure(), $true); . ([scriptblock]::Create($a.Extent.Text))
+}
+$gi = Join-Path $obs 'global.ini'; $nl = "`r`n"
+$old = "[General]${nl}FirstRun=true${nl}LastVersion=503316480${nl}Pre31Migrated=false${nl}InstallGUID=abc${nl}${nl}[Basic]${nl}Profile=Mine${nl}"
+[IO.File]::WriteAllText($gi, $old, (New-Object System.Text.UTF8Encoding($true)))
+Check (-not (Repair-ObsGlobalIni $obs)) 'OBS: without user.ini there is nothing to repair'
+Set-Content (Join-Path $obs 'user.ini') 'x'
+Check (Repair-ObsGlobalIni $obs) 'OBS: an old global.ini is repaired'
+$now = [IO.File]::ReadAllText($gi)
+Check ($now -eq "[General]${nl}Pre31Migrated=true${nl}FirstRun=true${nl}LastVersion=503316480${nl}InstallGUID=abc${nl}${nl}[Basic]${nl}Profile=Mine${nl}") 'OBS: only that one setting changed'
+Check ([IO.File]::ReadAllBytes($gi)[0] -eq 0xEF -and [IO.File]::ReadAllText("$gi.before-repair") -eq $old) 'OBS: the encoding stays and the old file is kept'
+Check (-not (Repair-ObsGlobalIni $obs)) 'OBS: a second time does nothing'
+$written = [regex]::Match($oa.Extent.Text, '(?s)\$globalIni = @"\r?\n(.*?)\r?\n"@').Groups[1].Value
+[IO.File]::WriteAllText($gi, $written)
+Check ($written -match '(?m)^LastVersion=(\d+)' -and [int64]$Matches[1] -ge 520093696 -and -not (Repair-ObsGlobalIni $obs)) 'OBS: what a new install writes needs no repair'
+[IO.File]::WriteAllText((Join-Path $obs 'basic.ini'), "[AdvOut]${nl}RecEncoder=obs_x264${nl}Encoder=obs_x264${nl}")
+[IO.File]::WriteAllText((Join-Path $obs 'streamEncoder.json'), $cpuStream + $nl); [IO.File]::WriteAllText((Join-Path $obs 'recordEncoder.json'), $cpuRec + $nl)
+Check (Test-CpuProfile $obs) 'OBS: untouched CPU encoding may move to the graphics card'
+[IO.File]::WriteAllText((Join-Path $obs 'recordEncoder.json'), '{"crf":16}')
+Check (-not (Test-CpuProfile $obs)) 'OBS: encoder settings you changed stay yours'
+Check ((Get-GpuVendor @('Intel(R) Arc(TM) A770 Graphics Intel Corporation', 'AMD Radeon(TM) Graphics Advanced Micro Devices, Inc.')) -eq 'intel') 'OBS: an Arc card comes before the graphics inside a Ryzen'
+Check ((Get-GpuVendor @('Intel(R) Arc(TM) Graphics Intel Corporation', 'AMD Radeon RX 7800 XT Advanced Micro Devices, Inc.')) -eq 'amd') 'OBS: a Radeon card comes before the graphics inside a Core Ultra'
+Check ((Get-GpuVendor @('Intel(R) UHD Graphics 770 Intel Corporation', 'NVIDIA GeForce RTX 4070 NVIDIA')) -eq 'nvidia' -and (Get-GpuVendor @('Microsoft Basic Display Adapter (Standard display types)')) -eq 'cpu') 'OBS: NVIDIA first, and no driver means the CPU'
+Check ($ua.Extent.Text -match 'Setup-OBS\.ps1" -Upgrade') 'OBS: a quick update runs the repair'
+
 # ---- 5. the setup screen
 if ($env:OS -eq 'Windows_NT') {
     $dir = Join-Path $env:TEMP 'w11m-setupui'; New-Item -ItemType Directory -Force -Path $dir | Out-Null

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.19 — OBS Opens Without an Error, and Disk Layouts Try Again
+
+- **Formatting the drive (`app/autowipe.cmd`):** when one disk layout fails and the next one starts, Windows can still be holding the drive letters. It then refused the new layout with "The specified drive letter is not free to be assigned". The letters are now freed and the same layout runs once more.
+- **OBS opens without an error (`app/source/Setup-OBS.ps1`):** setup wrote OBS's settings as version 30's, so OBS 31 and later said "Unable to migrate global configuration - user configuration file already exists" at every start. New installs no longer cause it, and a quick update repairs a PC that has it. Your scenes and settings stay as they are.
+- **OBS uses the graphics card after a quick update too:** when the card's driver wasn't in yet during setup, OBS was left on the slower CPU encoding. It now moves to the card, unless you changed the encoder yourself. An Intel Arc card is also chosen before the small AMD graphics inside a Ryzen.
+- **A quick update refuses an older version (`app/source/Apply-Update.ps1`):** it says which version the PC has and changes nothing. `-AllowOlder` puts the older one on anyway, and the menu asks first.
+
 ## 2.9.17 — Tiling That Works Like Hyprland
 
 - **New windows split the tile you are in (`tree.rs`)**, along its longer side. Before, every window that opened or closed reshuffled the others. Now closing one gives its space to its neighbour, and a minimized window comes back to its place.
