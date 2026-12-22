@@ -18,6 +18,7 @@ static class QuickSettingsApp
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    public static readonly string TabFile = Path.Combine(Path.GetTempPath(), "win11magic-qs.tab");
     public static readonly string Stamp = Path.Combine(Path.GetTempPath(), "win11magic-qs.closed");
 
     [STAThread]
@@ -36,7 +37,7 @@ static class QuickSettingsApp
             string a = args[i].Trim().ToLowerInvariant();
             if (a == "--tab" && i + 1 < args.Length) startTab = args[++i].Trim().ToLowerInvariant();
             else if (a.StartsWith("--tab=")) startTab = a.Substring(6).Trim().ToLowerInvariant();
-            else if (a == "wifi" || a == "bluetooth" || a == "notifications" || a == "noti") startTab = a;
+            else if (a == "wifi" || a == "bluetooth" || a == "sound" || a == "notifications" || a == "noti") startTab = a;
         }
         if (startTab == "noti") startTab = "notifications";
 
@@ -48,6 +49,10 @@ static class QuickSettingsApp
             {
                 try
                 {
+                    // Clicked another icon on the bar while the panel is open: switch to that page. The same one closes it.
+                    string open = "";
+                    try { open = File.ReadAllText(TabFile).Trim(); } catch { }
+                    File.WriteAllText(TabFile, open == startTab ? "close" : startTab);
                     EventWaitHandle ev = EventWaitHandle.OpenExisting(closeName);
                     ev.Set();
                     ev.Dispose();
@@ -205,11 +210,6 @@ sealed class HitBox
 
 sealed class QuickSettingsForm : Form
 {
-    [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-    const byte VK_VOLUME_MUTE = 0xAD;
-    const byte VK_VOLUME_DOWN = 0xAE;
-    const byte VK_VOLUME_UP = 0xAF;
-    const uint KEYEVENTF_KEYUP = 0x0002;
 
     readonly string scriptsDir;
     readonly string stateDir;
@@ -236,6 +236,16 @@ sealed class QuickSettingsForm : Form
     List<WifiNet> wifiList = new List<WifiNet>();
     List<BtDevice> btList = new List<BtDevice>();
     List<NoteItem> noteList = new List<NoteItem>();
+    int volume = -1;
+    bool muted;
+    int brightness = -1;
+    readonly Point openedAt = Cursor.Position;
+    string dragging = "";           // the slider being dragged, and where it is
+    Rectangle dragRect;
+    DateTime lastSent = DateTime.MinValue;
+    List<SoundOutput> outputs = new List<SoundOutput>();
+    List<AppSound> apps = new List<AppSound>();
+    bool wifiBlocked;               // Windows only lists networks while its Location setting is on
     bool wifiLoading = true;
     bool btLoading = true;
 
@@ -255,11 +265,12 @@ sealed class QuickSettingsForm : Form
         notifyDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BarNotify");
         th = QsTheme.Load(stateDir, scriptsDir);
         activeTab = startTab;
+        NoteTab();
 
         using (Graphics g = CreateGraphics()) k = Math.Max(1f, g.DpiX / 96f);
 
         string ui = FontOr("Segoe UI Variable Text", FontOr("Segoe UI", "Arial"));
-        string ico = FontOr("JetBrainsMono Nerd Font", FontOr("Segoe MDL2 Assets", "Segoe UI Symbol"));
+        string ico = FontOr("JetBrainsMono Nerd Font", FontOr("JetBrainsMono NF", FontOr("Segoe MDL2 Assets", "Segoe UI Symbol")));
         fTitle = new Font(ui, 10.5f, FontStyle.Bold);
         fBold = new Font(ui, 9.2f, FontStyle.Bold);
         fText = new Font(ui, 9.0f, FontStyle.Regular);
@@ -277,7 +288,7 @@ sealed class QuickSettingsForm : Form
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
 
         int w = S(388);
-        int h = S(548);
+        int h = S(650);
         ClientSize = new Size(w, h);
         PositionOnScreen(w, h);
         BuildPasswordBar(w, h);
@@ -289,12 +300,29 @@ sealed class QuickSettingsForm : Form
         MouseMove += OnMouseMoveHit;
         MouseLeave += delegate { if (hoveredAction.Length > 0) { hoveredAction = ""; hoveredArg = ""; Invalidate(); } };
         MouseDown += OnMouseDownHit;
+        MouseMove += delegate(object o, MouseEventArgs e) { if (dragging.Length > 0) DragTo(e.X, false); };
+        MouseUp += delegate(object o, MouseEventArgs e) { if (dragging.Length > 0) { DragTo(e.X, true); dragging = ""; } };
+        MouseWheel += delegate(object o, MouseEventArgs e)
+        {
+            if (volume < 0) return;
+            volume = Math.Max(0, Math.Min(100, volume + (e.Delta > 0 ? 2 : -2)));
+            muted = false;
+            Sound.SetVolume(volume, false);
+            Invalidate();
+        };
         KeyDown += OnKeyDownForm;
         Deactivate += delegate { if (!suppressDeactivate) CloseWithStamp(); };
         Shown += delegate { QuickSettingsApp.SetForegroundWindow(Handle); Activate(); };
         closeWatch = new System.Windows.Forms.Timer();
         closeWatch.Interval = 50;
-        closeWatch.Tick += delegate { if (closeEv != null && closeEv.WaitOne(0)) CloseWithStamp(); };
+        closeWatch.Tick += delegate
+        {
+            if (closeEv == null || !closeEv.WaitOne(0)) return;
+            string want = "close";
+            try { want = File.ReadAllText(QuickSettingsApp.TabFile).Trim(); } catch { }
+            if (want == "close") CloseWithStamp();
+            else { ShowTab(want); Activate(); }
+        };
         closeWatch.Start();
     }
 
@@ -383,8 +411,54 @@ sealed class QuickSettingsForm : Form
         Controls.Add(pwPanel);
     }
 
+    void NoteTab() { try { File.WriteAllText(QuickSettingsApp.TabFile, activeTab); } catch { } }
+
+    void ShowTab(string tab)
+    {
+        activeTab = tab;
+        NoteTab();
+        pwPanel.Visible = false;
+        if (tab == "notifications") LoadNotifications();
+        if (tab == "sound") ThreadPool.QueueUserWorkItem(delegate { ScanSound(); });
+        Invalidate();
+    }
+
+    void ScanSound()
+    {
+        List<SoundOutput> o = Sound.Outputs();
+        List<AppSound> a = Sound.Apps();
+        SafeUi(delegate { outputs = o; if (!dragging.StartsWith("app:")) apps = a; Invalidate(); });
+    }
+
+    void DragTo(int x, bool last)
+    {
+        int v = Math.Max(0, Math.Min(100, (x - dragRect.X) * 100 / Math.Max(1, dragRect.Width)));
+        // Monitors take a moment for every step, so they only get a few a second and the last one
+        bool send = last || (DateTime.UtcNow - lastSent).TotalMilliseconds > (dragging == "brightness" ? 150 : 25);
+        if (send) lastSent = DateTime.UtcNow;
+        if (dragging == "volume")
+        {
+            volume = v;
+            muted = false;
+            if (send) Sound.SetVolume(v, false);
+        }
+        else if (dragging == "brightness")
+        {
+            brightness = v;
+            if (send) ThreadPool.QueueUserWorkItem(delegate { Brightness.Use(openedAt, v); });
+        }
+        else if (dragging.StartsWith("app:"))
+        {
+            uint pid = uint.Parse(dragging.Substring(4));
+            foreach (AppSound a in apps) if (a.Pid == pid) { a.Volume = v; a.Muted = false; }
+            if (send) Sound.SetAppVolume(pid, v);
+        }
+        Invalidate();
+    }
+
     void ReadLocalStates()
     {
+        volume = Sound.GetVolume(out muted);
         dndOn = File.Exists(Path.Combine(notifyDir, "dnd-on"));
     }
 
@@ -458,6 +532,8 @@ sealed class QuickSettingsForm : Form
         ThreadPool.QueueUserWorkItem(delegate { ScanPowerPlan(); });
         ThreadPool.QueueUserWorkItem(delegate { ScanWifi(); });
         ThreadPool.QueueUserWorkItem(delegate { ScanBluetooth(); });
+        ThreadPool.QueueUserWorkItem(delegate { ScanSound(); });
+        ThreadPool.QueueUserWorkItem(delegate { int b = Brightness.Use(openedAt, -1); SafeUi(delegate { if (dragging != "brightness") brightness = b; Invalidate(); }); });
     }
 
     void ScanPowerPlan()
@@ -477,7 +553,7 @@ sealed class QuickSettingsForm : Form
     {
         List<WifiNet> found = new List<WifiNet>();
         string cur = "";
-        bool on = false;
+        bool on = false, blocked = false;
         try
         {
             string iface = RunCapture("netsh.exe", "wlan show interfaces", 3500);
@@ -492,6 +568,7 @@ sealed class QuickSettingsForm : Form
             }
 
             string nets = RunCapture("netsh.exe", "wlan show networks mode=bssid", 4500);
+            blocked = NeedsLocation(iface) || NeedsLocation(nets);
             Dictionary<string, WifiNet> bySsid = new Dictionary<string, WifiNet>(StringComparer.OrdinalIgnoreCase);
             string curName = "", curAuth = "Open";
             foreach (string rawLine in nets.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
@@ -529,13 +606,21 @@ sealed class QuickSettingsForm : Form
 
         SafeUi(delegate
         {
-            wifiOn = on;
+            wifiOn = on || blocked;
+            wifiBlocked = blocked;
             currentSsid = cur;
             wifiList = found;
             wifiLoading = false;
             airplaneOn = !wifiOn && !btOn;
             Invalidate();
         });
+    }
+
+    // Since Windows 11 24H2 the list of networks, and the name of the current one, count as location data
+    static bool NeedsLocation(string output)
+    {
+        return output.IndexOf("privacy-location", StringComparison.OrdinalIgnoreCase) >= 0
+            || output.IndexOf("location permission", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
     void ScanBluetooth()
@@ -545,14 +630,17 @@ sealed class QuickSettingsForm : Form
         int connCount = 0;
         try
         {
+            // Paired devices are BTHENUM\DEV_... (classic) and BTHLE\DEV_... (low energy). Their status is OK as soon as
+            // they are paired; whether they are connected right now is a property of its own.
             string ps = "$ErrorActionPreference='SilentlyContinue'; " +
-                        "$all = @(Get-PnpDevice -Class Bluetooth); " +
-                        "$rOn = [bool]($all | Where-Object { $_.Status -eq 'OK' -and $_.FriendlyName -match 'Adapter|Radio|Bluetooth|Intel|Realtek|MediaTek|Qualcomm' }); " +
+                        "$all = @(Get-PnpDevice -Class Bluetooth -PresentOnly); " +
+                        "$rOn = [bool]($all | Where-Object { $_.Status -eq 'OK' -and $_.InstanceId -notmatch '^BTH' }); " +
                         "Write-Output ('RADIO|' + ([int]$rOn)); " +
-                        "$d = $all | Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch 'Adapter|Enumerator|RFCOMM|Protocol|Radio|Transport|Generic Bluetooth' }; " +
-                        "foreach ($x in $d) { $ok = ($x.Status -eq 'OK'); Write-Output (([int]$ok).ToString() + '|' + $x.FriendlyName) }";
+                        "foreach ($x in $all | Where-Object { $_.FriendlyName -and $_.InstanceId -match '^BTH(ENUM|LE)\\\\DEV_' }) { " +
+                        "$c = (Get-PnpDeviceProperty -InstanceId $x.InstanceId -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15').Data; " +
+                        "Write-Output (([int][bool]$c).ToString() + '|' + $x.FriendlyName) }";
             string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(ps));
-            string res = RunCapture("powershell.exe", "-NoProfile -EncodedCommand " + enc, 5000);
+            string res = RunCapture("powershell.exe", "-NoProfile -EncodedCommand " + enc, 9000);
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string line in res.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
@@ -562,8 +650,14 @@ sealed class QuickSettingsForm : Form
                 string tail = line.Substring(sep + 1).Trim();
                 if (head == "RADIO") { radioOn = (tail == "1"); continue; }
                 bool ok = head == "1";
-                if (tail.Length == 0 || !seen.Add(tail)) continue;
-                if (ok) { connCount++; radioOn = true; }
+                if (tail.Length == 0) continue;
+                if (!seen.Add(tail))
+                {
+                    // Listed twice, as classic and as low energy: connected if either is
+                    if (ok) foreach (BtDevice d in devs) if (!d.Connected && string.Equals(d.Name, tail, StringComparison.OrdinalIgnoreCase)) { d.Connected = true; connCount++; }
+                    continue;
+                }
+                if (ok) connCount++;
                 devs.Add(new BtDevice { Name = tail, Connected = ok });
             }
             devs.Sort(delegate(BtDevice a, BtDevice b)
@@ -645,12 +739,6 @@ sealed class QuickSettingsForm : Form
         try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); } catch { }
     }
 
-    void SendVolKey(byte vk)
-    {
-        keybd_event(vk, 0, 0, UIntPtr.Zero);
-        keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-    }
-
     void WriteNotifyFlag(string name)
     {
         try
@@ -671,13 +759,16 @@ sealed class QuickSettingsForm : Form
             string profiles = RunCapture("netsh.exe", "wlan show profiles", 3000);
             bool saved = Regex.IsMatch(profiles, @":\s*" + Regex.Escape(net.Ssid) + @"\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase);
             bool isOpen = (net.Auth ?? "").IndexOf("Open", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!saved && (net.Auth ?? "").IndexOf("Enterprise", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                SafeUi(delegate { statusMsg = net.Ssid + " needs a work or school sign-in."; OpenUri("ms-settings:network-wifi"); Invalidate(); });
+                return;
+            }
             if (saved || isOpen)
             {
                 if (!saved && isOpen) AddOpenWifiProfile(net.Ssid);
                 RunCapture("netsh.exe", "wlan connect name=\"" + net.Ssid.Replace("\"", "") + "\"", 4000);
-                Thread.Sleep(1500);
-                ScanWifi();
-                SafeUi(delegate { statusMsg = ""; Invalidate(); });
+                Joined(net.Ssid, false);
             }
             else
             {
@@ -711,21 +802,64 @@ sealed class QuickSettingsForm : Form
             {
                 string escSsid = XmlEsc(ssid);
                 string escPw = XmlEsc(pw);
+                string auth = "WPA2PSK";
+                foreach (WifiNet n in wifiList) if (n.Ssid == ssid && (n.Auth ?? "").IndexOf("WPA3", StringComparison.OrdinalIgnoreCase) >= 0) auth = "WPA3SAE";
                 string xml = "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">" +
                     "<name>" + escSsid + "</name><SSIDConfig><SSID><name>" + escSsid + "</name></SSID></SSIDConfig>" +
                     "<connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>" +
-                    "<authEncryption><authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>" +
+                    "<authEncryption><authentication>" + auth + "</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>" +
                     "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>" + escPw + "</keyMaterial></sharedKey>" +
                     "</security></MSM></WLANProfile>";
                 File.WriteAllText(tmp, xml, Encoding.UTF8);
                 RunCapture("netsh.exe", "wlan add profile filename=\"" + tmp + "\" user=current", 3000);
                 RunCapture("netsh.exe", "wlan connect name=\"" + ssid.Replace("\"", "") + "\"", 4000);
-                Thread.Sleep(1800);
             }
             catch { }
             finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+            Joined(ssid, true);
+        });
+    }
+
+    // Waits for the connection and says so when it doesn't come. A new network with a wrong password is forgotten again,
+    // or the next click would try the same one without asking.
+    void Joined(string ssid, bool isNew)
+    {
+        bool ok = false;
+        for (int i = 0; i < 12 && !ok; i++)
+        {
+            Thread.Sleep(1000);
+            string now = RunCapture("netsh.exe", "wlan show interfaces", 3000);
+            Match name = Regex.Match(now, @"^\s*SSID\s*:\s*(.+)$", RegexOptions.Multiline);
+            ok = NeedsLocation(now) || (Regex.IsMatch(now, @"^\s*State\s*:\s*connected", RegexOptions.Multiline) && name.Success && name.Groups[1].Value.Trim() == ssid);
+        }
+        if (!ok && isNew) RunCapture("netsh.exe", "wlan delete profile name=\"" + ssid.Replace("\"", "") + "\"", 3000);
+        ScanWifi();
+        SafeUi(delegate { statusMsg = ok ? "" : "Couldn't join " + ssid + (isNew ? ". Check the password." : "."); Invalidate(); });
+    }
+
+    void DisconnectWifi()
+    {
+        statusMsg = "Disconnecting...";
+        Invalidate();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            RunCapture("netsh.exe", "wlan disconnect", 4000);
+            Thread.Sleep(800);
             ScanWifi();
             SafeUi(delegate { statusMsg = ""; Invalidate(); });
+        });
+    }
+
+    void ToggleBluetoothDevice(BtDevice d)
+    {
+        bool connect = !d.Connected;
+        statusMsg = (connect ? "Connecting to " : "Disconnecting ") + d.Name + "...";
+        Invalidate();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            bool asked = Sound.ConnectBluetooth(d.Name, connect);
+            if (asked) { Thread.Sleep(3500); ScanBluetooth(); ScanSound(); }
+            SafeUi(delegate { statusMsg = asked ? "" : d.Name + " connects by itself when it is switched on."; Invalidate(); });
         });
     }
 
@@ -808,7 +942,7 @@ sealed class QuickSettingsForm : Form
                 CloseWithStamp();
                 break;
             case "toggle-wifi":
-                if (e.Button == MouseButtons.Right) { activeTab = "wifi"; Invalidate(); break; }
+                if (e.Button == MouseButtons.Right) { ShowTab("wifi"); break; }
                 wifiOn = !wifiOn;
                 RunHiddenPs("Radios.ps1", "wifi " + (wifiOn ? "on" : "off"));
                 statusMsg = wifiOn ? "Turning Wi-Fi on..." : "Wi-Fi turned off";
@@ -816,7 +950,7 @@ sealed class QuickSettingsForm : Form
                 ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(1200); ScanWifi(); SafeUi(delegate { statusMsg = ""; Invalidate(); }); });
                 break;
             case "toggle-bt":
-                if (e.Button == MouseButtons.Right) { activeTab = "bluetooth"; Invalidate(); break; }
+                if (e.Button == MouseButtons.Right) { ShowTab("bluetooth"); break; }
                 btOn = !btOn;
                 RunHiddenPs("Radios.ps1", "bluetooth " + (btOn ? "on" : "off"));
                 statusMsg = btOn ? "Turning Bluetooth on..." : "Bluetooth turned off";
@@ -844,16 +978,31 @@ sealed class QuickSettingsForm : Form
                 Invalidate();
                 break;
             case "vol-mute":
-                SendVolKey(VK_VOLUME_MUTE);
+                if (volume >= 0) { muted = !muted; Sound.SetVolume(volume, muted); }
+                Invalidate();
                 break;
-            case "vol-down":
-                SendVolKey(VK_VOLUME_DOWN);
+            case "slide":
+                if (e.Button != MouseButtons.Left) break;
+                dragging = h.Arg;
+                dragRect = Rectangle.Inflate(h.Rect, -S(6), 0);
+                DragTo(e.X, false);
                 break;
-            case "vol-up":
-                SendVolKey(VK_VOLUME_UP);
+            case "output":
+                int oi;
+                if (int.TryParse(h.Arg, out oi) && oi < outputs.Count)
+                {
+                    if (!Sound.SetOutput(outputs[oi].Id)) statusMsg = "Windows didn't switch to " + outputs[oi].Name + ".";
+                    volume = Sound.GetVolume(out muted);
+                    ThreadPool.QueueUserWorkItem(delegate { ScanSound(); });
+                    Invalidate();
+                }
                 break;
-            case "vol-mixer":
-                OpenUri("ms-settings:sound");
+            case "bt-device":
+                int di;
+                if (int.TryParse(h.Arg, out di) && di < btList.Count) ToggleBluetoothDevice(btList[di]);
+                break;
+            case "location":
+                OpenUri("ms-settings:privacy-location");
                 CloseWithStamp();
                 break;
             case "brightness":
@@ -863,10 +1012,7 @@ sealed class QuickSettingsForm : Form
                 CloseWithStamp();
                 break;
             case "tab":
-                activeTab = h.Arg;
-                pwPanel.Visible = false;
-                if (activeTab == "notifications") LoadNotifications();
-                Invalidate();
+                ShowTab(h.Arg);
                 break;
             case "refresh-wifi":
                 wifiLoading = true; Invalidate();
@@ -878,7 +1024,7 @@ sealed class QuickSettingsForm : Form
                 break;
             case "wifi-join":
                 int wi;
-                if (int.TryParse(h.Arg, out wi) && wi >= 0 && wi < wifiList.Count) ConnectWifi(wifiList[wi]);
+                if (int.TryParse(h.Arg, out wi) && wi >= 0 && wi < wifiList.Count) { if (wifiList[wi].Connected) DisconnectWifi(); else ConnectWifi(wifiList[wi]); }
                 break;
             case "bt-settings":
                 OpenUri("ms-settings:bluetooth");
@@ -982,25 +1128,20 @@ sealed class QuickSettingsForm : Form
         y += tileH + S(12);
 
         // ---- 3. Audio & Brightness Control Bar
-        Rectangle strip = new Rectangle(pad, y, W - pad * 2, S(40));
-        FillRounded(g, strip, S(8), th.Card, null);
-        int sx = strip.X + S(8);
-        int cy = strip.Y + S(6);
-        int bh = S(28);
-        DrawIconChip(g, new Rectangle(sx, cy, S(34), bh), "vol-mute", "\uf028", ""); sx += S(38);
-        DrawChip(g, new Rectangle(sx, cy, S(30), bh), "vol-down", "-", false); sx += S(34);
-        DrawChip(g, new Rectangle(sx, cy, S(30), bh), "vol-up", "+", false); sx += S(36);
-        DrawChip(g, new Rectangle(sx, cy, S(78), bh), "vol-mixer", "Audio", false); sx += S(84);
-        DrawIconChip(g, new Rectangle(sx, cy, strip.Right - sx - S(8), bh), "brightness", "\U000F00E0", "Brightness");
+        Rectangle strip = new Rectangle(pad, y, W - pad * 2, S(80));
+        FillRounded(g, strip, S(10), th.Card, null);
+        DrawSlider(g, new Rectangle(strip.X, strip.Y + S(4), strip.Width, S(36)), "volume", "vol-mute", muted || volume == 0 ? "\U000F0581" : "\U000F057E", volume, muted, "No sound device");
+        DrawSlider(g, new Rectangle(strip.X, strip.Y + S(40), strip.Width, S(36)), "brightness", "brightness", "\U000F00E0", brightness, false, "Brightness: click to open");
         y += strip.Height + S(12);
 
-        // ---- 4. Integrated Drawer Tabs: Wi-Fi | Bluetooth | Notifications
-        int tabW = (W - pad * 2 - gap * 2) / 3;
+        // ---- 4. Integrated Drawer Tabs: Wi-Fi | Bluetooth | Sound | Notifications
+        int tabW = (W - pad * 2 - gap * 3) / 4;
         int tabH = S(30);
-        string notiLabel = noteList.Count > 0 ? "Alerts (" + noteList.Count + ")" : "Notifications";
+        string notiLabel = noteList.Count > 0 ? "Alerts (" + noteList.Count + ")" : "Alerts";
         DrawTab(g, new Rectangle(pad, y, tabW, tabH), "wifi", "Wi-Fi");
         DrawTab(g, new Rectangle(pad + tabW + gap, y, tabW, tabH), "bluetooth", "Bluetooth");
-        DrawTab(g, new Rectangle(pad + (tabW + gap) * 2, y, tabW, tabH), "notifications", notiLabel);
+        DrawTab(g, new Rectangle(pad + (tabW + gap) * 2, y, tabW, tabH), "sound", "Sound");
+        DrawTab(g, new Rectangle(pad + (tabW + gap) * 3, y, tabW, tabH), "notifications", notiLabel);
         y += tabH + S(8);
 
         // ---- 5. Drawer Content Area
@@ -1010,6 +1151,7 @@ sealed class QuickSettingsForm : Form
 
         if (activeTab == "wifi") PaintWifiTab(g, box);
         else if (activeTab == "bluetooth") PaintBluetoothTab(g, box);
+        else if (activeTab == "sound") PaintSoundTab(g, box);
         else PaintNotificationsTab(g, box);
 
         if (!string.IsNullOrEmpty(statusMsg))
@@ -1067,6 +1209,73 @@ sealed class QuickSettingsForm : Form
         }
     }
 
+    void DrawSlider(Graphics g, Rectangle r, string key, string iconAction, string glyph, int value, bool dim, string none)
+    {
+        Rectangle ir = new Rectangle(r.X + S(8), r.Y + (r.Height - S(28)) / 2, S(32), S(28));
+        DrawIconChip(g, ir, iconAction, glyph, "");
+        if (value < 0)
+        {
+            Rectangle tr = new Rectangle(ir.Right + S(10), r.Y, r.Right - ir.Right - S(18), r.Height);
+            if (iconAction == "brightness") AddHit(tr, iconAction, "");
+            TextRenderer.DrawText(g, none, fText, tr, th.Sub, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            return;
+        }
+        Rectangle bar = new Rectangle(ir.Right + S(6), r.Y, r.Right - ir.Right - S(60), r.Height);
+        AddHit(bar, "slide", key);
+        DrawTrack(g, Rectangle.Inflate(bar, -S(6), 0), value, dim, IsHov("slide", key) || dragging == key);
+        TextRenderer.DrawText(g, value + "%", fText, new Rectangle(r.Right - S(52), r.Y, S(44), r.Height), dim ? th.Sub : th.Fg,
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+    }
+
+    void DrawTrack(Graphics g, Rectangle r, int value, bool dim, bool hot)
+    {
+        int h = S(6), mid = r.Y + r.Height / 2, x = r.X + r.Width * value / 100, knob = hot ? S(16) : S(12);
+        FillRounded(g, new Rectangle(r.X, mid - h / 2, r.Width, h), h / 2, th.Hover, null);
+        Color c = dim ? th.Sub : th.Accent;
+        if (x - r.X >= h) FillRounded(g, new Rectangle(r.X, mid - h / 2, x - r.X, h), h / 2, c, null);
+        using (SolidBrush b = new SolidBrush(c)) g.FillEllipse(b, x - knob / 2, mid - knob / 2, knob, knob);
+    }
+
+    void PaintSoundTab(Graphics g, Rectangle box)
+    {
+        TextFormatFlags left = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        int p = S(10), y = box.Y + p, rowH = S(30);
+        TextRenderer.DrawText(g, "Play sound through", fBold, new Rectangle(box.X + p, y, box.Width - p * 2, S(20)), th.Sub, left);
+        y += S(24);
+        if (outputs.Count == 0)
+        {
+            TextRenderer.DrawText(g, "No speakers or headphones found.", fText, new Rectangle(box.X + p, y, box.Width - p * 2, rowH), th.Sub, left);
+            y += rowH;
+        }
+        for (int i = 0; i < Math.Min(4, outputs.Count); i++)
+        {
+            Rectangle rr = new Rectangle(box.X + S(6), y, box.Width - S(12), rowH - S(2));
+            AddHit(rr, "output", i.ToString());
+            if (IsHov("output", i.ToString())) FillRounded(g, rr, S(6), th.Hover, null);
+            int d = S(8);
+            if (outputs[i].IsDefault) using (SolidBrush b = new SolidBrush(th.Accent)) g.FillEllipse(b, rr.X + S(8), rr.Y + (rr.Height - d) / 2, d, d);
+            TextRenderer.DrawText(g, outputs[i].Name, outputs[i].IsDefault ? fBold : fText, new Rectangle(rr.X + S(24), rr.Y, rr.Width - S(32), rr.Height), th.Fg, left);
+            y += rowH;
+        }
+        y += S(6);
+        if (apps.Count == 0 || y + S(24) + rowH > box.Bottom) return;
+        TextRenderer.DrawText(g, "Programs", fBold, new Rectangle(box.X + p, y, box.Width - p * 2, S(20)), th.Sub, left);
+        y += S(24);
+        foreach (AppSound a in apps)
+        {
+            if (y + rowH > box.Bottom - S(4)) break;
+            int nameW = S(130);
+            TextRenderer.DrawText(g, a.Name, fText, new Rectangle(box.X + p + S(4), y, nameW, rowH), th.Fg, left);
+            Rectangle bar = new Rectangle(box.X + p + nameW + S(8), y, box.Width - p * 2 - nameW - S(52), rowH);
+            string key = "app:" + a.Pid;
+            AddHit(bar, "slide", key);
+            DrawTrack(g, Rectangle.Inflate(bar, -S(6), 0), a.Volume, a.Muted, IsHov("slide", key) || dragging == key);
+            TextRenderer.DrawText(g, a.Volume + "%", fSmall, new Rectangle(box.Right - p - S(40), y, S(40), rowH), th.Sub,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            y += rowH;
+        }
+    }
+
     void DrawChip(Graphics g, Rectangle r, string act, string label, bool accent)
     {
         AddHit(r, act, "");
@@ -1101,6 +1310,14 @@ sealed class QuickSettingsForm : Form
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             return;
         }
+        if (wifiBlocked)
+        {
+            TextRenderer.DrawText(g, "Windows only shows Wi-Fi networks while its Location setting is on.", fText,
+                new Rectangle(box.X + p, y + S(8), box.Width - p * 2, S(40)), th.Sub,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            DrawChip(g, new Rectangle(box.X + (box.Width - S(150)) / 2, y + S(54), S(150), S(28)), "location", "Open that setting", true);
+            return;
+        }
         if (wifiList.Count == 0)
         {
             TextRenderer.DrawText(g, wifiOn ? "No Wi-Fi networks in range (Ethernet may be active)." : "Wi-Fi is turned off.", fText,
@@ -1118,7 +1335,7 @@ sealed class QuickSettingsForm : Form
             AddHit(rr, "wifi-join", i.ToString());
             if (IsHov("wifi-join", i.ToString())) FillRounded(g, rr, S(6), th.Hover, null);
             Color fg = n.Connected ? th.Accent : th.Fg;
-            string badge = n.Connected ? "Connected" : (n.Signal + "%");
+            string badge = n.Connected ? (IsHov("wifi-join", i.ToString()) ? "Disconnect" : "Connected") : (n.Signal + "%");
             TextRenderer.DrawText(g, n.Ssid, n.Connected ? fBold : fText, new Rectangle(rr.X + S(8), rr.Y, rr.Width - S(96), rr.Height), fg,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             TextRenderer.DrawText(g, badge, fSmall, new Rectangle(rr.Right - S(86), rr.Y, S(78), rr.Height), n.Connected ? th.Ok : th.Sub,
@@ -1157,11 +1374,12 @@ sealed class QuickSettingsForm : Form
         {
             BtDevice d = btList[i];
             Rectangle rr = new Rectangle(box.X + S(6), y, box.Width - S(12), rowH - S(3));
-            AddHit(rr, "bt-settings", "");
-            if (IsHov("bt-settings", "")) FillRounded(g, rr, S(6), th.Hover, null);
+            AddHit(rr, "bt-device", i.ToString());
+            bool over = IsHov("bt-device", i.ToString());
+            if (over) FillRounded(g, rr, S(6), th.Hover, null);
             TextRenderer.DrawText(g, d.Name, d.Connected ? fBold : fText, new Rectangle(rr.X + S(8), rr.Y, rr.Width - S(96), rr.Height), d.Connected ? th.Fg : th.Sub,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, d.Connected ? "Connected" : "Paired", fSmall, new Rectangle(rr.Right - S(86), rr.Y, S(78), rr.Height), d.Connected ? th.Ok : th.Sub,
+            TextRenderer.DrawText(g, d.Connected ? (over ? "Disconnect" : "Connected") : (over ? "Connect" : "Paired"), fSmall, new Rectangle(rr.Right - S(86), rr.Y, S(78), rr.Height), d.Connected ? th.Ok : th.Sub,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             y += rowH;
         }
@@ -1220,5 +1438,377 @@ sealed class QuickSettingsForm : Form
             if (fIcon != null) fIcon.Dispose();
         }
         base.Dispose(disposing);
+    }
+}
+
+sealed class SoundOutput { public string Id; public string Name; public bool IsDefault; }
+sealed class AppSound { public uint Pid; public string Name; public int Volume; public bool Muted; }
+
+// ---- Windows' sound interfaces (Core Audio). Methods that aren't used are only there to keep the order.
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class DeviceEnumeratorCom { }
+[ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class PolicyConfigCom { }
+
+[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDeviceEnumerator
+{
+    [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IDeviceCollection devices);
+    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device);
+    [PreserveSig] int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IDevice device);
+}
+[ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDeviceCollection
+{
+    [PreserveSig] int GetCount(out uint n);
+    [PreserveSig] int Item(uint i, out IDevice device);
+}
+[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDevice
+{
+    [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr prms, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    [PreserveSig] int OpenPropertyStore(int access, out IPropertyStore store);
+    [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+}
+[StructLayout(LayoutKind.Sequential)] struct PropKey { public Guid Fmt; public int Pid; }
+[StructLayout(LayoutKind.Sequential)] struct PropVariant { public ushort Vt, R1, R2, R3; public IntPtr P, P2; }
+[ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPropertyStore
+{
+    [PreserveSig] int GetCount(out int n);
+    [PreserveSig] int GetAt(int i, out PropKey key);
+    [PreserveSig] int GetValue(ref PropKey key, out PropVariant v);
+}
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IEndpointVolume
+{
+    [PreserveSig] int RegisterControlChangeNotify(IntPtr cb);
+    [PreserveSig] int UnregisterControlChangeNotify(IntPtr cb);
+    [PreserveSig] int GetChannelCount(out uint n);
+    [PreserveSig] int SetMasterVolumeLevel(float db, IntPtr ctx);
+    [PreserveSig] int SetMasterVolumeLevelScalar(float v, IntPtr ctx);
+    [PreserveSig] int GetMasterVolumeLevel(out float db);
+    [PreserveSig] int GetMasterVolumeLevelScalar(out float v);
+    [PreserveSig] int SetChannelVolumeLevel(uint ch, float db, IntPtr ctx);
+    [PreserveSig] int SetChannelVolumeLevelScalar(uint ch, float v, IntPtr ctx);
+    [PreserveSig] int GetChannelVolumeLevel(uint ch, out float db);
+    [PreserveSig] int GetChannelVolumeLevelScalar(uint ch, out float v);
+    [PreserveSig] int SetMute(int mute, IntPtr ctx);
+    [PreserveSig] int GetMute(out int mute);
+}
+[ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessionManager2
+{
+    [PreserveSig] int GetAudioSessionControl(IntPtr id, int flags, out IntPtr control);
+    [PreserveSig] int GetSimpleAudioVolume(IntPtr id, int flags, out IntPtr volume);
+    [PreserveSig] int GetSessionEnumerator(out ISessionEnumerator e);
+}
+[ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessionEnumerator
+{
+    [PreserveSig] int GetCount(out int n);
+    [PreserveSig] int GetSession(int i, [MarshalAs(UnmanagedType.IUnknown)] out object session);
+}
+[ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISessionControl2
+{
+    [PreserveSig] int GetState(out int state);
+    [PreserveSig] int GetDisplayName(out IntPtr name);
+    [PreserveSig] int SetDisplayName(IntPtr name, IntPtr ctx);
+    [PreserveSig] int GetIconPath(out IntPtr path);
+    [PreserveSig] int SetIconPath(IntPtr path, IntPtr ctx);
+    [PreserveSig] int GetGroupingParam(out Guid g);
+    [PreserveSig] int SetGroupingParam(ref Guid g, IntPtr ctx);
+    [PreserveSig] int RegisterAudioSessionNotification(IntPtr n);
+    [PreserveSig] int UnregisterAudioSessionNotification(IntPtr n);
+    [PreserveSig] int GetSessionIdentifier(out IntPtr id);
+    [PreserveSig] int GetSessionInstanceIdentifier(out IntPtr id);
+    [PreserveSig] int GetProcessId(out uint pid);
+    [PreserveSig] int IsSystemSoundsSession();
+}
+[ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface ISimpleVolume
+{
+    [PreserveSig] int SetMasterVolume(float v, IntPtr ctx);
+    [PreserveSig] int GetMasterVolume(out float v);
+    [PreserveSig] int SetMute(int mute, IntPtr ctx);
+    [PreserveSig] int GetMute(out int mute);
+}
+// Not documented by Microsoft, but what every sound switcher uses; the same since Windows 7
+[ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPolicyConfig
+{
+    [PreserveSig] int GetMixFormat(IntPtr a, IntPtr b);
+    [PreserveSig] int GetDeviceFormat(IntPtr a, int b, IntPtr c);
+    [PreserveSig] int ResetDeviceFormat(IntPtr a);
+    [PreserveSig] int SetDeviceFormat(IntPtr a, IntPtr b, IntPtr c);
+    [PreserveSig] int GetProcessingPeriod(IntPtr a, int b, IntPtr c, IntPtr d);
+    [PreserveSig] int SetProcessingPeriod(IntPtr a, IntPtr b);
+    [PreserveSig] int GetShareMode(IntPtr a, IntPtr b);
+    [PreserveSig] int SetShareMode(IntPtr a, IntPtr b);
+    [PreserveSig] int GetPropertyValue(IntPtr a, int b, IntPtr c, IntPtr d);
+    [PreserveSig] int SetPropertyValue(IntPtr a, int b, IntPtr c, IntPtr d);
+    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+}
+[ComImport, Guid("2A07407E-6497-4A18-9787-32F79BD0D98F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IDeviceTopology
+{
+    [PreserveSig] int GetConnectorCount(out uint n);
+    [PreserveSig] int GetConnector(uint i, out IConnector c);
+}
+[ComImport, Guid("9C2C4058-23F5-41DE-877A-DF3AF236A09E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IConnector
+{
+    [PreserveSig] int GetType(out int type);
+    [PreserveSig] int GetDataFlow(out int flow);
+    [PreserveSig] int ConnectTo(IntPtr c);
+    [PreserveSig] int Disconnect();
+    [PreserveSig] int IsConnected(out int yes);
+    [PreserveSig] int GetConnectedTo(out IntPtr c);
+    [PreserveSig] int GetConnectorIdConnectedTo([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    [PreserveSig] int GetDeviceIdConnectedTo([MarshalAs(UnmanagedType.LPWStr)] out string id);
+}
+[StructLayout(LayoutKind.Sequential)] struct KsProperty { public Guid Set; public int Id, Flags; }
+[ComImport, Guid("28F54685-06FD-11D2-B27A-00A0C9223196"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IKsControl
+{
+    [PreserveSig] int KsProperty(ref KsProperty p, int size, IntPtr data, int dataSize, out int returned);
+}
+
+static class Sound
+{
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant v);
+
+    static IDeviceEnumerator All() { return (IDeviceEnumerator)new DeviceEnumeratorCom(); }
+
+    static T Open<T>(IDevice d) where T : class
+    {
+        Guid iid = typeof(T).GUID;
+        object o;
+        return d != null && d.Activate(ref iid, 23, IntPtr.Zero, out o) == 0 ? o as T : null;
+    }
+
+    static IDevice Default()
+    {
+        IDevice d;
+        return All().GetDefaultAudioEndpoint(0, 0, out d) == 0 ? d : null;
+    }
+
+    static string NameOf(IDevice d)
+    {
+        IPropertyStore ps;
+        if (d.OpenPropertyStore(0, out ps) != 0) return "";
+        PropKey key = new PropKey();
+        key.Fmt = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
+        key.Pid = 14;
+        PropVariant v;
+        if (ps.GetValue(ref key, out v) != 0) return "";
+        string s = v.Vt == 31 ? Marshal.PtrToStringUni(v.P) : "";
+        PropVariantClear(ref v);
+        return s ?? "";
+    }
+
+    static List<IDevice> Devices(int states)
+    {
+        List<IDevice> list = new List<IDevice>();
+        IDeviceCollection c;
+        uint n;
+        if (All().EnumAudioEndpoints(0, states, out c) != 0 || c.GetCount(out n) != 0) return list;
+        for (uint i = 0; i < n; i++) { IDevice d; if (c.Item(i, out d) == 0 && d != null) list.Add(d); }
+        return list;
+    }
+
+    // -1 when there is no sound device
+    public static int GetVolume(out bool muted)
+    {
+        muted = false;
+        try
+        {
+            IEndpointVolume v = Open<IEndpointVolume>(Default());
+            float f; int m;
+            if (v == null || v.GetMasterVolumeLevelScalar(out f) != 0) return -1;
+            if (v.GetMute(out m) == 0) muted = m != 0;
+            return (int)Math.Round(f * 100);
+        }
+        catch { return -1; }
+    }
+
+    public static void SetVolume(int percent, bool muted)
+    {
+        try
+        {
+            IEndpointVolume v = Open<IEndpointVolume>(Default());
+            if (v == null) return;
+            v.SetMasterVolumeLevelScalar(percent / 100f, IntPtr.Zero);
+            v.SetMute(muted ? 1 : 0, IntPtr.Zero);
+        }
+        catch { }
+    }
+
+    public static List<SoundOutput> Outputs()
+    {
+        List<SoundOutput> list = new List<SoundOutput>();
+        try
+        {
+            IDevice def = Default();
+            string defId = "";
+            if (def != null) def.GetId(out defId);
+            foreach (IDevice d in Devices(1))
+            {
+                string id;
+                if (d.GetId(out id) == 0) list.Add(new SoundOutput { Id = id, Name = NameOf(d), IsDefault = id == defId });
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    public static bool SetOutput(string id)
+    {
+        try
+        {
+            IPolicyConfig p = (IPolicyConfig)new PolicyConfigCom();
+            bool ok = true;
+            for (int role = 0; role < 3; role++) if (p.SetDefaultEndpoint(id, role) != 0) ok = false;
+            return ok;
+        }
+        catch { return false; }
+    }
+
+    static void EachSession(Action<uint, ISimpleVolume, int> each)
+    {
+        ISessionManager2 m = Open<ISessionManager2>(Default());
+        ISessionEnumerator e;
+        int n;
+        if (m == null || m.GetSessionEnumerator(out e) != 0 || e.GetCount(out n) != 0) return;
+        for (int i = 0; i < n; i++)
+        {
+            object o;
+            if (e.GetSession(i, out o) != 0) continue;
+            ISessionControl2 c = o as ISessionControl2;
+            ISimpleVolume v = o as ISimpleVolume;
+            uint pid; int state;
+            if (c == null || v == null || c.GetState(out state) != 0 || state == 2) continue;
+            if (c.GetProcessId(out pid) < 0 || pid == 0) continue;
+            each(pid, v, state);
+        }
+    }
+
+    // Programs with several sounds, such as browsers, are one line
+    public static List<AppSound> Apps()
+    {
+        List<AppSound> list = new List<AppSound>();
+        try
+        {
+            EachSession(delegate(uint pid, ISimpleVolume v, int state)
+            {
+                string name = "";
+                try
+                {
+                    using (Process p = Process.GetProcessById((int)pid))
+                    {
+                        name = p.ProcessName;
+                        try { string d = p.MainModule.FileVersionInfo.FileDescription; if (!string.IsNullOrEmpty(d)) name = d; } catch { }
+                    }
+                }
+                catch { return; }
+                foreach (AppSound a in list) if (a.Name == name) return;
+                float f; int m;
+                if (v.GetMasterVolume(out f) != 0) return;
+                v.GetMute(out m);
+                list.Add(new AppSound { Pid = pid, Name = name, Volume = (int)Math.Round(f * 100), Muted = m != 0 });
+            });
+        }
+        catch { }
+        return list;
+    }
+
+    public static void SetAppVolume(uint pid, int percent)
+    {
+        try
+        {
+            string name = "";
+            using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName;
+            EachSession(delegate(uint other, ISimpleVolume v, int state)
+            {
+                bool same = other == pid;
+                if (!same) try { using (Process p = Process.GetProcessById((int)other)) same = p.ProcessName == name; } catch { }
+                if (!same) return;
+                v.SetMasterVolume(percent / 100f, IntPtr.Zero);
+                v.SetMute(0, IntPtr.Zero);
+            });
+        }
+        catch { }
+    }
+
+    // Asks a paired headset or speaker to connect or disconnect, as Windows' own quick settings do.
+    // Returns false when the device isn't a sound device.
+    public static bool ConnectBluetooth(string deviceName, bool connect)
+    {
+        bool asked = false;
+        foreach (IDevice d in Devices(0xF))
+        {
+            try
+            {
+                if (NameOf(d).IndexOf(deviceName, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                IDeviceTopology top = Open<IDeviceTopology>(d);
+                IConnector con;
+                string id;
+                if (top == null || top.GetConnector(0, out con) != 0 || con.GetDeviceIdConnectedTo(out id) != 0) continue;
+                IDevice driver;
+                if (All().GetDevice(id, out driver) != 0) continue;
+                IKsControl ks = Open<IKsControl>(driver);
+                if (ks == null) continue;
+                KsProperty p = new KsProperty();
+                p.Set = new Guid("7FA06C40-B8F6-4C7E-8556-E8C33A12E54D");      // KSPROPSETID_BtAudio
+                p.Id = connect ? 0 : 1;                                       // one-shot reconnect / disconnect
+                p.Flags = 1;
+                int got;
+                if (ks.KsProperty(ref p, Marshal.SizeOf(typeof(KsProperty)), IntPtr.Zero, 0, out got) == 0) asked = true;
+            }
+            catch { }
+        }
+        return asked;
+    }
+}
+
+// Brightness of an outside monitor over its cable (DDC/CI). Slow to answer, so only ever used off the UI thread.
+static class Brightness
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct PHYSICAL_MONITOR { public IntPtr Handle; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Name; }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point p, int flags);
+    [DllImport("dxva2.dll")] static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr m, out uint n);
+    [DllImport("dxva2.dll", CharSet = CharSet.Unicode)] static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr m, uint n, [Out] PHYSICAL_MONITOR[] list);
+    [DllImport("dxva2.dll")] static extern bool DestroyPhysicalMonitor(IntPtr h);
+    [DllImport("dxva2.dll")] static extern bool GetMonitorBrightness(IntPtr h, out uint min, out uint now, out uint max);
+    [DllImport("dxva2.dll")] static extern bool SetMonitorBrightness(IntPtr h, uint v);
+    static readonly object gate = new object();
+
+    // Reads it (set = -1) or sets it, in percent. -1: this monitor can't.
+    public static int Use(Point at, int set)
+    {
+        lock (gate)
+        {
+            try
+            {
+                IntPtr mon = MonitorFromPoint(at, 2);
+                uint n;
+                if (!GetNumberOfPhysicalMonitorsFromHMONITOR(mon, out n) || n == 0) return -1;
+                PHYSICAL_MONITOR[] list = new PHYSICAL_MONITOR[n];
+                if (!GetPhysicalMonitorsFromHMONITOR(mon, n, list)) return -1;
+                int result = -1;
+                foreach (PHYSICAL_MONITOR p in list)
+                {
+                    uint min, now, max;
+                    if (result < 0 && GetMonitorBrightness(p.Handle, out min, out now, out max) && max > min)
+                    {
+                        if (set >= 0 && SetMonitorBrightness(p.Handle, min + (uint)((max - min) * set / 100))) result = set;
+                        else result = (int)((now - min) * 100 / (max - min));
+                    }
+                    DestroyPhysicalMonitor(p.Handle);
+                }
+                return result;
+            }
+            catch { return -1; }
+        }
     }
 }

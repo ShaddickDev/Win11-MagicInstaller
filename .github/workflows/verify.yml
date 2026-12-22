@@ -142,6 +142,35 @@ jobs:
         shell: cmd
         run: powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File scripts\test-capture.ps1
 
+  verify-windows-panel:
+    needs: verify
+    if: contains(needs.verify.outputs.jobs, ' panel ')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the bar's icon font
+        shell: pwsh
+        run: |
+          curl.exe -sSL --retry 3 -o "$env:TEMP\jb.zip" https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip
+          Expand-Archive "$env:TEMP\jb.zip" "$env:TEMP\jb"
+          Copy-Item "$env:TEMP\jb\JetBrainsMonoNerdFont-Regular.ttf" C:\Windows\Fonts
+          New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts' 'JetBrainsMono NF (TrueType)' -Value JetBrainsMonoNerdFont-Regular.ttf -Force | Out-Null
+          Add-Type -Name F -Namespace N -MemberDefinition '[DllImport("gdi32.dll", CharSet = CharSet.Unicode)] public static extern int AddFontResource(string f);'
+          [N.F]::AddFontResource('C:\Windows\Fonts\JetBrainsMonoNerdFont-Regular.ttf')
+      - name: Open every page of the panel
+        shell: cmd
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-quick-settings.ps1
+      - name: Keep the pictures of the panel
+        if: always()
+        shell: pwsh
+        run: Copy-Item "$env:TEMP\w11m-panel-test\pictures" panel-pictures -Recurse -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: panel-pictures
+          path: panel-pictures
+          if-no-files-found: ignore
+
   verify-windows-dock:
     needs: verify
     if: contains(needs.verify.outputs.jobs, ' dock ')
