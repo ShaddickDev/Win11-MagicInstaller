@@ -10,6 +10,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Anyone's pull request can run this once the repository is public: it can read the code and nothing else
+permissions:
+  contents: read
+
 concurrency:
   group: verify-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
